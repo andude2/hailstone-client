@@ -510,7 +510,7 @@ game::ActorLook look_of(const CharacterModel& model, const game::Appearance& a, 
     look.heritage = static_cast<std::int32_t>(a.drakkin_heritage);
     look.tattoo = static_cast<std::int32_t>(a.drakkin_tattoo);
     look.details = static_cast<std::int32_t>(a.drakkin_details);
-    look.new_armor_filtered = game::appearance_new_armor_filtered(a, data ? data->new_armor_filter : 0u);
+    look.new_armor_filtered = game::appearance_new_armor_filtered(a, data ? data->new_armor_filter() : 0u);
     return look;
 }
 

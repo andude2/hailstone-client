@@ -357,7 +357,10 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
     //  - hold: keep to this spawn whatever is targeted later, which Hailstone's stick always does;
     //  - uw / underwater, delaystrafe: accepted, not acted on yet (looking up and down at the spawn; a pause before
     //    strafing back into place);
-    //  - moveback: accepted, not acted on yet (backing off a spawn that comes nearer than the distance);
+    //  - moveback, and Hailstone's own word for the same thing, maintain: the distance is maintained, not just
+    //    closed to: stand on the ring at that distance (at its back with behind), backing out when the spawn
+    //    comes nearer (StickOptions::maintain). Without it any nearer distance holds, as MQ2MoveUtils' plain
+    //    stick holds inside its distance;
     //  - snaproll [rear]: taken as behind (MQ2MoveUtils runs straight round to its back once, then faces it; E3
     //    sends it only to get there before its real stick). Its left / right / face directions are not taken.
     // front, !front, pin and behindonce are not supported yet.
@@ -387,11 +390,13 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
             for (std::size_t i = 0; i < w.size(); ++i) {
                 if (iequals(w[i], "behind")) {
                     opt.behind = true;
+                } else if (iequals(w[i], "maintain") || iequals(w[i], "moveback")) {
+                    opt.maintain = true;
                 } else if (iequals(w[i], "snaproll")) {
                     opt.behind = true;
                     if (i + 1 < w.size() && iequals(w[i + 1], "rear")) ++i;
                 } else if (iequals(w[i], "hold") || iequals(w[i], "uw") || iequals(w[i], "underwater") ||
-                           iequals(w[i], "delaystrafe") || iequals(w[i], "moveback")) {
+                           iequals(w[i], "delaystrafe")) {
                     // accepted (above)
                 } else if (iequals(w[i], "id") && id_number<std::uint32_t>(w, i + 1)) {
                     id = *id_number<std::uint32_t>(w, ++i);
@@ -402,7 +407,7 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
                     say("[Stick] /stick " + w[i] + " is not supported yet.");
                     return;
                 } else {
-                    say("Usage: /stick [<distance>] [behind] [id <#>] [hold] | off | pause | unpause");
+                    say("Usage: /stick [<distance>] [behind] [maintain] [id <#>] [hold] | off | pause | unpause");
                     return;
                 }
             }
@@ -418,9 +423,9 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
             const auto st = nav->status();
             const auto& spawns = conn->world().spawns;
             const auto it = spawns.find(id);
-            say(std::format("You are now sticking to {}{} ({:.0f}).",
+            say(std::format("You are now sticking to {}{}{} ({:.0f}).",
                             it != spawns.end() ? game::display_name(it->second.name) : std::string("it"),
-                            opt.behind ? ", behind" : "", st.stick_distance));
+                            opt.behind ? ", behind" : "", opt.maintain ? ", maintaining" : "", st.stick_distance));
         },
         plugin::kCapMove);
 

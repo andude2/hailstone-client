@@ -1613,7 +1613,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         // Only what the active ActorNewArmorFilter makes of the spawn's kind and group/raid membership counts, so
         // a group join does not rebuild a look the filter draws the same.
         const game::AppearanceData* data = library_->appearance_data();
-        game::resolve_new_armor_filter(look, data ? data->new_armor_filter : 0u);
+        game::resolve_new_armor_filter(look, data ? data->new_armor_filter() : 0u);
         if (!st.dressed || !(st.appearance == look)) {
             st.appearance = look;
             st.dressed = true;

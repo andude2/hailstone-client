@@ -484,7 +484,7 @@ glm::vec3 move(const glm::vec3& feet, const nav::SteerOutput& o, float speed, fl
                const std::function<bool(const glm::vec3&)>& blocked = {}) {
     if (!o.active) return feet;
     glm::vec3 fwd(std::cos(o.yaw), std::sin(o.yaw), 0.0f), side(-fwd.y, fwd.x, 0.0f);
-    glm::vec3 next = feet + (o.forward ? fwd : glm::vec3(0.0f)) * speed * dt - side * static_cast<float>(o.strafe) * speed * 0.5f * dt;
+    glm::vec3 next = feet + (o.forward ? fwd : glm::vec3(0.0f)) * speed * dt - (o.back ? fwd : glm::vec3(0.0f)) * speed * dt - side * static_cast<float>(o.strafe) * speed * 0.5f * dt;
     return blocked && blocked(next) ? feet : next;
 }
 } // namespace
@@ -980,6 +980,67 @@ TEST_CASE("nav: /stick closes to inside melee range, holds facing the spawn, fol
     CHECK_FALSE(h.frame(true).active);
     CHECK(h.nav.status().stick_spawn == 0);
     CHECK(h.chat.back() == "You are no longer sticking to anything.");
+}
+
+TEST_CASE("nav: /stick maintain rests on its distance ring and backs out when too near") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.feet = {20, 47, 0}; // 3 from the mob at (20, 50): inside a plain stick's distance, too near a maintained 10
+    REQUIRE(h.nav.stick(7, {10.0f, false, true}).empty());
+    CHECK(h.nav.status().stick_distance == 10.0f);
+    // Too near: backs out still facing the spawn (moveback), it does not turn away and walk.
+    nav::SteerOutput o = h.frame();
+    CHECK(o.active);
+    CHECK(o.back);
+    CHECK_FALSE(o.forward);
+    CHECK(o.yaw == doctest::Approx(std::atan2(h.mob.position.y - 47.0f, 0.0f)));
+    for (int i = 0; i < 200; ++i) { o = h.frame(); if (!o.forward && !o.back) break; }
+    CHECK_FALSE(o.forward);
+    CHECK_FALSE(o.back);
+    CHECK(h.away() >= 8.0f);  // on the ring (within the fixed tolerance inside it), never the 3 it started at
+    CHECK(h.away() <= 10.0f);
+    // It holds there while nothing moves.
+    for (int i = 0; i < 20; ++i) {
+        o = h.frame();
+        CHECK(o.active);
+        CHECK_FALSE(o.forward);
+        CHECK_FALSE(o.back);
+    }
+    CHECK(h.away() >= 8.0f);
+    // The spawn closes half the gap: out to the ring again.
+    h.mob.position = {20, 45, 0};
+    o = h.frame();
+    CHECK(o.back);
+    for (int i = 0; i < 200; ++i) { o = h.frame(); if (!o.forward && !o.back) break; }
+    CHECK(h.away() >= 8.0f);
+    CHECK(h.away() <= 10.0f);
+    CHECK(h.nav.status().stick_spawn == 7);
+}
+
+TEST_CASE("nav: /stick behind maintain stands at the full distance behind, not a share of it") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.heading = 128.0f; // facing +Y (world): its back is toward -Y, where the player stands
+    REQUIRE(h.nav.stick(7, {25.0f, true, true}).empty());
+    nav::SteerOutput o;
+    for (int i = 0; i < 400; ++i) { o = h.frame(); if (!o.forward && !o.back) break; }
+    CHECK_FALSE(o.forward);
+    CHECK_FALSE(o.back);
+    // The plain behind spot is 0.6 of the distance with a 0.3 reach (7.5..22.5 for 25); a maintained one rests
+    // on the 25 ring itself, behind the spawn.
+    CHECK(h.away() >= 23.0f);
+    CHECK(h.away() <= 27.0f);
+    CHECK(h.feet.y < h.mob.position.y);
+    // Shoved up against its back: backs out to the ring again, still behind it.
+    h.feet = {20, 44, 0};
+    o = h.frame();
+    CHECK(o.back);
+    CHECK_FALSE(o.forward);
+    for (int i = 0; i < 400; ++i) { o = h.frame(); if (!o.forward && !o.back) break; }
+    CHECK(h.away() >= 23.0f);
+    CHECK(h.away() <= 27.0f);
+    CHECK(h.feet.y < h.mob.position.y);
+    CHECK(h.nav.status().stick_spawn == 7);
 }
 
 TEST_CASE("nav: /stick goes round a wall over the mesh, and ends when the spawn dies") {

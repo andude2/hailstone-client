@@ -709,6 +709,12 @@ public:
     // The appearance tables (hero's forge, customization, NPC tints); may be null.
     void set_appearance_data(std::shared_ptr<const game::AppearanceData> data) { appearance_ = std::move(data); }
     const game::AppearanceData* appearance_data() const { return appearance_.get(); }
+    // The hero's forge filter in force (AppearanceData::new_armor_filter; 0 without the tables: forge hidden),
+    // and replacing it: the tables CharacterArchiveCache loads are shared by every zone's library, so a change
+    // here is the change everywhere (the Options window's Hero's Forge setting, app/client_app_options.cpp).
+    // Out of line (assets/character.cpp): AppearanceData is only forward-declared above.
+    std::uint32_t new_armor_filter() const;
+    void set_new_armor_filter(std::uint32_t filter) const;
 
     // A model's geometry in an appearance (src/assets/character_dress.cpp):
     // armour and face textures, helm and robe meshes, tints, held items.

@@ -447,6 +447,7 @@ HeadlessArgs parse_headless_args(const std::vector<std::string_view>& args) {
         else if (a == "--server") out.options.server = need(a);
         else if (a == "--account") out.options.account = need(a);
         else if (a == "--crew") out.options.crew_file = need(a);
+        else if (a == "--only") out.options.crew_only.emplace_back(need(a));
         else if (a == "--autoload") out.options.plugin_autoload = need(a);
         else if (a == "--no-chat-log") out.options.chat_log = false;
         else if (a == "--quiet") out.options.quiet = true;
@@ -464,6 +465,8 @@ HeadlessArgs parse_headless_args(const std::vector<std::string_view>& args) {
         else out.error = "unknown argument: " + std::string(a);
         if (!out.error.empty()) break;
     }
+    if (out.error.empty() && !out.options.crew_only.empty() && out.options.crew_file.empty())
+        out.error = "--only names members of a crew; it needs --crew FILE";
     if (out.error.empty() && out.options.drive_observe && !out.options.crew_file.empty())
         out.error = "--drive-observe is for a single character; a crew sets observe=1 in [crew]";
     if (out.error.empty() && out.options.drive_control && !out.options.crew_file.empty())
@@ -527,6 +530,38 @@ CrewFile parse_crew_file(std::string_view text) {
     }
     if (out.error.empty() && out.members.empty()) out.error = "no crew members (a section per character)";
     return out;
+}
+
+std::string crew_select_members(CrewFile& crew, const std::vector<std::string>& only) {
+    if (only.empty()) return {};
+    auto fold = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    std::vector<bool> keep(crew.members.size(), false);
+    for (const auto& name : only) {
+        const std::string needle = fold(name);
+        bool found = false;
+        for (std::size_t i = 0; i < crew.members.size(); ++i) {
+            const CrewMember& m = crew.members[i];
+            if (fold(m.label) == needle || (!m.character.empty() && fold(m.character) == needle)) {
+                keep[i] = true;
+                found = true;
+            }
+        }
+        if (!found) {
+            std::string members;
+            for (const auto& m : crew.members) members += (members.empty() ? "" : ", ") + m.label;
+            return "no crew member named \"" + name + "\" (members: " + members + ")";
+        }
+    }
+    std::vector<CrewMember> picked;
+    for (std::size_t i = 0; i < crew.members.size(); ++i)
+        if (keep[i]) picked.push_back(std::move(crew.members[i]));
+    crew.members = std::move(picked);
+    return {};
 }
 
 std::string format_crew_file(const CrewFile& crew) {
@@ -678,6 +713,12 @@ int run_crew(const HeadlessOptions& options) {
         log::error("headless crew: {}: {}", options.crew_file, crew.error);
         return 2;
     }
+    if (std::string problem = crew_select_members(crew, options.crew_only); !problem.empty()) {
+        log::error("headless crew: {}: {}", options.crew_file, problem);
+        return 2;
+    }
+    if (!options.crew_only.empty())
+        log::info("headless crew: --only: supervising {} of the crew's members", crew.members.size());
     const std::string data_dir = !crew.data_dir.empty() ? crew.data_dir : options.data_dir;
     if (!data_dir.empty()) platform::use_data_dir(data_dir, "--crew");
     if (std::string problem = platform::data_dir_problem(); !problem.empty()) {
@@ -1751,6 +1792,7 @@ int run_headless(HeadlessOptions options) {
                     if (steer.active) {
                         yaw = steer.yaw;
                         mk.forward = steer.forward;
+                        mk.back = steer.back;
                         mk.jump = steer.jump;
                         mk.strafe_left = steer.strafe < 0;
                         mk.strafe_right = steer.strafe > 0;

@@ -65,6 +65,18 @@ bool robe_material(std::int32_t material) {
     return m >= 0xa && m <= 0x10;
 }
 
+// Whether the chest is worn as a robe for the other slots' dressing: a robe-material chest whose hero's forge
+// piece is shown is not - the piece takes the robe mesh's place, so the robe's suppression of the arms, wrists,
+// legs and feet pieces (which the robe mesh covers) must not apply. Without this a robe-material chest with a
+// full hero's forge set (a monk's robe-material gi on EZ Server, set 9700) showed the forge chest over bare
+// arms and legs; the original shows the forge arms and legs.
+bool robe_worn(const ActorLook& look, ActorEnv& env) {
+    if (!robe_material(look.armor[1].material)) return false;
+    const ArmorRecord& chest = look.armor[1];
+    return !(chest.new_armor_id && !look.new_armor_filtered &&
+             env.find_new_armor_tag(chest.new_armor_id, look.code).has_value());
+}
+
 // A classic model's head-slot texture without a hero's forge piece, for
 // material `m`: 0x13a5 for 0xf1 (and for Barbarians above 2), 0x1388 + m
 // otherwise, except that 0xf0 and 3 take the race's helm (0x138b for the
@@ -427,7 +439,7 @@ void update_new_armor_slot(ActorLook& look, ActorEnv& env, std::uint32_t slot) {
     ArmorRecord* record = slot < 9 ? &look.armor[slot] : nullptr;
     bool robed = false;
     bool keep_texture = true;
-    if (robe_material(look.armor[1].material)) {
+    if (robe_worn(look, env)) {
         robed = true;
         if (slot != 6 && slot != 4 && slot != 0 && slot != 1) keep_texture = false;
     }
@@ -483,7 +495,7 @@ void apply_armor_texture(ActorLook& look, ActorEnv& env, std::int32_t slot) {
     const std::int32_t race = look.race;
     if (!classic_head_race(race)) return;
     const std::int32_t end = slot == -1 ? 6 : slot;
-    const bool robed = robe_material(look.armor[1].material);
+    const bool robed = robe_worn(look, env);
     const bool froglok = race == 0x14a;
     const std::string& code = look.code;
     for (std::int32_t cur = slot < 0 ? 0 : slot; cur <= (end < 6 ? end : 6); ++cur) {

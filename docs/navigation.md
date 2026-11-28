@@ -337,11 +337,16 @@ walks, the path found again as the spawn moves: straight when the spot is within
 line stays on the mesh until within that distance of the spot; over the mesh otherwise (straight without a mesh, or
 off it).
 
-`/stick [<distance>] [behind] [id <#>]`:
+`/stick [<distance>] [behind] [maintain] [id <#>]`:
 
 - The distance is flat. By default it is three quarters of the player's melee range of the spawn (the original's
   `__get_melee_range`), to stay in reach while the spawn shifts: Hailstone's choice.
 - `behind` stands at its back, within 45 degrees.
+- Without `maintain`, the distance is an outer bound: anywhere nearer holds (with `behind`, the spot is a share of
+  the distance at its back). `maintain` (Hailstone's word; MQ2MoveUtils' `moveback` means the same) makes it a
+  ring to stand on: the spot is at the full distance (at its back with `behind`, else out along the player's own
+  bearing from the spawn), held to a fixed tolerance of 2, and a spawn that comes nearer is backed away from,
+  still facing it.
 - It keeps to the spawn it was given, whatever is targeted later (MQ2MoveUtils' `hold`). `/stick` again moves it to
   the new target.
 - A `/nav` or `/moveto` walk ends a stick, and a stick ends a walk.
@@ -354,8 +359,9 @@ MQ2MoveUtils' other words that E3 sends are taken, so its lines stick:
 - `snaproll` (or `snaproll rear`): taken as `behind`. MQ2MoveUtils runs round to the spawn's back once and faces it;
   E3 sends it only to get there before its own stick. `snaproll left`, `right` and `face` are not taken.
 - `imsafe`: lifts MQ2MoveUtils' lock after a GM or summon break, which Hailstone has none of; it does nothing.
-- `uw` (`underwater`), `delaystrafe` and `moveback` are accepted but change nothing yet: looking up and down at the
-  spawn, a pause before strafing back into place, backing off a spawn that comes nearer than the distance.
+- `moveback`: `maintain` above.
+- `uw` (`underwater`) and `delaystrafe` are accepted but change nothing yet: looking up and down at the spawn, and a
+  pause before strafing back into place.
 
 Not yet: `front`, `!front`, `pin` and `behindonce` (each says so and does not stick), and percent distances.
 

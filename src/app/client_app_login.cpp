@@ -229,7 +229,83 @@ bool ClientApp::launch_crew_file(const std::filesystem::path& crew_path) {
         login_view_.status = {"Could not start hailstone_headless: " + error, true};
         return false;
     }
+    crew_file_ = crew_path;
     log::info("crew: started headless supervisor for {} ({} members)", crew_path.string(), crew.members.size());
+    return true;
+}
+
+bool ClientApp::launch_crew_member(std::string_view name) {
+    auto say = [this](const std::string& text) {
+        log::info("crew: {}", text);
+        if (conn_) conn_->ui_message("[Crew] " + text);
+    };
+    // The crew this window launched, else the login screen's crew.ini (found again, for a
+    // window that only joined after its crew was already running — a /crew launch of a single
+    // member needs nothing from the supervisor that started the others).
+    std::filesystem::path crew_path = crew_file_;
+    if (crew_path.empty()) {
+        refresh_headless_launcher();
+        crew_path = login_view_.crew_ini;
+    }
+    if (crew_path.empty()) {
+        say("no crew file to launch from: launch the crew once from the login screen, or put a crew.ini beside the "
+            "client");
+        return false;
+    }
+    std::error_code ec;
+#if defined(_WIN32)
+    const std::filesystem::path exe = platform::install_dir() / "hailstone_headless.exe";
+#else
+    const std::filesystem::path exe = platform::install_dir() / "hailstone_headless";
+#endif
+    if (!std::filesystem::is_regular_file(exe, ec)) {
+        say("hailstone_headless not found beside hailstone.");
+        return false;
+    }
+    std::ifstream in(crew_path);
+    if (!in) {
+        say("could not read " + crew_path.string() + ".");
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CrewFile crew = parse_crew_file(text);
+    if (!crew.error.empty()) {
+        say(crew_path.filename().string() + ": " + crew.error);
+        return false;
+    }
+    if (const std::string problem = crew_select_members(crew, {std::string(name)}); !problem.empty()) {
+        say(problem);
+        return false;
+    }
+    const CrewMember& member = crew.members.front();
+    // Already up? A running member holds a drive file the Crew window lists; a second login
+    // would boot it. (No drive file when the member serves neither observe nor control — then
+    // this window cannot tell, and launching is on the player.)
+    refresh_crew_entries();
+    auto same = [](std::string_view a, std::string_view b) {
+        return a.size() == b.size() &&
+               std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                   return std::tolower(static_cast<unsigned char>(x)) ==
+                          std::tolower(static_cast<unsigned char>(y));
+               });
+    };
+    for (const auto& entry : crew_entries_)
+        if (same(entry.character, member.label) ||
+            (!member.character.empty() && same(entry.character, member.character))) {
+            say(member.label + " is already running headless; not launching a second login");
+            return false;
+        }
+    // No clear_stale_drive_files here: the other members' files are live. The member's own
+    // file is removed by its new supervisor before the child starts.
+    std::vector<std::string> args{exe.string(), "--quiet", "--crew", crew_path.string(), "--only", member.label};
+    std::string error;
+    if (!box_clients_.start(args, error)) {
+        say("could not start hailstone_headless: " + error);
+        return false;
+    }
+    crew_file_ = crew_path;
+    say("launching " + member.label + " headless from " + crew_path.filename().string() +
+        " (it appears in /crew at zone-in)");
     return true;
 }
 

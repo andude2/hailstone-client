@@ -407,6 +407,9 @@ local PAGES = {
       optionRow("Infravision strength", "infravision_strength", { 0, 100, 10, " %" }),
       optionRow("Ultravision strength", "ultravision_strength", { 0, 100, 10, " %" }),
       optionRow("Max camera zoom", "max_camera_distance", { 10, 150, 10, " units" }),
+      -- the original Display page's hero's forge ("new armor") list: whose forge armour is drawn
+      optionRow("Hero's Forge armor", "hero_forge_armor",
+        { "None", "Me", "My Group", "My Raid", "All PCs", "Me + NPCs", "Group + NPCs", "Raid + NPCs", "All" }),
       optionRow("Ground floating NPCs", "ground_npcs", "bool"),
       -- the texture pack (display.texture_folder, from the next start): Off, then each folder of textures/
       optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack"))

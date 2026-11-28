@@ -467,7 +467,8 @@ void ClientApp::draw_crew_window() {
     if (crew_entries_.empty()) {
         const std::string where = "No headless characters in " + (platform::data_dir() / "run").string();
         ImGui::TextUnformatted(where.c_str());
-        ImGui::TextUnformatted("Start one with --drive-observe or --drive-control and --drive-file <folder>/drive-<name>.txt");
+        ImGui::TextUnformatted("Start one with --drive-observe or --drive-control and --drive-file <folder>/drive-<name>.txt,");
+        ImGui::TextUnformatted("or restart a downed crew member with /crew launch <name>.");
     } else {
         for (std::size_t i = 0; i < crew_entries_.size(); ++i) {
             const auto& entry = crew_entries_[i];
@@ -491,6 +492,8 @@ void ClientApp::draw_crew_window() {
                 }
             }
         }
+        ImGui::Separator();
+        ImGui::TextUnformatted("A member that's down comes back with /crew launch <name>.");
     }
     ImGui::End();
 }

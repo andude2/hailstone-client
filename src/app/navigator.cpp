@@ -27,6 +27,10 @@ constexpr float kRepathMoved = 3.0f;
 constexpr float kOtherFloor = 8.0f;
 // /stick walks straight at its spot within this (flat), when the way is in plain sight; over the mesh beyond.
 constexpr float kStickStraight = 40.0f;
+// A maintained /stick (StickOptions::maintain) holds this close to its spot on the distance ring (flat): a
+// fixed tolerance, not a share of the distance, so /stick maintain 25 rests within 2 of its 25 spot, not
+// anywhere inside 25.
+constexpr float kStickMaintainReach = 2.0f;
 // How far on along the path a swimmer aims its pitch (Navigator::swim_pitch).
 constexpr float kSwimAhead = 4.0f;
 // An unsticking strafe is held back when the floor this far to either side is more than kStrafeDrop under the feet
@@ -674,12 +678,26 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
     const bool in_arc = !stick_->options.behind || (away > 0.01f && glm::dot(to_me / away, -facing) >= std::cos(glm::radians(45.0f)));
     glm::vec3 spot = at;
     float reach = want * 0.8f; // walked to a little inside, so it does not stop and start at the edge
-    if (stick_->options.behind) {
+    const bool maintain = stick_->options.maintain;
+    if (maintain) {
+        // The distance as a ring to stand on: the spot is at the full distance (at its back with behind, else
+        // out along the player's own bearing from the spawn, so a spawn that comes nearer is backed away from
+        // on the side the player already stands), held to a fixed tolerance, not a share of the distance.
+        reach = kStickMaintainReach;
+        if (stick_->options.behind || away <= 0.01f) {
+            spot = at - glm::vec3(facing * want, 0.0f);
+        } else {
+            spot = at + glm::vec3(to_me / away * want, 0.0f);
+        }
+    } else if (stick_->options.behind) {
         spot = at - glm::vec3(facing * (want * 0.6f), 0.0f);
         reach = want * 0.3f;
     }
     nav::SteerOutput out;
-    if (away <= want && in_arc) {
+    // A maintained stick holds only on its ring (near its spot); a plain one anywhere nearer than its distance.
+    const bool settled =
+        maintain ? (glm::length(glm::vec2(spot - f.feet)) <= reach && in_arc) : (away <= want && in_arc);
+    if (settled) {
         // Near enough: hold, facing it.
         if (goal_.kind != GoalKind::None) {
             follower_.stop();
@@ -710,7 +728,15 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
         out.active = true;
         out.yaw = std::atan2(to_spot.y, to_spot.x);
         out.forward = glm::length(to_spot) > reach;
-        if (!out.forward) out.yaw = std::atan2(-to_me.y, -to_me.x);
+        if (maintain && out.forward && away > 0.01f && glm::length(to_spot) > 0.01f &&
+            away < want - reach && glm::dot(to_spot / glm::length(to_spot), to_me / away) >= std::cos(glm::radians(45.0f))) {
+            // Too near, and the spot is out along the player's own bearing: back out to the ring still facing
+            // the spawn (MQ2MoveUtils' moveback), instead of turning away from it to walk there.
+            out.yaw = std::atan2(-to_me.y, -to_me.x);
+            out.forward = false;
+            out.back = true;
+        }
+        if (!out.forward && !out.back) out.yaw = std::atan2(-to_me.y, -to_me.x);
         return out;
     }
     // Further, or round a corner: over the mesh (straight without one, as MQ2MoveUtils walks), the path found

@@ -49,6 +49,10 @@ struct AFollowOptions {
 struct StickOptions {
     float distance = 0.0f; // flat; 0: inside the player's melee range of the spawn (Navigator::kStickMeleeShare)
     bool behind = false;   // stand at its back (within 45 degrees of straight behind it)
+    // Maintain the distance (MQ2MoveUtils' moveback, Hailstone's `maintain`): the distance is a ring to stand
+    // on, not an outer bound to get inside of: walk out when nearer than it, in when further, and with behind
+    // stand at that distance at its back. Off (the plain /stick): anywhere nearer than the distance holds.
+    bool maintain = false;
 };
 
 class NavControl {

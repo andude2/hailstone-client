@@ -421,6 +421,12 @@ local function displayTab()
       BG_FPS)
   end)
   section("View", function()
+    -- The original Display page's hero's forge ("new armor") list: whose forge armour is drawn. Hailstone keeps
+    -- the choice in hailstone.ini over the game folder eqclient.ini's ActorNewArmorFilter, which governs until
+    -- this is first changed; the window opens on the choice that draws as the filter in force does.
+    combo("hero_forge_armor", "Hero's Forge Armor",
+      { "None", "Me", "My Group", "My Raid", "All PCs", "Me + NPCs", "Group + NPCs", "Raid + NPCs", "All" },
+      "Whose Hero's Forge armor is shown. Changes at once.")
     local fov = API.settings.Option("fov")
     if fov ~= nil then
       row("Field of View", "Degrees across the screen. The original's is 63.", function()

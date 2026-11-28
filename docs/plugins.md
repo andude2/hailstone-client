@@ -566,8 +566,7 @@ the name written as for `mq.configDir`).
 
 #### Item fields
 
-`item(slot [, sub])` gives `id`, `name`, `type`, `item_class`, `classes`, `races`, `icon`, `stack`, `charges`,
-`req_level`, `bag_slots` (0: not a bag), `click_spell` and `scroll_spell` (0: none).
+`item(slot [, sub])` gives `id`, `name`, `type`, `item_class`, `classes`, `races`, `icon`, `stack`, `max_stack`, `charges`, `weight`, `no_drop`, `no_rent`, `lore`, `attuneable`, `tradeskills`, `value`, `tribute`, `equip_slots`, `aug_type`, `aug_slots` (6 `{type, visible}` entries), `req_level`, `rec_level`, `bag_slots` (0: not a bag), stats (`ac`, `hp`, `mana`, `endurance`, `str..cha`, `sv_*`, `heroic_*`, `attack`, `damage`, `delay`, `range`, `haste`, `avoidance`, `accuracy`, `stun_resist`, `strike_through`, `dot_shield`, `damage_shield`, `ds_mitigation`, `spell_shield`, `shielding`, `combat_effects`, `clairvoyance`, `heal_amt`, `spell_dmg`), `click_spell`, `click_spell_name`, `scroll_spell`, `focus_spell`, `focus_spell_name`, `worn_spell` and `worn_spell_name` (0: none).
 
 - With a click effect also `click_type`, `click_level`, `click_cast_time` (ms), `click_recast` (s),
   `click_recast_type` (the timer group), `click_max_charges` (-1: unlimited) and `click_ready_in` (seconds left, 0:

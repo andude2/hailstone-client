@@ -1489,6 +1489,19 @@ void ClientApp::crew_command(std::string_view args) {
         if (conn_ && space + 1 < name.size()) conn_->ui_tell_message(name.substr(space + 1));
         return;
     }
+    // "/crew launch <name>" (re)starts that member of this window's crew headless
+    // (launch_crew_member) — the way back for a character whose headless dropped out
+    // of a running crew. Like "release", "launch" is a reserved first word.
+    if (same(name, "launch") || (name.size() > 7 && same(name.substr(0, 6), "launch") && name[6] == ' ')) {
+        const std::size_t who = name.find_first_not_of(" \t", 6);
+        if (who == std::string::npos) {
+            if (conn_) conn_->ui_message("[Crew] usage: /crew launch <name>");
+            log::info("crew: usage: /crew launch <name>");
+            return;
+        }
+        launch_crew_member(std::string_view(name).substr(who));
+        return;
+    }
     if (same(name, "release")) {
         if (viewing_control_ && drive_mode_) {
             // The separate control window has no parked character: hand the lease back and close this viewer.

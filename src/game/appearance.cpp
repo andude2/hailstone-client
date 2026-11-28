@@ -50,6 +50,22 @@ namespace hailstone::game {
 		a.new_armor_bits = appearance_new_armor_filtered(a, filter) ? 0 : kNewArmorAllBits;
 	}
 
+	int hero_forge_armor_index(std::uint32_t filter) {
+		// What each kind of spawn shows under a filter, as a signature to compare the nine choices by.
+		auto signature = [](std::uint32_t f) {
+			const std::uint8_t kinds[] = {new_armor_bits(0, true, false, false), new_armor_bits(0, false, true, false),
+			                              new_armor_bits(0, false, false, true), new_armor_bits(0, false, false, false),
+			                              new_armor_bits(1, false, false, false)};
+			std::uint32_t sig = 0;
+			for (std::uint8_t bits : kinds) sig = (sig << 1) | ((f & bits) != 0 ? 1u : 0u);
+			return sig;
+		};
+		const std::uint32_t want = signature(filter);
+		for (int i = 0; i < kHeroForgeArmorFilterCount; ++i)
+			if (signature(kHeroForgeArmorFilters[static_cast<std::size_t>(i)]) == want) return i;
+		return -1;
+	}
+
 	bool is_pc_model_race(std::uint32_t race) {
 		return race <= 12 || race == 128 || race == 130 || race == 330 || race == 522;
 	}

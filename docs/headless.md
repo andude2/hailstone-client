@@ -108,6 +108,22 @@ or on a command line: every member logs in by a saved account
 supervisor proves every member's saved password is in the keyring —
 a crew that cannot all log in starts none.
 
+To (re)start one member without touching the rest — in the graphical
+window that is `/crew launch <name>` ("Viewing and interacting"
+below) — name it with
+`--only`: `hailstone_headless --crew crew.ini --only Tankguy` supervises
+just that member — same stagger, drive file, `exec` and 30 s relaunch
+on a dead link as the full crew, with everything else (account, game
+and data folders, plugins) read from the crew file, so no
+single-character command line is needed. `--only` is repeatable, and
+the name is the member's label or its `character`, any case; a name
+that is not a member is an error listing the members there are. Only
+the named members' saved passwords are proven before they start.
+Camp a same character already in game first (for example one recovered
+in a graphical window), or the two logins boot each other. Do not
+re-run the whole `--crew` for this: it would start second copies of
+every member already running.
+
 ```ini
 [crew]
 data_dir=C:/Hailstone
@@ -201,7 +217,15 @@ In A's window, type `/crew`. The Crew window lists the `drive-*.txt` files in
 that character. The buttons are commands too: `/crew <name>` takes that
 character (**Control**, or **View** when it serves no control lease) and
 `/crew release` hands the window back, which is what Sentinel's peer table
-queues when a name there is clicked (its own row releases). A is parked with its connection alive in the background.
+queues when a name there is clicked (its own row releases). A member
+whose headless is down (no drive file, so no button) comes back with
+`/crew launch <name>`: the window starts a one-member supervisor
+(`--crew <crew file> --only <label>`) from the crew file it launched
+this session (or the login screen's `crew.ini`), refusing a member
+that is already up; it appears in this window's list at zone-in.
+Feedback ("launching …", an unknown name with the member list) lands
+in the current character's chat as `[Crew]` lines. Plugins on a
+headless member can queue it the same way through the drive pipe. A is parked with its connection alive in the background.
 The window loads L's snapshot and UI layout. **View** on another member swaps
 the observed character while A stays parked. **Release** restores A. A switch
 within the same server profile, zone, and instance can keep the loaded scene

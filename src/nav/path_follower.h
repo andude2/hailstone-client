@@ -24,6 +24,7 @@ struct SteerOutput {
     bool active = false; // false: leave the movement alone
     float yaw = 0.0f;    // world yaw (radians, counterclockwise from +X, game/coords.h)
     bool forward = false;
+    bool back = false;   // walk backward (a maintained /stick backing out to its distance, still facing yaw)
     bool jump = false;   // pressed this step
     int strafe = 0;      // -1 left, +1 right
     std::optional<float> pitch; // the look pitch (radians, up positive) while swimming; none: leave it

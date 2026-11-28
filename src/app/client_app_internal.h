@@ -835,6 +835,10 @@ private:
     void start_login_with_crew();
     void refresh_headless_launcher();
     bool launch_crew_file(const std::filesystem::path& crew_path);
+    // "/crew launch <name>": start (or restart) one member of the remembered crew file headless
+    // (a --crew --only supervisor, so its link deaths relaunch) without touching the members
+    // already running; refuses a member that is already up. Feedback goes to this window's chat.
+    bool launch_crew_member(std::string_view name);
     // --account: the saved account's keyring password, then start_login(); else the login screen says why.
     void start_account_login();
     // The login screen's Characters list: logs in to the picked character's account (its saved password, or the
@@ -1012,7 +1016,8 @@ private:
     void spawn_control_window(std::size_t entry);
     bool switch_to_crew(const std::filesystem::path& file, bool interact, bool control);
     // /crew with no argument toggles the Crew window; "/crew release" and "/crew <name>" are the
-    // window's Release and Control/View buttons as commands (Sentinel's peer table queues them).
+    // window's Release and Control/View buttons as commands (Sentinel's peer table queues them),
+    // and "/crew launch <name>" (re)starts that crew member headless (launch_crew_member).
     void crew_command(std::string_view args);
     void release_observe();
     void pump_parked_connection();
@@ -1168,6 +1173,12 @@ private:
     void apply_video_options();
     // Vertical sync, the frame caps and the field of view (apply_settings).
     void apply_frame_options();
+    // The hero's forge filter in force (hailstone.ini display.hero_forge_filter once the Options window has
+    // set it, else the character library's, from the game folder's eqclient.ini), and putting the saved one
+    // on the zone's character library (client_app_zone.cpp, and as the option changes). A change re-dresses
+    // the spawns it draws differently by itself (render::ActorRenderer resolves each look under the filter).
+    std::uint32_t hero_forge_filter() const;
+    void apply_hero_forge_filter();
     // Sets game_'s base folder (core/asset_folder_choice.h), running the asset-folder picker when nothing usable is
     // known; false when the player quit it (app/client_app_options.cpp).
     bool choose_asset_folder();
@@ -1472,6 +1483,9 @@ private:
     Clock::time_point server_hint_at_{};
     std::vector<std::string> worlds_noted_; // the worlds the login server listed, as set_listed_worlds() last had them
     platform::ChildProcesses box_clients_; // the box set's other windows
+    // The crew file this window last launched headless (launch_crew_file: crew.ini, or the box
+    // set's run/box-crew.ini); "/crew launch <name>" restarts one member from it (--crew --only).
+    std::filesystem::path crew_file_;
     platform::ChildProcesses tools_;       // the tool add-ons the player started (left running when Hailstone quits)
     // The updater (app/client_app_update.cpp, docs/updater.md): null when updates are off for this run.
     std::unique_ptr<Updater> updater_;

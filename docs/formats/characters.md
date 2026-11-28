@@ -492,6 +492,13 @@ UpdateNewArmorSlot.
 They are made when the spawn arrives and again when the group or raid changes; a change the active filter does not
 see rebuilds nothing.
 
+The filter starts as the game folder's `eqclient.ini` `[Defaults] ActorNewArmorFilter` (default 24: every player
+and NPC shown). Options > Display > "Hero's Forge Armor" (both packs) offers the original Display page's nine
+choices — None, Me, My Group, My Raid, All PCs, Me + NPCs, Group + NPCs, Raid + NPCs, All
+(`game::kHeroForgeArmorFilters`) — and keeps the picked mask in `hailstone.ini` (`display.hero_forge_filter`),
+over the `eqclient.ini` value from then on. The window opens on the choice that draws as the filter in force does
+(`game::hero_forge_armor_index`); a change takes effect at once, re-dressing the spawns it draws differently.
+
 `OP_Illusion` applies decoded Drakkin heritage, tattoo and detail changes. Zero resets a feature and the omitted-value
 sentinel keeps it.
 
@@ -524,7 +531,11 @@ illusion (docs/unknowns.md).
   drawn as 2.
 - **Robes:** chest 10–16. Arms and wrists then show the chest's material. On a Luclin model they also take the chest's
   tint and hero's forge flag, and a Froglok's legs do the same (`PlayerClient::HandleMaterialEx` @0x594e50;
-  `game::luclin_armor_slot`).
+  `game::luclin_armor_slot`). A worn robe also suppresses the arms, wrists, legs and feet pieces in
+  `ApplyArmorTexture` / `UpdateNewArmorSlot` (the robe mesh covers them) — but only while the chest is drawn as a
+  robe: with a hero's forge chest piece shown instead, the other slots' forge pieces show (`robe_worn` in
+  src/game/actor_look.cpp; seen live on EZ Server, where monk chests of robe material 16 with a full forge set showed the
+  forge chest over bare arms and legs, where the original shows the forge arms and legs).
 
 #### Classic (WLD) dressing
 

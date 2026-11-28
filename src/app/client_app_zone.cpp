@@ -208,6 +208,7 @@ void ClientApp::load_zone(const std::string& short_name) {
         actor_renderer_ = std::make_unique<render::ActorRenderer>(vk_, library, shader_dir_, std::move(actor_kept_));
         ui_host_.char_library = &actor_renderer_->library();
         actor_library_ = library;
+        apply_hero_forge_filter(); // the Options window's setting, over the library's eqclient.ini filter
         world_objects_->set_zone(zone_ ? &*zone_ : nullptr, library); // item models for dropped items
     } catch (const std::exception& e) {
         log::warn("character models unavailable in {}: {}", short_name, e.what());

@@ -896,6 +896,7 @@ void ClientApp::update_player(float dt) {
             if (steer.active) {
                 yaw_ = steer.yaw;
                 mk.forward = steer.forward;
+                mk.back = steer.back;
                 mk.jump = mk.jump || steer.jump;
                 mk.strafe_left = steer.strafe < 0;
                 mk.strafe_right = steer.strafe > 0;

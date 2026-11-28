@@ -45,6 +45,10 @@ struct HeadlessOptions {
     std::string server;   // --server NAME|ID: a saved server (servers/<id>), by id or name
     std::string account;  // --account USER: a saved account of --server, its password from the system keyring
     std::string crew_file; // --crew FILE: supervise one child per crew member (below) instead of one character
+    // --only NAME (repeatable, with --crew): supervise only the named members
+    // (a member's label or its character, any case) — restart one character
+    // headless without spelling out its whole single-character command line.
+    std::vector<std::string> crew_only;
     std::string plugin_autoload = "*"; // --autoload LIST: the plugins to load ("*" all, else names, space/comma separated)
     bool chat_log = true; // --no-chat-log: drain chat without printing it (the hooks still see every line)
     bool quiet = false;   // --quiet: the log goes to its file only, nothing to this console (a crew child)
@@ -147,6 +151,12 @@ struct CrewFile {
     std::string error; // empty: parsed
 };
 CrewFile parse_crew_file(std::string_view text);
+// Narrows a parsed crew to the --only names (each a member's label or its
+// character, any case; a member named twice is kept once, crew order kept).
+// Returns an empty string when it narrowed the crew, else the problem text
+// (an unknown name, listing the members there are); the crew is untouched
+// then. Pure, like parse_crew_file.
+std::string crew_select_members(CrewFile& crew, const std::vector<std::string>& only);
 std::string format_crew_file(const CrewFile& crew);
 std::filesystem::path crew_drive_dir(const CrewFile& crew, const std::filesystem::path& data_dir);
 void clear_stale_drive_files(const std::filesystem::path& drive_dir);

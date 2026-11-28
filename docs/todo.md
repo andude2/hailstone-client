@@ -744,7 +744,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Find: quest givers from the server script** (0x1436 / 0x1437; `quest_npcs`): the NPCs whose own quest file takes hand-ins or talks, made once per zone process and kept. Not tried on a live server.
 - [ ] Find: the gamepad minimap's marks; quest givers measured on a live server (the zone log's line) and the figure put in server/README.md.
 - [ ] A key binding of the client's own (the key window holds only the original's commands): walk to the target; `/nav target` on a hot button meanwhile.
-- [ ] Tactical queries for bots (a kite point; `/stick`'s pin, `!front`, `moveback`, `uw`, and following a changed target without `hold`).
+- [ ] Tactical queries for bots (a kite point; `/stick`'s pin, `!front`, `uw`, and following a changed target without `hold`). (`moveback` is done, as `/stick maintain`.)
 - [ ] **Auto Combat** (a script with its own window, an add-on in a repository of its own).
   - Manual (full and partial), Hunter (roam and camp) and Assist modes; Spells and Abilities pages of rows with conditions.
   - Client side done: `Me.AbilityReady` / `CombatAbilityReady` / `AltAbilityReady` and timers, `Target.Buff` and the rest from OP_TargetBuffs, `/stick`, line of sight, `hailstone.server_rule`, `hailstone.hold_autoskill` and `autoskill_list`.

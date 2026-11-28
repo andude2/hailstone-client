@@ -164,7 +164,7 @@ void set_bool(lua_State* L, const char* k, bool v) {
 // An item as a table. With the connection (an item the player carries), also how long its click's recast still has
 // to go.
 void push_item(lua_State* L, const net::Item& it, const net::GameConnection* c = nullptr) {
-    lua_createtable(L, 0, 22);
+    lua_createtable(L, 0, 64);
     set_int(L, "id", it.id);
     set_str(L, "name", it.name);
     set_int(L, "type", it.item_type);
@@ -173,11 +173,84 @@ void push_item(lua_State* L, const net::Item& it, const net::GameConnection* c =
     set_int(L, "races", it.races);
     set_int(L, "icon", it.icon);
     set_int(L, "stack", it.stack_count);
+    set_int(L, "max_stack", it.max_stack);
     set_int(L, "charges", it.charges);
+    set_num(L, "weight", static_cast<lua_Number>(it.weight) / 10.0);
+    set_bool(L, "no_drop", it.no_drop == 0);
+    set_bool(L, "no_rent", it.no_rent == 0);
+    set_bool(L, "lore", !it.lore.empty() && it.lore[0] == '*');
+    set_bool(L, "attuneable", it.attuneable != 0);
+    set_bool(L, "tradeskills", it.tradeskills != 0);
+    set_int(L, "value", it.value);
+    set_int(L, "tribute", it.favor);
+    set_int(L, "equip_slots", it.equip_slots);
+    set_int(L, "aug_type", it.aug_type);
+    lua_createtable(L, 6, 0);
+    for (std::size_t i = 0; i < it.aug_sockets.size(); ++i) {
+        lua_createtable(L, 0, 2);
+        set_int(L, "type", it.aug_sockets[i].type);
+        set_bool(L, "visible", it.aug_sockets[i].visible != 0);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    lua_setfield(L, -2, "aug_slots");
+    set_int(L, "ac", it.ac);
+    set_int(L, "hp", it.hp);
+    set_int(L, "mana", it.mana);
+    set_int(L, "endurance", it.endurance);
+    set_int(L, "str", it.astr);
+    set_int(L, "sta", it.asta);
+    set_int(L, "agi", it.aagi);
+    set_int(L, "dex", it.adex);
+    set_int(L, "wis", it.awis);
+    set_int(L, "int", it.aint);
+    set_int(L, "cha", it.acha);
+    set_int(L, "sv_magic", it.mr);
+    set_int(L, "sv_fire", it.fr);
+    set_int(L, "sv_cold", it.cr);
+    set_int(L, "sv_disease", it.dr);
+    set_int(L, "sv_poison", it.pr);
+    set_int(L, "sv_corruption", it.sv_corruption);
+    set_int(L, "heroic_str", it.heroic_str);
+    set_int(L, "heroic_sta", it.heroic_sta);
+    set_int(L, "heroic_agi", it.heroic_agi);
+    set_int(L, "heroic_dex", it.heroic_dex);
+    set_int(L, "heroic_wis", it.heroic_wis);
+    set_int(L, "heroic_int", it.heroic_int);
+    set_int(L, "heroic_cha", it.heroic_cha);
+    set_int(L, "heroic_sv_magic", it.heroic_mr);
+    set_int(L, "heroic_sv_fire", it.heroic_fr);
+    set_int(L, "heroic_sv_cold", it.heroic_cr);
+    set_int(L, "heroic_sv_disease", it.heroic_dr);
+    set_int(L, "heroic_sv_poison", it.heroic_pr);
+    set_int(L, "heroic_sv_corruption", it.heroic_sv_corrup);
+    set_int(L, "attack", it.attack);
+    set_int(L, "damage", it.damage);
+    set_int(L, "delay", it.delay);
+    set_int(L, "range", it.range);
+    set_int(L, "haste", it.haste);
+    set_int(L, "avoidance", it.avoidance);
+    set_int(L, "accuracy", it.accuracy);
+    set_int(L, "stun_resist", it.stun_resist);
+    set_int(L, "strike_through", it.strike_through);
+    set_int(L, "dot_shield", it.dot_shield);
+    set_int(L, "damage_shield", it.damage_shield);
+    set_int(L, "ds_mitigation", it.ds_mitigation);
+    set_int(L, "spell_shield", it.spell_shield);
+    set_int(L, "shielding", it.shielding);
+    set_int(L, "combat_effects", it.combat_effects);
+    set_int(L, "clairvoyance", it.clairvoyance);
+    set_int(L, "heal_amt", it.heal_amt);
+    set_int(L, "spell_dmg", it.spell_dmg);
     auto spell = [](std::int32_t id) { return id > 0 ? id : 0; };
     set_int(L, "click_spell", spell(it.effects[net::kEffectClick].effect));
+    set_str(L, "click_spell_name", it.effects[net::kEffectClick].name);
     set_int(L, "scroll_spell", spell(it.effects[net::kEffectScroll].effect));
+    set_int(L, "focus_spell", spell(it.effects[net::kEffectFocus].effect));
+    set_str(L, "focus_spell_name", it.effects[net::kEffectFocus].name);
+    set_int(L, "worn_spell", spell(it.effects[net::kEffectWorn].effect));
+    set_str(L, "worn_spell_name", it.effects[net::kEffectWorn].name);
     set_int(L, "req_level", it.req_level);
+    set_int(L, "rec_level", it.rec_level);
     set_int(L, "bag_slots", it.is_bag() ? it.bag_slots : 0);
     // The click effect (block 0): its type (as the item record carries it), level, cast time (ms), recast (s), the
     // recast's timer group and the charges it starts with (-1: unlimited).
@@ -1320,6 +1393,7 @@ int l_item(lua_State* L) {
     }
     const net::GameConnection* c = readable(Script::of(L));
     const net::Item* it = c ? c->inventory().at(slot) : nullptr;
+    if (it && slot.aug >= 0) it = it->content(static_cast<std::uint32_t>(slot.aug));
     if (!it) return 0;
     push_item(L, *it, c);
     return 1;

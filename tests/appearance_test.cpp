@@ -762,6 +762,62 @@ TEST_CASE("hero's forge attachment routing is scoped to resolved armor tags on b
     }
 }
 
+TEST_CASE("a robe-material chest with a hero's forge set still shows the forge arms and legs") {
+    using namespace hailstone::game;
+    // Seen live on EZ Server: a monk (Vepaon) whose chest item has robe material 16 and who wears the 9700
+    // hero's forge set. The robe suppression (a worn robe covers arms and legs, so their pieces are not
+    // attached) keyed on the chest's material alone, so the forge chest showed over bare arms and legs; the
+    // original shows the forge arms and legs. With no hero's forge chest shown the robe rules stand.
+    struct ForgeEnv : ArmorEnv {
+        bool modern = false;
+        bool new_model() override { return modern; }
+        std::optional<NewArmorTag> find_new_armor_tag(std::uint32_t id, const std::string&) override {
+            if (id < 9700 || id > 9706) return std::nullopt;
+            NewArmorTag tag;
+            tag.it_number = static_cast<std::int32_t>(id);
+            tag.it_pair = static_cast<std::int32_t>(id);
+            return tag;
+        }
+    };
+    auto attached = [](const ForgeEnv& env, const std::string& name) {
+        for (const auto& a : env.attached)
+            if (a.first == name) return true;
+        return false;
+    };
+    for (bool modern : {false, true}) {
+        for (bool forge_chest : {true, false}) {
+            ForgeEnv env;
+            env.modern = modern;
+            ActorLook look = luclin_look(1, 0, "HUM"); // race 1, male
+            look.armor[kSlotChest].material = 16;      // a robe material
+            look.armor[kSlotChest].new_armor_id = forge_chest ? 9701 : 0;
+            look.armor[kSlotArms].material = 1;
+            look.armor[kSlotArms].new_armor_id = 9702;
+            look.armor[kSlotLegs].material = 1;
+            look.armor[kSlotLegs].new_armor_id = 9705;
+            look.armor[kSlotFeet].material = 1;
+            look.armor[kSlotFeet].new_armor_id = 9706;
+            apply_armor_texture(look, env, -1);
+            CHECK(attached(env, "IT9702") == forge_chest);
+            CHECK(attached(env, "IT9705") == forge_chest);
+            CHECK(attached(env, "IT9706") == forge_chest);
+        }
+        // The filter hiding the forge chest brings the robe rules back:
+        // the robe is what is drawn then, and it covers arms and legs.
+        ForgeEnv env;
+        env.modern = modern;
+        ActorLook look = luclin_look(1, 0, "HUM");
+        look.new_armor_filtered = true;
+        look.armor[kSlotChest].material = 16;
+        look.armor[kSlotChest].new_armor_id = 9701;
+        look.armor[kSlotArms].new_armor_id = 9702;
+        look.armor[kSlotLegs].new_armor_id = 9705;
+        apply_armor_texture(look, env, -1);
+        CHECK_FALSE(attached(env, "IT9702"));
+        CHECK_FALSE(attached(env, "IT9705"));
+    }
+}
+
 TEST_CASE("SwapFace names the Luclin head materials by face variant and index") {
     using namespace hailstone::game;
     FaceEnv env;
@@ -836,6 +892,43 @@ TEST_CASE("Luclin eyes: CHR_EYE<colour + race offset> on the eye palette entries
     find_eye_materials(f, frog);
     CHECK(f.eye_left == 1);
     CHECK(f.eye_right == 1);
+}
+
+TEST_CASE("the Options hero's forge choices are the nine ActorNewArmorFilter masks, matched by what they draw") {
+    // Each of the nine is its own choice.
+    for (int i = 0; i < game::kHeroForgeArmorFilterCount; ++i)
+        CHECK(game::hero_forge_armor_index(game::kHeroForgeArmorFilters[static_cast<std::size_t>(i)]) == i);
+    // eqclient.ini's default 24 (every player 8 + NPCs 0x10) shows everyone: it reads as All.
+    CHECK(game::hero_forge_armor_index(24) == 8);
+    // A mask short of the cumulative bits still reads as the choice it draws as: 2 alone shows the local
+    // player (its bits carry 2) and group members, as My Group does; 8 alone every player, as All PCs.
+    CHECK(game::hero_forge_armor_index(2) == 2);
+    CHECK(game::hero_forge_armor_index(8) == 4);
+    // Masks no choice draws as: NPCs only, and raid members only.
+    CHECK(game::hero_forge_armor_index(0x10) == -1);
+    CHECK(game::hero_forge_armor_index(4) == -1);
+    // The chosen masks show the kinds their names promise (resolve_new_armor_filter's answer per kind).
+    auto shown = [](std::uint32_t filter, std::uint8_t type, bool self, bool group, bool raid) {
+        game::Appearance a;
+        a.new_armor_bits = game::new_armor_bits(type, self, group, raid);
+        game::resolve_new_armor_filter(a, filter);
+        return a.new_armor_bits != 0;
+    };
+    const std::uint32_t me = game::kHeroForgeArmorFilters[1], group = game::kHeroForgeArmorFilters[2],
+                        raid = game::kHeroForgeArmorFilters[3], pcs = game::kHeroForgeArmorFilters[4],
+                        me_npcs = game::kHeroForgeArmorFilters[5];
+    CHECK(shown(me, 0, true, false, false));
+    CHECK_FALSE(shown(me, 0, false, true, false));
+    CHECK(shown(group, 0, false, true, false));
+    CHECK_FALSE(shown(group, 0, false, false, true));
+    CHECK(shown(raid, 0, false, false, true));
+    CHECK_FALSE(shown(raid, 0, false, false, false));
+    CHECK(shown(pcs, 0, false, false, false));
+    CHECK_FALSE(shown(pcs, 1, false, false, false));
+    CHECK(shown(me_npcs, 1, false, false, false));
+    CHECK_FALSE(shown(me_npcs, 0, false, true, false));
+    CHECK_FALSE(shown(game::kHeroForgeArmorFilters[0], 0, true, true, true));
+    CHECK(shown(game::kHeroForgeArmorFilters[8], 1, false, false, false));
 }
 
 TEST_CASE("a hero's forge slot whose piece is not shown keeps its body tint (Luclin legs)" *

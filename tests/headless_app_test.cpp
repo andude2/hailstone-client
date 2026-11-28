@@ -171,6 +171,58 @@ TEST_CASE("headless: a crew file parses members and shared keys; a member withou
     CHECK_FALSE(app::parse_crew_file("[crew]\nstagger=5\n").error.empty());
 }
 
+TEST_CASE("headless: --crew --only supervises only the named members") {
+    auto a = app::parse_headless_args({"--crew", "crew.ini", "--only", "Juwuje", "--only", "Velari"});
+    CHECK(a.error.empty());
+    REQUIRE(a.options.crew_only.size() == 2);
+    CHECK(a.options.crew_only[0] == "Juwuje");
+    CHECK_FALSE(app::parse_headless_args({"--only", "Juwuje"}).error.empty()); // --only needs --crew
+    CHECK_FALSE(app::parse_headless_args({"--crew", "crew.ini", "--only"}).error.empty());
+
+    const char* text = "[crew]\n"
+                       "\n"
+                       "[Tank]\n"
+                       "server=ez\n"
+                       "account=crew1\n"
+                       "character=Tankguy\n"
+                       "\n"
+                       "[Juwuje]\n"
+                       "server=ez\n"
+                       "account=crew2\n"
+                       "character=Juwuje\n"
+                       "\n"
+                       "[Velari]\n"
+                       "server=ez\n"
+                       "account=crew3\n";
+    auto one = app::parse_crew_file(text);
+    REQUIRE(one.error.empty());
+    CHECK(app::crew_select_members(one, {"juwuje"}).empty()); // any case
+    REQUIRE(one.members.size() == 1);
+    CHECK(one.members[0].label == "Juwuje");
+
+    auto by_character = app::parse_crew_file(text);
+    CHECK(app::crew_select_members(by_character, {"Tankguy"}).empty()); // character, not label
+    REQUIRE(by_character.members.size() == 1);
+    CHECK(by_character.members[0].label == "Tank");
+
+    auto several = app::parse_crew_file(text);
+    // Named out of order and twice: crew order kept, each member once.
+    CHECK(app::crew_select_members(several, {"Velari", "Tank", "Velari"}).empty());
+    REQUIRE(several.members.size() == 2);
+    CHECK(several.members[0].label == "Tank");
+    CHECK(several.members[1].label == "Velari");
+
+    auto unknown = app::parse_crew_file(text);
+    const std::string problem = app::crew_select_members(unknown, {"Nobody"});
+    CHECK(problem.find("Nobody") != std::string::npos);
+    CHECK(problem.find("Juwuje") != std::string::npos); // lists the members there are
+    CHECK(unknown.members.size() == 3);                 // untouched on a bad name
+
+    auto all = app::parse_crew_file(text);
+    CHECK(app::crew_select_members(all, {}).empty()); // no --only: the whole crew
+    CHECK(all.members.size() == 3);
+}
+
 TEST_CASE("headless: --drive-control parses, needs a file, and is exclusive with observe") {
     auto c = app::parse_headless_args({"--host", "h", "--user", "u", "--password", "p", "--character", "c",
                                        "--game-dir", "/g", "--drive-control", "--drive-file", "run/drive-L.txt"});

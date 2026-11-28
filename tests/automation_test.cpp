@@ -838,3 +838,60 @@ print('[bag] ' .. bag.bag_slots .. ' ' .. tostring(bag.click_spell) .. ' ' .. to
     CHECK(has("[ready] true"));
     CHECK(has("[bag] 4 0 nil")); // no click effect: no click fields
 }
+
+TEST_CASE("Automation: hailstone.item exposes stats, flags, augment sockets, and focus/worn spells") {
+    AutomationHost h;
+    using A = net::GameConnectionTestAccess;
+    net::Item gear;
+    gear.name = "Sword of Testing";
+    gear.id = 7777;
+    gear.ac = 35;
+    gear.hp = 250;
+    gear.mana = 120;
+    gear.astr = 12;
+    gear.heroic_str = 5;
+    gear.mr = 15;
+    gear.heroic_mr = 3;
+    gear.no_drop = 0;
+    gear.lore = "*Lore";
+    gear.tradeskills = 1;
+    gear.value = 50000;
+    gear.favor = 400;
+    gear.weight = 45;
+    gear.equip_slots = (1u << net::kSlotPrimary);
+    gear.aug_sockets[0] = {4, 1, 0};
+    gear.aug_sockets[1] = {7, 0, 0};
+    net::Item aug0;
+    aug0.id = 8888;
+    aug0.name = "Gem of Testing";
+    aug0.ac = 10;
+    gear.contents.push_back({0, std::move(aug0)});
+    gear.effects[net::kEffectFocus].effect = 2222;
+    gear.effects[net::kEffectFocus].name = "Focus Test";
+    gear.effects[net::kEffectWorn].effect = 3333;
+    gear.effects[net::kEffectWorn].name = "Worn Test";
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotPrimary), gear);
+    h.automation->frame();
+    h.write("gear.lua", R"lua(
+local hs = require('hailstone')
+local it = hs.item(13)
+print(string.format('[stats] %d %d %d %d %d %d %d', it.ac, it.hp, it.mana, it.str, it.heroic_str, it.sv_magic, it.heroic_sv_magic))
+print(string.format('[meta] %s %s %s %.1f %d %d %d', tostring(it.no_drop), tostring(it.lore), tostring(it.tradeskills),
+  it.weight, it.value, it.tribute, it.equip_slots))
+print(string.format('[augs] %d %s %d %s', it.aug_slots[1].type, tostring(it.aug_slots[1].visible),
+  it.aug_slots[2].type, tostring(it.aug_slots[2].visible)))
+local aug0 = hs.item{type = 0, slot = 13, sub = -1, aug = 0}
+local aug1 = hs.item{type = 0, slot = 13, sub = -1, aug = 1}
+print(string.format('[aug0] %d %s %d %s', aug0.id, aug0.name, aug0.ac, tostring(aug1)))
+print(string.format('[spells] %d:%s %d:%s', it.focus_spell, it.focus_spell_name, it.worn_spell, it.worn_spell_name))
+)lua");
+    REQUIRE(h.automation->scripts().run("gear", {}));
+    h.automation->frame();
+    const auto lines = h.chat();
+    auto has = [&](const std::string& t) { return std::find(lines.begin(), lines.end(), t) != lines.end(); };
+    CHECK(has("[stats] 35 250 120 12 5 15 3"));
+    CHECK(has("[meta] true true true 4.5 50000 400 8192"));
+    CHECK(has("[augs] 4 true 7 false"));
+    CHECK(has("[aug0] 8888 Gem of Testing 10 nil"));
+    CHECK(has("[spells] 2222:Focus Test 3333:Worn Test"));
+}
