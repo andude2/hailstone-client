@@ -63,6 +63,22 @@ struct AddonsEnv {
     std::function<std::int64_t()> now; // seconds (the check interval); empty: the system clock
 };
 
+// What a suggested add-on's manifest must be (inspect()): the add-on index's name and key for it. A manifest that
+// is another add-on, or signed with another key (or none), is blocked.
+struct AddonExpect {
+    std::string name;
+    Ed25519PublicKey key{};
+};
+
+// One of the offer's requires or wants (docs/addons.md "Dependencies"), as things stand.
+struct AddonOfferNeed {
+    AddonDependency dependency;
+    bool met = false;                  // installed (or being installed), new enough
+    std::string link;                  // where its own card comes from: the add-on index's source, else the record's
+    std::optional<AddonExpect> expect; // from the index: its card is held to the index's name and key
+    std::string text;                  // the sentence the card shows
+};
+
 // A manifest fetched for a link, waiting for the player's yes: the install card.
 struct AddonOffer {
     std::string link;          // as pasted
@@ -75,13 +91,8 @@ struct AddonOffer {
     bool older = false;        // older than the installed version: install_offer needs older_ok
     std::string blocked;       // why it cannot be installed ("" it can)
     bool suggested = false;    // opened from a suggestion (docs/addons.md "Suggested add-ons")
-};
-
-// What a suggested add-on's manifest must be (inspect()): the add-on index's name and key for it. A manifest that
-// is another add-on, or signed with another key (or none), is blocked.
-struct AddonExpect {
-    std::string name;
-    Ed25519PublicKey key{};
+    std::vector<AddonOfferNeed> needs; // its requires and wants
+    std::string needed_by;     // opened because this add-on, just installed, needs or wants it ("" the player's own)
 };
 
 enum class AddonState : std::uint8_t {
@@ -140,14 +151,17 @@ public:
     AddonManager& operator=(const AddonManager&) = delete;
 
     // Fetches the manifest a link names: the offer, or a message why not. `expect`: a suggested add-on's, from the
-    // add-on index.
+    // add-on index. The add-ons a previous install still had to offer (its dependencies) are not offered.
     void inspect(std::string link, std::optional<AddonExpect> expect = std::nullopt);
     // Reads cached dependency declarations. An explicit request queues a manifest-only check.
     std::optional<ServerManagementAddonTlos> addon_tlos(std::string_view source, bool request);
+    // Puts the card away. One opened for a dependency (AddonOffer::needed_by) goes on to the next one waiting.
     void cancel_offer();
     // The player said yes to the offer: download, check and stage it (installed by install_ready()). An offer older
     // than the installed version (AddonOffer::older) needs `older_ok`, the player's second yes; without it the offer
-    // stays and the message says why.
+    // stays and the message says why. Then each add-on it needs or wants that is not installed and can be found (the
+    // add-on index, else the record's source) is offered on a card of its own, one after another: each is installed
+    // only on its own yes, with its own capabilities. One the player declines leaves this one installed, waiting.
     void install_offer(bool older_ok = false);
     // Looks for newer versions of the add-ons with auto-update on (`now`: whatever the interval says, and every
     // add-on).
@@ -224,6 +238,15 @@ private:
     };
     int check_one(const InstalledAddon& a, const std::optional<Approval>& approved);
     void reload_rows();
+    void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by);
+    // The offer's needs against what is installed, being installed or put in by hand, and where each can be found.
+    std::vector<AddonOfferNeed> offer_needs(const AddonManifest& m);
+    // Opens the next dependency's card waiting (false: none; the chain's errors are said then).
+    bool next_dependency_card();
+    struct DependencyCard {
+        std::string needed_by, name, link;
+        std::optional<AddonExpect> expect;
+    };
 
     AddonsEnv env_;
     mutable std::mutex mutex_;
@@ -239,6 +262,11 @@ private:
     // Lower-case names of the add-ons removed this run: a check that read installed.txt before the removal does not
     // bring them back. A new install of the same name (install_offer) takes its name out.
     std::set<std::string> removed_;
+    // The dependencies' cards still to offer, and the names offered in this chain (lower case): each once.
+    static constexpr std::size_t kMaxDependencyCards = 32;
+    std::deque<DependencyCard> dependency_cards_;
+    std::set<std::string> dependency_offered_;
+    std::string dependency_errors_; // the cards that could not be looked at, said when the chain ends
     std::thread worker_;
 };
 

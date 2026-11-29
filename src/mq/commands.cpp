@@ -9,6 +9,7 @@
 
 #include "game/coords.h"
 #include "game/doors.h"
+#include "game/slash_commands.h"
 #include "game/world_state.h"
 #include "mq/nav_commands.h"
 #include "mq/map_filter.h"
@@ -142,6 +143,7 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
         noparse_ = before;
     });
     h.add_command(owner_, "/docommand", [this](std::string_view args) { run_nested(args); });
+    h.add_command(owner_, "/loadcfg", [this](std::string_view args) { load_cfg(args); });
     // /invoke ${Window[...].DoOpen} (MQ's InvokeCmd sets bRunNextCommand and nothing else): the line's ${...} were
     // read before the command got it, and reading a window method is what acts (Window's LeftMouseUp, DoOpen ...).
     h.add_command(owner_, "/invoke", [](std::string_view) {});
@@ -335,6 +337,22 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
             env_.face(heading_between(spawn_position(*me), to), fast);
         },
         plugin::kCapMove);
+    h.add_command(
+        owner_, "/look",
+        [this](std::string_view args) {
+            // MQ's Look: the first word as a number, 0 (level) when it is none, refused past 128 either way.
+            if (!env_.look) return;
+            std::string_view rest = trim(args);
+            double angle = 0;
+            if (!parse_float(first_word(rest), angle)) angle = 0;
+            if (!std::isfinite(angle)) return; // "nan", "inf": MQ would set it; this client leaves the look as it is
+            if (angle > 128.0 || angle < -128.0) {
+                say(std::format("/look -- Angle {:f} out of range.", angle));
+                return;
+            }
+            env_.look(static_cast<float>(angle));
+        },
+        plugin::kCapMove);
     h.add_command(owner_, "/keypress", [this](std::string_view args) {
         std::string_view rest = trim(args);
         std::string key = first_word(rest);
@@ -353,15 +371,17 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
 
 // Each level is a few frames of the native stack (and two passes through the hooks for a script's line), so a line
 // that nests them without end ("/docommand /docommand ...") is cut off here rather than overflowing it.
+bool Commands::too_deep() const {
+    if (nested_ < kMaxNestedCommands) return false;
+    if (env_.echo)
+        env_.echo(std::format("[MQ] /docommand, /noparse, /squelch and /loadcfg nest at most {} deep: the rest of the "
+                              "line is dropped",
+                              kMaxNestedCommands));
+    return true;
+}
+
 void Commands::run_nested(std::string_view args) {
-    if (!env_.run) return;
-    if (nested_ >= kMaxNestedCommands) {
-        if (env_.echo)
-            env_.echo(std::format("[MQ] /docommand, /noparse and /squelch nest at most {} deep: the rest of the line is "
-                                  "dropped",
-                                  kMaxNestedCommands));
-        return;
-    }
+    if (!env_.run || too_deep()) return;
     // The outer line was parsed (or left as written) before its command got it: its rest is not parsed again, or a
     // value holding "${" would be read after all (docs/plugins.md "MQ commands"). A one-line flag rather than
     // noparse_, so that a bind's own mq.cmd lines under /docommand are still parsed.
@@ -370,6 +390,65 @@ void Commands::run_nested(std::string_view args) {
     env_.run(std::string(args));
     nested_parsed_ = false; // a run that did not reach the filters
     --nested_;
+}
+
+// The file's lines are run as written in it, so each is parsed (${...}) as it runs, as MacroQuest's DoCommand parses a
+// .cfg line; they run as whoever sent /loadcfg (a script's with its own capabilities), not as the player.
+void Commands::load_cfg(std::string_view args) {
+    while (!args.empty() && (args.front() == ' ' || args.front() == '\t')) args.remove_prefix(1);
+    while (!args.empty() && (args.back() == ' ' || args.back() == '\t')) args.remove_suffix(1);
+    if (args.empty()) {
+        say("Usage: /loadcfg <filename>");
+        return;
+    }
+    // A window's line (LiteralLine) is text others wrote, not the player's typing.
+    const bool typed = plugin::caller_name().empty() && g_literal_lines == 0;
+    auto file = env_.load_cfg ? env_.load_cfg(args, typed) : std::nullopt;
+    if (!file) {
+        say(std::format("Could not /loadcfg '{}'", args));
+        return;
+    }
+    if (!file->refused.empty()) {
+        say(file->refused);
+        return;
+    }
+    if (cfg_stack_.empty()) {
+        cfg_budget_ = kMaxCfgLines;
+        cfg_budget_said_ = false;
+    }
+    run_cfg(*file);
+}
+
+void Commands::run_cfg_files(const std::vector<CfgLoad>& files) {
+    cfg_budget_ = kMaxCfgLines;
+    cfg_budget_said_ = false;
+    for (const CfgLoad& file : files) {
+        if (!file.refused.empty()) say(file.refused);
+        else run_cfg(file);
+    }
+}
+
+void Commands::run_cfg(const CfgLoad& file) {
+    if (!env_.run || too_deep()) return;
+    if (std::find(cfg_stack_.begin(), cfg_stack_.end(), file.file) != cfg_stack_.end()) {
+        const std::size_t slash = file.file.find_last_of("/\\");
+        say(std::format("[MQ] /loadcfg: {} is already running; not run inside itself",
+                        slash == std::string::npos ? file.file : file.file.substr(slash + 1)));
+        return;
+    }
+    cfg_stack_.push_back(file.file);
+    ++nested_;
+    for (const std::string& line : file.lines) {
+        if (cfg_budget_ <= 0) {
+            if (!std::exchange(cfg_budget_said_, true))
+                say(std::format("[MQ] /loadcfg: stopped after {} .cfg lines; the rest are not run", kMaxCfgLines));
+            break;
+        }
+        --cfg_budget_;
+        env_.run(line);
+    }
+    --nested_;
+    cfg_stack_.pop_back();
 }
 
 std::int64_t Commands::now_ms() const {
@@ -421,6 +500,51 @@ Commands::~Commands() {
     }
 }
 
+bool Commands::allow_macro_prefix(const net::GameConnection& connection, std::string_view prefix) {
+    // Window methods can act during expansion, before the dispatcher checks the expanded command. Check each
+    // completed verb first, including verbs already expanded and commands inside wrappers that parse their line.
+    // `prefix` is the expanded text up to a `${`, so a word that runs to its end is complete: `/invoke${...}` is
+    // /invoke. Spaces and tabs both end a word.
+    while (!prefix.empty()) {
+        const auto start = prefix.find_first_not_of(" \t");
+        if (start == std::string_view::npos) return true;
+        prefix.remove_prefix(start);
+        const auto end = prefix.find_first_of(" \t");
+        const auto word = prefix.substr(0, end);
+        if (word.starts_with('/') && (env_.hooks->has_command(word) || plugin::known_extended_command(word))) {
+            if (!env_.allow_server_command(word)) return false;
+            if (end == std::string_view::npos) return true;
+            if (iequals(word, "/docommand") || iequals(word, "/squelch") || iequals(word, "/noparse") ||
+                iequals(word, "/nomodkey") || iequals(word, "/shiftkey") || iequals(word, "/ctrlkey")) {
+                prefix.remove_prefix(end + 1);
+                continue;
+            }
+            if (iequals(word, "/timed")) {
+                prefix.remove_prefix(end + 1);
+                game::next_cmd_arg(prefix);
+                continue;
+            }
+            return true;
+        }
+        const auto stock_start = prefix.find_first_not_of(" \t");
+        if (stock_start == std::string_view::npos) return true;
+        const auto stock = prefix.substr(stock_start);
+        if (!stock.starts_with('/') && !stock.starts_with('\'') && !stock.starts_with(':')) {
+            // Plain text is said (GameConnection::send_command), so the /say rule holds before its ${...} runs.
+            const auto plain = game::parse_command_line(stock, connection.player_is_gm(), &connection.strings());
+            return plain.kind != game::CommandLine::Kind::Text || !game::said_text_follows_say_rule(plain.text) ||
+                   env_.allow_server_command("/say");
+        }
+        const auto stock_end = stock.starts_with('/') ? stock.find_first_of(" \t\x12") : 1;
+        const auto command = game::parse_command_line(stock.substr(0, stock_end), connection.player_is_gm(),
+                                                      &connection.strings());
+        if (plugin::known_extended_command(command.word) && !env_.allow_server_command(command.word)) return false;
+        return command.kind != game::CommandLine::Kind::Command ||
+               env_.allow_server_command(game::slash_commands()[command.index].name);
+    }
+    return true;
+}
+
 void Commands::filter(std::string& line, plugin::Flow& flow) {
     // The line this filter sent on itself (below): parsed and checked already; final_check has it last.
     const bool parsed = std::exchange(nested_parsed_, false);
@@ -439,7 +563,18 @@ void Commands::filter(std::string& line, plugin::Flow& flow) {
             flow = plugin::Flow::Drop;
             return;
         }
-        line = parse_macro_data(env_.context(), line);
+        const auto& ctx = env_.context();
+        const auto* rules = ctx.conn && ctx.conn->server_rules() ? &*ctx.conn->server_rules() : nullptr;
+        if (env_.allow_server_command && rules && rules->commands.enabled && !rules->provisional) {
+            line = parse_macro_data(ctx, line, [&](std::string_view prefix) {
+                if (allow_macro_prefix(*ctx.conn, prefix)) return true;
+                flow = plugin::Flow::Drop;
+                return false;
+            });
+            if (flow == plugin::Flow::Drop) return;
+        } else {
+            line = parse_macro_data(ctx, line);
+        }
     }
     if (plugin::caller_caps() == plugin::kCapAll) return; // the player
     if (!check(line)) {

@@ -14,11 +14,13 @@
 #include <map>
 #include <sstream>
 #include <system_error>
+#include <utility>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "core/saturate.h"
@@ -193,7 +195,10 @@ int l_setmetatable(lua_State* L) {
     return lua_gettop(L);
 }
 
-const Context& ctx_of(lua_State* L) { return Script::of(L).host->env.context(); }
+const Context& ctx_of(lua_State* L) {
+    const Script& script = Script::of(L);
+    return script.dry_context ? *script.dry_context : script.host->env.context();
+}
 
 const Registry& reg_of(lua_State* L) { return *Script::of(L).host->env.registry; }
 
@@ -437,6 +442,21 @@ int l_cmd(lua_State* L) {
         s.host->env.run(std::string(given, len));
     });
     return 0;
+}
+
+// mq.addon(name): the version of the add-on of that name that runs now ("" one put in by hand), or nil
+// (docs/addons.md "Dependencies").
+int l_addon(lua_State* L) {
+    const char* name = luaL_checkstring(L, 1);
+    const Script& s = Script::of(L);
+    const auto& version_of = s.host->env.addon_version;
+    const auto version = version_of ? version_of(name) : std::nullopt;
+    if (!version) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, version->data(), version->size());
+    return 1;
 }
 
 int l_gettime(lua_State* L) {
@@ -1858,7 +1878,7 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
              {"exit", l_exit}, {"event", l_event}, {"unevent", l_unevent}, {"flushevents", l_flushevents},
              {"_next_event", l_next_event}, {"bind", l_bind}, {"unbind", l_unbind},
              {"getAllSpawns", l_get_all_spawns}, {"_write_config", l_write_config}, {"_dry", l_dry},
-             {"_texture_animation", l_texture_animation}}) {
+             {"_texture_animation", l_texture_animation}, {"addon", l_addon}}) {
         lua_pushcfunction(L, fn);
         lua_setfield(L, -2, n);
     }
@@ -1914,7 +1934,10 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
 }
 
 bool ScriptHost::run(const std::string& name, const std::vector<std::string>& args, std::string* why) {
-    return run_file(name, args, why, false);
+    const bool before = std::exchange(impl_->asked_by_name, true);
+    const bool started = run_file(name, args, why, false);
+    impl_->asked_by_name = before;
+    return started;
 }
 
 bool ScriptHost::run_file(const std::string& name, const std::vector<std::string>& args, std::string* why,
@@ -1959,6 +1982,16 @@ bool ScriptHost::run_file(const std::string& name, const std::vector<std::string
     if (caps == 0)
         return refuse(std::format("{} may not run: {} may not give it anything it would do", key,
                                   plugin::caller_name()));
+    if (m.env.start_blocked) {
+        bool fresh = false;
+        if (std::string waits = m.env.start_blocked(key, fresh); !waits.empty()) {
+            // The rules try again at each zone-in: the player hears it once, unless it was asked for by name.
+            const std::string waiting = key + " waits: it " + waits;
+            if (why) *why = waiting;
+            if (fresh || m.asked_by_name) m.say("[Lua] " + waiting);
+            return false;
+        }
+    }
 
     auto s = std::make_unique<Script>();
     Script& sc = *s;
@@ -1992,6 +2025,7 @@ bool ScriptHost::run_file(const std::string& name, const std::vector<std::string
     m.say(std::format("[Lua] running {} ({})", key, plugin::caps_text(caps)), zone_policy, "lua:" + key);
     log::info("lua: running {} from {}, sha256 {}, caps {}", key, entry->string(), to_hex(hash), plugin::caps_text(caps));
     m.scripts.push_back(std::move(s));
+    if (m.env.started) m.env.started(key);
     return true;
 }
 
@@ -2123,6 +2157,14 @@ void ScriptHost::Impl::reap() {
     }
 }
 
+namespace {
+// The script's "Script <name> pulse" row, named the first time it runs.
+const char* pulse_section(Script& s) {
+    if (!s.pulse_section) s.pulse_section = core::frame_sections::named(core::frame_sections::kScriptPrefix, s.name, "pulse");
+    return s.pulse_section;
+}
+} // namespace
+
 void ScriptHost::pulse() {
     Impl& m = *impl_;
     Impl::Walk walk(m);
@@ -2132,6 +2174,7 @@ void ScriptHost::pulse() {
     for (std::size_t i = 0; i < count; ++i) {
         Script& s = *m.scripts[i];
         if (s.stop_requested || s.status != Script::Status::Running || !s.co) continue;
+        core::frame_sections::Timed timed(pulse_section(s));
         if (s.main_done) { // a plugin whose main chunk returned: only its binds' threads
             ++s.busy;
             plugin::CallerScope scope(s.caps, s.name, s.tlo_caller);
@@ -2184,6 +2227,7 @@ void ScriptHost::pulse() {
     for (auto& [social, sp] : m.buttons) {
         Script& s = *sp;
         if (s.stop_requested || s.threads.empty()) continue;
+        core::frame_sections::Timed timed(pulse_section(s));
         ++s.busy;
         plugin::CallerScope scope(s.caps, s.name);
         m.resume_threads(s);
@@ -2238,6 +2282,9 @@ void ScriptHost::imgui() {
 
 void ScriptHost::Impl::draw_windows(Script& s) {
     if (s.stop_requested || s.windows.empty() || (s.caps & plugin::kCapUi) == 0) return;
+    if (!s.imgui_section)
+        s.imgui_section = core::frame_sections::named(core::frame_sections::kScriptPrefix, s.name, "imgui");
+    core::frame_sections::Timed timed(s.imgui_section);
     ++s.busy;
     plugin::CallerScope scope(s.caps, s.name, s.tlo_caller);
     // A draw function may destroy or make windows (its own too): this frame draws the ones there were, those still
@@ -2918,7 +2965,10 @@ ButtonDryRun ScriptHost::dry_run_button(const ButtonPress& p) {
     s->press_commands = out.rules.press_commands;
     s->commands_left = out.rules.mode == plugin::ButtonMode::Press && out.rules.press_commands > 0 ? out.rules.press_commands : -1;
     s->runaway_ms = kPressMs;
+    Context dry_context = m.env.context();
+    dry_context.window_act = {};
     s->dry = &out.lines;
+    s->dry_context = &dry_context;
     ++s->busy;
     {
         plugin::CallerScope scope(s->caps, s->name);
@@ -2936,6 +2986,7 @@ ButtonDryRun ScriptHost::dry_run_button(const ButtonPress& p) {
     }
     --s->busy;
     s->dry = nullptr;
+    s->dry_context = nullptr;
     s->commands_left = -1;
     s->runaway_ms = s->host->runaway_ms();
     s->caps = caps;

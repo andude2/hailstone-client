@@ -99,6 +99,7 @@ struct InputState {
     std::vector<KeyEvent> key_events;           // this frame's key events in order
 
     GamepadState pad; // the most recently connected gamepad (platform/gamepad.h)
+    bool focused = true;
     // The user gave input this frame: a key, typing, the mouse moved, clicked or wheeled, a pad button or stick, a
     // touch; or a key, mouse button or pad input is held (the AFK keepalive, game/social.h).
     bool user_activity = false;
@@ -112,6 +113,9 @@ class Window {
 public:
     explicit Window(const WindowDesc& desc);
     WindowGeometry geometry() const;
+    // Puts a windowed window at `g` (a place that is on no display is left as it is; a size of 0 too), maximized
+    // when it says so: what WindowDesc gives at start, for a window that is already open.
+    void set_geometry(const WindowGeometry& g);
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -148,8 +152,10 @@ public:
     void set_text_input(bool on);
     // Whether the window has the keyboard focus.
     bool focused() const;
-    // Raise the window and request keyboard focus.
-    void raise();
+    // Brings the window to the front with the focus, past Windows' rule against a background program doing so (it
+    // otherwise only flashes the taskbar button), and keeps it as it was: maximized, windowed or full screen. A
+    // minimized window is restored first. On Wayland the compositor decides; it may only mark the window as urgent.
+    void raise_focused();
 
     // Fullscreen: the window's mode, and switching it (Fullscreen uses the display mode closest to `size`, or the
     // desktop's when it is 0 x 0). In Windowed mode a non-zero size resizes the window (and un-maximizes it).

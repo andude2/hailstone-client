@@ -50,6 +50,7 @@ struct GameConnectionTestAccess {
         c.tracking_request_at_ = GameConnection::now_ms() - 10001; c.maintain_tracking();
     }
     static bool has_tracking_request(const GameConnection& c) { return c.tracking_request_.has_value(); }
+    static const game::mechanics::GameTables& tables(const GameConnection& c) { return c.tables(); }
     static void replace_spawn(GameConnection& c, const Spawn& spawn) { c.apply_spawn(spawn); }
     static game::WorldState& world(GameConnection& c) { return touch(c, c.world_); }
     static std::uint32_t& target_of_target(GameConnection& c) { return c.target_of_target_; }
@@ -58,6 +59,7 @@ struct GameConnectionTestAccess {
     static game::SpellState& spells(GameConnection& c) { return touch(c, c.spells_); }
     static std::int32_t& drunkenness(GameConnection& c) { return touch(c, c.drunkenness_); }
     static game::GroupState& group(GameConnection& c) { return touch(c, c.group_); }
+    static game::GuildState& guild(GameConnection& c) { return c.guild_; }
     static game::RaidState& raid(GameConnection& c) { return touch(c, c.raid_); }
     static GameConnection::Leadership& leadership(GameConnection& c) { return touch(c, c.leadership_); }
     static game::PetState& pets(GameConnection& c) { return c.pets_; }

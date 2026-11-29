@@ -3,6 +3,7 @@
 
 #include "app/client_app_internal.h"
 #include <algorithm>
+#include <limits>
 #include "app/frame_pace.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
@@ -163,7 +164,7 @@ void ClientApp::apply_frame_options() {
     // --max-fps first; -1 (kMaxFpsAuto) is auto.
     const int max_fps = max_fps_arg_ ? *max_fps_arg_ : config_.get_int("display.max_fps", 0);
     opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
-    background_fps_ = background_fps_setting(config_.get_int("display.background_fps", 0));
+    background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
     float fov = config_float("display.fov", 0.0f);
     (iso() ? iso_saved_fov_ : camera_.fov_units) = fov > 0.0f ? fov : game::kStockFovUnits;
 }
@@ -377,8 +378,13 @@ void ClientApp::apply_classic_folder() {
 
 const std::vector<ui::FontFace>& ClientApp::font_faces() const {
     if (!font_faces_) {
+        // Hailstone's own fonts/ first (Roboto), so its copy of a face the system also has is the one used; its
+        // FontAwesome is an icon font with no letters, so not a face to pick.
         auto dirs = ui::system_font_dirs();
+        dirs.insert(dirs.begin(), platform::fonts_dir());
         font_faces_ = ui::scan_font_faces(dirs);
+        const std::filesystem::path icons = platform::fonts_dir() / "fontawesome-webfont.ttf";
+        std::erase_if(*font_faces_, [&icons](const ui::FontFace& f) { return f.file == icons; });
         log::info("fonts: {} faces in {} folders", font_faces_->size(), dirs.size());
     }
     return *font_faces_;
@@ -402,6 +408,11 @@ void ClientApp::apply_font_face() {
         log::info("fonts: {} ({}{})", face, text(files.regular), files.bold.empty() ? "" : ", " + text(files.bold));
     }
     ui_.set_font_face(files.regular, files.bold);
+}
+
+void ClientApp::apply_accessibility() {
+    game::set_accessibility(accessibility_);
+    ui_.set_min_text_size(static_cast<float>(accessibility_.min_text_size));
 }
 
 void ClientApp::apply_plate_font() {
@@ -440,6 +451,10 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
         for (const auto& p : kLightTweakPresets) out.emplace_back(p.name);
         out.emplace_back("Custom");
     }
+    // Hailstone: the colour-vision modes (game/accessibility.h), in the option's order.
+    if (name == "colour_vision")
+        for (int i = 0; i < game::kColourVisionModes; ++i)
+            out.emplace_back(game::colour_vision_label(static_cast<game::ColourVision>(i)));
     // The texture packs (display.texture_folder): "Off", then each folder of textures/.
     if (name == "texture_pack") {
         out.push_back("Off");
@@ -481,6 +496,18 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
     return out;
 }
 
+int ClientApp::shared_cache_disk_mib() const {
+    const auto now = std::chrono::steady_clock::now();
+    if (shared_cache_disk_at_ && now - *shared_cache_disk_at_ < std::chrono::seconds(2)) return shared_cache_disk_mib_;
+    shared_cache_disk_at_ = now;
+    const auto bytes = SharedFileCache::disk_bytes(shared_cache_dir());
+    constexpr std::uint64_t kMib = std::uint64_t{1} << 20;
+    shared_cache_disk_mib_ =
+        bytes ? static_cast<int>(std::min<std::uint64_t>((*bytes + kMib - 1) / kMib, std::numeric_limits<int>::max()))
+              : -1;
+    return shared_cache_disk_mib_;
+}
+
 std::optional<int> ClientApp::option_value(std::string_view o) const {
     // The game options (game/client_options.h): the character's, so only with a connection.
     if (auto id = game::find_client_option(o)) return conn_ ? std::optional<int>(conn_->client_options().get(*id)) : std::nullopt;
@@ -494,8 +521,13 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (auto v = video_option(o)) return v;
     if (auto i = iso_option(o)) return i;
     // The hero's forge armour shown (game::kHeroForgeArmorFilters, the original Options Display page's nine):
-    // its place in that list, by what the filter in force draws; -1 one that draws as none of them.
+    // its place in that list for the filter in force (game::hero_forge_armor_index; All when none fits).
     if (o == "hero_forge_armor") return game::hero_forge_armor_index(hero_forge_filter());
+    // Hailstone: the shared asset cache (app/shared_memory_options.h), hailstone.ini's, and what this run started with.
+    if (auto v = app::shared_memory_option(config_, o)) return v;
+    if (o == "shared_memory_now") return shared_cache_started_mib_ > 0 ? 1 : 0;
+    if (o == "shared_memory_cache_mb_now") return shared_cache_started_mib_;
+    if (o == "shared_memory_disk_mb") return shared_cache_disk_mib();
     if (o == "pc_names") return pc_names_ ? 1 : 0;
     // Hailstone: the player's own name over its head (game::NameSpriteSwitches), on by default.
     if (o == "own_name") return own_name_ ? 1 : 0;
@@ -503,6 +535,12 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "illusion_mounts") return config_.get_bool("game.illusion_mounts", true) ? 1 : 0;
     // Hailstone: a proc's cast animation for a spell without one (game::spell_cast_animation), on by default.
     if (o == "cast_animation_fallback") return config_.get_bool("game.cast_animation_fallback", true) ? 1 : 0;
+    // Hailstone: auto-inventory tops up pack stacks before an empty worn slot (GameConnection::set_pack_stacks_first),
+    // on by default; off is RoF2's order.
+    if (o == "pack_stacks_first") return config_.get_bool("game.pack_stacks_first", true) ? 1 : 0;
+    // Hailstone: a slot click may put down or swap while casting (GameConnection::set_cast_put_down), on by default;
+    // off is RoF2's, every slot click does nothing during the cast.
+    if (o == "cast_put_down") return config_.get_bool("game.cast_put_down", true) ? 1 : 0;
     // Hailstone: the right-click menu on other players (game::opens_player_menu), on by default.
     if (o == "player_menu") return player_menu_ ? 1 : 0;
     if (o == "right_click_consider") return right_click_consider_ ? 1 : 0;
@@ -545,6 +583,8 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: the name plates' text (game/nameplate_style.h); the face is its place in
     // option_choices("plate_font_face"), 0 the UI's, -1 one not in the list.
     if (auto v = game::plate_style_option(plate_style_, o)) return v;
+    // Hailstone: colour_vision, con_labels, min_text_size, screen_effects (game/accessibility.h).
+    if (auto v = game::accessibility_option(accessibility_, o)) return v;
     if (o == "plate_font_face") {
         if (plate_style_.face.empty()) return 0;
         auto choices = option_choices("plate_font_face");
@@ -609,6 +649,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "environment") return s.environment ? 1 : 0;
     if (o == "combat_music") return s.combat_music ? 1 : 0;
     if (o == "mute") return s.mute ? 1 : 0;
+    if (o == "mute_in_background") return s.mute_in_background ? 1 : 0;
     if (o == "reverb") return s.reverb ? 1 : 0;
     if (o == "reverse_sound") return s.reverse_sound ? 1 : 0;
     return std::nullopt;
@@ -626,6 +667,10 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         return;
     }
     if (set_display_option(o, v) || set_video_option(o, v) || set_iso_option(o, v)) return;
+    if (app::set_shared_memory_option(config_, o, v)) { // at the next start
+        config_.save(config_path_);
+        return;
+    }
     if (o == "beep_sound") { // kept by name, so another game folder's list does not move it
         const auto& choices = beep_choices();
         if (v < 0 || v >= static_cast<int>(choices.size())) return;
@@ -748,6 +793,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         apply_plate_font();
         return;
     }
+    if (game::set_accessibility_option(accessibility_, o, v)) {
+        game::store_accessibility(accessibility_, config_);
+        config_.save(config_path_);
+        apply_accessibility();
+        return;
+    }
     if (o == "target_plate_highlight") {
         target_plate_highlight_ = v != 0;
         config_.set_bool("display.target_plate_highlight", v != 0);
@@ -784,6 +835,18 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         config_.set_bool("game.cast_animation_fallback", v != 0);
         config_.save(config_path_);
         if (conn_) conn_->set_cast_animation_fallback(v != 0);
+        return;
+    }
+    if (o == "pack_stacks_first") {
+        config_.set_bool("game.pack_stacks_first", v != 0);
+        config_.save(config_path_);
+        if (conn_) conn_->set_pack_stacks_first(v != 0);
+        return;
+    }
+    if (o == "cast_put_down") {
+        config_.set_bool("game.cast_put_down", v != 0);
+        config_.save(config_path_);
+        if (conn_) conn_->set_cast_put_down(v != 0);
         return;
     }
     if (o == "player_menu") {
@@ -864,6 +927,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     else if (o == "environment") s.environment = v != 0;
     else if (o == "combat_music") s.combat_music = v != 0;
     else if (o == "mute") s.mute = v != 0;
+    else if (o == "mute_in_background") s.mute_in_background = v != 0;
     else if (o == "reverb") s.reverb = v != 0;
     else if (o == "reverse_sound") s.reverse_sound = v != 0;
     else return;
@@ -948,6 +1012,8 @@ void ClientApp::apply_settings() {
     apply_font_face();
     plate_style_ = game::load_plate_style(config_);
     apply_plate_font();
+    accessibility_ = game::load_accessibility(config_);
+    apply_accessibility();
     actor_clip_plane_ = std::max(config_.get_int("display.actor_clip_plane", game::kDefaultActorClipPlane), 0);
     mouse_invert_y_ = config_.get_bool("mouse.invert_y", false);
     mouse_wheel_zoom_ = config_.get_bool("mouse.wheel_zoom", true);
@@ -984,15 +1050,61 @@ void ClientApp::apply_connection_settings() {
     conn_->set_ground_npcs(config_.get_bool("display.ground_npcs", true));
     conn_->set_illusion_mounts(config_.get_bool("game.illusion_mounts", true));
     conn_->set_cast_animation_fallback(config_.get_bool("game.cast_animation_fallback", true));
+    conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
+    conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
 }
 
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {
     std::filesystem::path file = character_dir.empty() ? std::filesystem::path() : CharacterFiles{character_dir}.settings();
     if (file == config_.character_path()) return;
+    // A box window's size and place are its character's (set_display_per_character): kept for the character it leaves,
+    // as a quit keeps them, before it goes.
+    if (opts_.box_child && !config_.character_path().empty() && !opts_.window_size_given) {
+        remember_window_geometry();
+        config_.save(config_path_);
+    }
     if (!config_.attach_character(file)) log::warn("settings: {} could not be read or written", file.string());
+    // Dear ImGui's window places follow (the plugins' and scripts' windows): the character's own file, so a box
+    // set's windows no longer write over one another's; the shared one outside the world.
+    ui_.set_ini_path(file.empty() ? platform::imgui_ini() : CharacterFiles{character_dir}.imgui_ini());
     if (!file.empty()) log::info("settings: the character's, {}", file.string());
     else log::info("settings: hailstone.ini's");
     apply_settings();
+    if (opts_.box_child && !file.empty()) apply_character_window();
+}
+
+void ClientApp::remember_window_geometry() {
+    const platform::WindowGeometry g = window_.geometry();
+    config_.set_int("window.x", g.x);
+    config_.set_int("window.y", g.y);
+    config_.set_int("window.width", g.width);
+    config_.set_int("window.height", g.height);
+    config_.set_bool("window.maximized", g.maximized);
+}
+
+void ClientApp::apply_character_window() {
+    const bool own_mode = config_.character_has("display.window_mode");
+    const bool own_place = config_.character_has("window.width") && config_.character_has("window.height");
+    if (!own_mode && !own_place) return; // (its first entry: the window stays as it is, and is kept as its own at quit)
+    if (!opts_.screenshot.empty()) return; // screenshot runs keep the size asked for
+    const int mode = index_of(kWindowModes, 3, config_.get_string("display.window_mode", "windowed"), 0);
+    if (mode != 0) {
+        window_.set_mode(static_cast<platform::WindowMode>(mode),
+                         mode == 2 ? parse_resolution(config_.get_string("display.resolution", "")) : platform::DisplayMode{});
+        return;
+    }
+    window_.set_mode(platform::WindowMode::Windowed);
+    if (!own_place) return;
+    platform::WindowGeometry g;
+    g.width = std::max(320, config_.get_int("window.width", 1280));
+    g.height = std::max(240, config_.get_int("window.height", 720));
+    // (no place of its own: one on no display, which set_geometry leaves alone)
+    g.x = config_.get_int("window.x", std::numeric_limits<int>::min());
+    g.y = config_.get_int("window.y", std::numeric_limits<int>::min());
+    g.maximized = config_.get_bool("window.maximized", false);
+    window_.set_geometry(g);
+    log::info("box: the window as {} keeps it ({}x{}{})", conn_ ? conn_->character_name() : std::string(), g.width,
+              g.height, g.maximized ? ", maximized" : "");
 }
 
 bool ClientApp::play_sound_test(std::string_view option) {

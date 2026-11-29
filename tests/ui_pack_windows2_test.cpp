@@ -1,7 +1,356 @@
 // The shipped UIs over Dear ImGui, part 2 (part 1, tests/ui_pack_windows_test.cpp, says what they cover).
 #include <doctest/doctest.h>
 
+#include "platform/credentials.h"
 #include "ui_pack_session.h"
+#include "platform/window.h"
+
+TEST_CASE("UI packs (modern): Hotbar Manager binds the highlighted HUD slot through the native controls") {
+    constexpr int bar = 5, page = 6, slot = 3;
+    const int command = static_cast<int>(game::KeyCommand::HOT1_1) + bar * game::kHotButtons + slot;
+    const int forward = static_cast<int>(game::KeyCommand::FORWARD);
+    const game::KeyCombo w{0x11};
+    test::ScratchDir scratch("ui_pack_hotbar_binding_controls");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    const auto settings_path = dir / "hailstone.ini";
+    const auto character_settings = dir / "character-hailstone.ini";
+    Config config;
+    REQUIRE(config.save(settings_path));
+    REQUIRE(config.attach_character(character_settings));
+    app::ActionsUi actions(config, settings_path);
+    REQUIRE(actions.keymap().binding(forward, 0) == w);
+    REQUIRE_FALSE(actions.keymap().binding(command, 1).bound());
+    auto& action = actions.hot_buttons().at(bar, page, slot);
+    action.type = game::HotButtonType::MenuButton;
+    action.label = "Off-page test action";
+
+    Session s(dir, "modern");
+    s.host.actions = &actions;
+    s.host.hot_buttons = &actions.hot_buttons();
+    s.lua.set_character_settings(dir / "character-modern.txt");
+    s.lua.set_setting("hud.hotbar.6.anchor", "8");
+    s.api.show("HotButtonWnd6", true);
+    s.lua.set_entry_scripts({"hotbar_manager.lua", "hotbuttons.lua"});
+    lua_State* lua = s.lua.state();
+    auto run = [&](const char* code) {
+        if (luaL_dostring(lua, code) != LUA_OK) FAIL(lua_tostring(lua, -1));
+    };
+    run(R"lua(
+        BindQA = { items = {}, outlines = {} }
+        local function measure(id, x, y, right, bottom)
+            BindQA.items[id] = {(x + right) / 2, (y + bottom) / 2}
+        end
+        for _, name in ipairs({'Button', 'InvisibleButton', 'BeginCombo', 'Selectable'}) do
+            local draw = ui[name]
+            ui[name] = function(id, ...)
+                local result = draw(id, ...)
+                measure(id, ui.GetItemRect())
+                return result
+            end
+        end
+        local wrapped = ui.TextWrapped
+        ui.TextWrapped = function(text)
+            if text:match('^Page %d+ ') then BindQA.readout = text end
+            wrapped(text)
+        end
+        local rect = ui.DrawRect
+        ui.DrawRect = function(x, y, right, bottom, r, g, b, a, radius, width)
+            if a == 1 and width and width >= 1.9 * ui.GetIO().uiScale then
+                BindQA.outlines[#BindQA.outlines + 1] = {(x + right) / 2, (y + bottom) / 2}
+            end
+            rect(x, y, right, bottom, r, g, b, a, radius, width)
+        end
+        dofile('lib/hotbar_manager_state.lua').open(6)
+    )lua");
+
+    auto draw = [&](int count = 1) {
+        for (int i = 0; i < count; ++i) {
+            run("BindQA.items, BindQA.outlines, BindQA.readout = {}, {}, nil");
+            s.frames(1);
+        }
+        for (const auto& error : s.lua.load_status().errors) MESSAGE(error);
+        REQUIRE(s.lua.load_status().errors.empty());
+    };
+    auto center = [&](const char* id) {
+        CAPTURE(id);
+        lua_getglobal(lua, "BindQA");
+        lua_getfield(lua, -1, "items");
+        lua_getfield(lua, -1, id);
+        REQUIRE(lua_istable(lua, -1));
+        lua_rawgeti(lua, -1, 1);
+        lua_rawgeti(lua, -2, 2);
+        const ImVec2 result{static_cast<float>(lua_tonumber(lua, -2)), static_cast<float>(lua_tonumber(lua, -1))};
+        lua_pop(lua, 5);
+        return result;
+    };
+    auto hover = [&](const char* id) {
+        const auto p = center(id);
+        io.AddMousePosEvent(p.x, p.y);
+        draw(2);
+    };
+    auto click = [&](const char* id) {
+        hover(id);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        draw();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        draw(2);
+    };
+    auto press = [&](std::uint8_t code) {
+        platform::InputState input;
+        input.key_events = {{code, true, false}};
+        const auto events = actions.process_keys(input, true);
+        CHECK(std::none_of(events.begin(), events.end(), [](const auto& event) { return event.down; }));
+        draw(2);
+    };
+    auto choose_alternate = [&] {
+        click("##hotbar-binding-bank");
+        click("Alternate##select-bank2");
+    };
+
+    draw(4);
+    click("Key bindings");
+    constexpr const char* overlay = "Key bindings##HotbarManagerBindings";
+    auto* binding_window = ImGui::FindWindowByName(overlay);
+    REQUIRE(binding_window);
+    REQUIRE(binding_window->Active);
+    click("##hotbar-binding-page");
+    click("7##select-page7");
+    choose_alternate();
+    hover("##HB_Button4");
+    run(R"lua(
+        local bar, slot, page, bank = dofile('lib/hotbar_manager_bindings.lua').target()
+        assert(bar == 6 and slot == 4 and page == 7 and bank == 2)
+        assert(BindQA.readout:find('Off-page test action', 1, true))
+        local hit = BindQA.items['##HB_Button4']
+        local outlined = false
+        for _, item in ipairs(BindQA.outlines) do
+            outlined = outlined or (math.abs(hit[1] - item[1]) < 2 and math.abs(hit[2] - item[2]) < 2)
+        end
+        assert(outlined, 'the HUD must outline the selected slot')
+    )lua");
+    CHECK(actions.hot_bar_page(bar) == 0);
+
+    ImGui::SetFocusID(binding_window->GetID("##bind-slot-5"), binding_window);
+    draw(2);
+    run("assert(select(2, dofile('lib/hotbar_manager_bindings.lua').target()) == 5)");
+    hover("##bind-slot-4");
+    run("assert(select(2, dofile('lib/hotbar_manager_bindings.lua').target()) == 4)");
+    press(w.code);
+    REQUIRE(actions.hotbar_binding_capture());
+    CHECK_FALSE(actions.hotbar_binding_capture()->conflicts.empty());
+    click("Cancel assignment");
+    CHECK_FALSE(actions.hotbar_binding(bar, slot, 1).bound());
+    press(w.code);
+    click("Keep both");
+    CHECK(actions.hotbar_binding(bar, slot, 1) == w);
+    CHECK(actions.keymap().binding(forward, 0) == w);
+    click("Clear assignment");
+    CHECK_FALSE(actions.hotbar_binding(bar, slot, 1).bound());
+    press(w.code);
+    click("Move key here");
+    CHECK(actions.hotbar_binding(bar, slot, 1) == w);
+    CHECK_FALSE(actions.keymap().binding(command, 1).bound());
+    click("Done");
+    CHECK(actions.hotbar_bindings_dirty());
+    CHECK_FALSE(binding_window->Active);
+    click("Apply changes");
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    CHECK(actions.keymap().binding(command, 1) == w);
+    CHECK_FALSE(actions.keymap().binding(forward, 0).bound());
+    Config saved;
+    REQUIRE(saved.load(character_settings));
+    CHECK(saved.get_int(game::keymapping_key(command, 1), -1) == w.to_int());
+
+    click("Key bindings");
+    choose_alternate();
+    hover("##bind-slot-4");
+    click("Clear assignment");
+    click("Done");
+    REQUIRE(actions.hotbar_bindings_dirty());
+    click("Revert");
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    CHECK(actions.hotbar_binding(bar, slot, 1) == w);
+
+    click("Key bindings");
+    choose_alternate();
+    hover("##bind-slot-4");
+    click("Clear assignment");
+    click("Cancel bindings");
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    CHECK(actions.hotbar_binding(bar, slot, 1) == w);
+
+    click("Key bindings");
+    press(0x01); // Escape is consumed by the real capture before it can reach the game.
+    CHECK_FALSE(binding_window->Active);
+    CHECK_FALSE(actions.hotbar_binding_capture());
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+}
+
+// Modern's hot bars keep the settings they read between frames (lib/hotbar_manager_state.lua) and read them again
+// only once the host's settings revision moves (hs.UI.hotbars.SettingsRevision); shown or hidden is asked each time.
+TEST_CASE("UI packs (modern): hot bar settings are read again only after a change") {
+    test::ScratchDir scratch("ui_pack_hotbar_settings_revision");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    game::HotButtonStore store;
+    Session s(dir, "modern");
+    s.host.hot_buttons = &store;
+    s.frames(1);
+    lua_State* L = s.lua.state();
+    auto run = [&](const char* code) {
+        INFO(code);
+        if (luaL_dostring(L, code) != LUA_OK) FAIL(lua_tostring(L, -1));
+        const bool ok = lua_toboolean(L, -1) != 0;
+        lua_settop(L, 0);
+        return ok;
+    };
+    CHECK(run(R"lua(
+        State = dofile('lib/hotbar_manager_state.lua')
+        first = State.bar(1)
+        return first.gap == 4
+    )lua"));
+    s.frames(3); // the HUD draws: nothing changes, so the record read before is the one kept
+    CHECK(run("return rawequal(State.bar(1), first) and State.settings().rangeCue == 'None'"));
+    CHECK(run("ui.SetSetting('hud.hotbar.1.gap', '9') second = State.bar(1) return second.gap == 9 and not rawequal(second, first)"));
+    s.frames(2);
+    CHECK(run("return rawequal(State.bar(1), second)"));
+    CHECK(run("ui.SetSetting('hud.hotbar.global.rangeCue', 'Tint button') return State.settings().rangeCue == 'Tint button'"));
+    s.api.show("HotButtonWnd", true);
+    CHECK(run("return State.bar(1).enabled == true"));
+    s.api.show("HotButtonWnd", false);
+    CHECK(run("return State.bar(1).enabled == false"));
+}
+
+TEST_CASE("UI packs: clicking the target of target health bar requests and applies the new target") {
+    using namespace std::chrono_literals;
+
+    constexpr std::uint32_t first_target = 101, second_target = 102, unknown_target = 999;
+    for (const std::string_view pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_pack_target_of_target");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        fs::copy(source, dir / pack, fs::copy_options::recursive);
+
+        std::unique_ptr<ImGuiContext, void(*)(ImGuiContext*)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+        auto options = test::quick_options();
+        options.servers_dir = dir / "servers";
+        test::Rig rig(test::MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        REQUIRE(rig.conn.world().spawns.contains(first_target));
+        REQUIRE(rig.conn.world().spawns.contains(second_target));
+        rig.conn.set_target(first_target);
+
+        auto saw_target = [&](net::Op op, std::uint32_t id) {
+            return std::any_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [&](const net::AppPacket& packet) {
+                return net::is_op(packet, op) && net::decode_target(packet) == id;
+            });
+        };
+        REQUIRE(rig.until([&] { return saw_target(net::Op::TargetMouse, first_target); }));
+
+        Session s(dir, std::string(pack));
+        s.host.conn = &rig.conn;
+        s.api.show("TargetWindow", true);
+        s.lua.set_entry_scripts({pack == "modern" ? "target.lua" : "hud.lua"});
+        lua_State* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+local invisible = ui.InvisibleButton
+ui.InvisibleButton = function(id, ...)
+  local pressed = invisible(id, ...)
+  if id == "##tot" then
+    local x0, y0, x1, y1 = ui.GetItemRect()
+    targetOfTargetCenter = { (x0 + x1) / 2, (y0 + y1) / 2 }
+  end
+  return pressed
+end
+)lua") == LUA_OK);
+
+        auto frame = [&]() -> std::optional<ImVec2> {
+            lua_pushnil(L);
+            lua_setglobal(L, "targetOfTargetCenter");
+            s.frames(1);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            lua_getglobal(L, "targetOfTargetCenter");
+            std::optional<ImVec2> center;
+            if (lua_istable(L, -1)) {
+                lua_rawgeti(L, -1, 1);
+                lua_rawgeti(L, -2, 2);
+                center.emplace(static_cast<float>(lua_tonumber(L, -2)), static_cast<float>(lua_tonumber(L, -1)));
+                lua_pop(L, 2);
+            }
+            lua_pop(L, 1);
+            return center;
+        };
+        auto click = [&](ImVec2 center, ImGuiMouseButton button) {
+            io.AddMousePosEvent(center.x, center.y);
+            frame();
+            io.AddMouseButtonEvent(button, true);
+            frame();
+            io.AddMouseButtonEvent(button, false);
+            frame();
+        };
+        auto target_of_target = [&](std::uint32_t id) {
+            ByteWriter payload;
+            payload.le(id);
+            rig.server.zone.send_reliable(net::make_packet(net::Op::TargetHoTT, std::move(payload)));
+            REQUIRE(rig.until([&] { return rig.conn.target_of_target() == id; }));
+        };
+
+        CHECK_FALSE(frame());
+        target_of_target(second_target);
+        const auto visible_center = frame();
+        REQUIRE(visible_center);
+        const char* window = pack == "modern" ? "###modern.TargetWindow" : "HUD Target of Target";
+        REQUIRE(ImGui::FindWindowByName(window));
+
+        target_of_target(unknown_target);
+        CHECK_FALSE(frame());
+        click(*visible_center, ImGuiMouseButton_Left);
+        target_of_target(0);
+        CHECK_FALSE(frame());
+        rig.run_for(15ms);
+        CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::TargetCommand) == 0);
+        CHECK(rig.conn.world().target_id == first_target);
+
+        target_of_target(second_target);
+        const auto center = frame();
+        REQUIRE(center);
+        click(*center, ImGuiMouseButton_Left);
+        REQUIRE(rig.until([&] { return saw_target(net::Op::TargetCommand, second_target); }));
+        CHECK(rig.conn.world().target_id == first_target);
+        CHECK_FALSE(saw_target(net::Op::TargetMouse, second_target));
+
+        rig.server.zone.send_reliable(net::encode_target(true, second_target));
+        REQUIRE(rig.until([&] { return saw_target(net::Op::TargetMouse, second_target); }));
+        CHECK(rig.conn.world().target_id == second_target);
+
+        target_of_target(first_target);
+        const auto next_center = frame();
+        REQUIRE(next_center);
+        click(*next_center, ImGuiMouseButton_Right);
+        rig.run_for(15ms);
+        CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::TargetCommand) == 1);
+        CHECK(rig.conn.world().target_id == second_target);
+    }
+}
 
 TEST_CASE("UI packs: each draws the login, server select and character select screens in the client's place") {
     for (const char* pack : {"modern", "gamepad"}) {
@@ -44,6 +393,13 @@ TEST_CASE("UI packs: each draws the login, server select and character select sc
             CHECK(s.api.replaces("LoginScreen"));
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
             if (std::string(pack) == "modern") CHECK(ImGui::FindWindowByName("###modern.pregame.login.boxset") != nullptr);
+            // the box set takes the sign-in card's (the gamepad pack: the main page's) place: the screen appearing
+            // again shows the way in
+            s.host.login = nullptr;
+            s.frames(2);
+            s.host.login = &login;
+            s.frames(2);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
             if (std::string(pack) == "gamepad") {
                 // An unavailable installed descriptor remains in the list, while controller cycling skips it.
                 ui::UiPack unavailable;
@@ -383,6 +739,147 @@ end
             s.frames(2);
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
             s.host.char_create_view = nullptr;
+        }
+        ImGui::DestroyContext(ctx);
+    }
+}
+
+// The login screen's ways in (both packs): the first start's steps, the account form, the server, settings and box
+// set cards or pages, and the fix offered beside each kind of error. Each draws without a script error, and the
+// buttons that act ask the client for their actions.
+TEST_CASE("UI packs: the login screen's setup, account, box set and each error's fix, in each pack") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        const bool modern = std::string(pack) == "modern";
+        fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        hailstone::test::ScratchDir dir_scratch("ui_pack_login_ways_in_test");
+        fs::path dir = dir_scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(src, dir / pack, fs::copy_options::recursive);
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+        {
+            Session s(dir, pack);
+            s.host.in_game = s.host.ui_ready = false;
+            REQUIRE(luaL_dostring(s.lua.state(), "hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame") == LUA_OK);
+            platform::MemoryCredentials keyring;
+            ui::LoginView login;
+            login.servers_dir = dir / "servers";
+            login.ui_packs = {{"modern", "Modern", "", "mouse", false, {}}, {"gamepad", "Gamepad", "", "gamepad", false, {}}};
+            login.ui = login.default_ui = pack;
+            login.credentials = &keyring;
+            ServerProfile p;
+            p.id = "alpha";
+            p.name = "Alpha";
+            p.host = "127.0.0.1";
+            p.username = "first";
+            p.accounts = {{"first", "Bob", "World One", {{"Bob", "World One", 12, "WAR"}, {"Al", "World Two", 3, "WIZ"}}, true, true},
+                          {"second", "", "", {{"Cid", "World Two", 50, "SHD/CLR"}}, false, false}};
+            login.profiles = {p};
+            ui::select_profile(login, 0);
+            login.worlds = {"World One", "World Two"};
+            login.game_folders = {{"/games/rof2", false, true}, {"/games/gone", true, false}};
+            login.first_start = true;
+            s.host.login = &login;
+            lua_State* L = s.lua.state();
+            // A button whose label (or id) is CLICK reports a click; every label and id drawn goes in SEEN.
+            REQUIRE(luaL_dostring(L, R"lua(
+CLICK, SEEN = nil, {}
+local button, invisible = ui.Button, ui.InvisibleButton
+ui.Button = function(label, ...)
+  local hit = button(label, ...)
+  SEEN[label] = true
+  if label == CLICK then CLICK = nil; return true end
+  return hit
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = invisible(id, ...)
+  SEEN[id] = true
+  if id == CLICK then CLICK = nil; return true end
+  return hit
+end
+)lua") == LUA_OK);
+            auto no_errors = [] { return ImGui::FindWindowByName("UI errors") == nullptr; };
+            auto shown = [](const char* key) {
+                ImGuiWindow* w = ImGui::FindWindowByName(key);
+                return w && w->Active;
+            };
+            auto seen = [&](const char* label) {
+                return s.lua.run_for_test("", std::string("return SEEN[ [[") + label + "]] ] == true") == "true";
+            };
+            auto click = [&](const char* label) {
+                REQUIRE(luaL_dostring(L, (std::string("CLICK = [[") + label + "]]").c_str()) == LUA_OK);
+                s.frames(2);
+                CHECK_MESSAGE(s.lua.run_for_test("", "return CLICK == nil") == "true", label);
+            };
+            // The screen appearing (again) with test.login set to `test`.
+            auto appear = [&](const char* test) {
+                REQUIRE(luaL_dostring(L, (std::string("ui.SetSetting('test.login', '") + test + "') SEEN = {}").c_str()) == LUA_OK);
+                s.host.login = nullptr;
+                s.frames(2);
+                s.host.login = &login;
+                s.frames(3);
+                CHECK_MESSAGE(no_errors(), test);
+            };
+
+            // The first start opens on the setup's first step; each step draws.
+            s.frames(3);
+            CHECK(no_errors());
+            CHECK(seen(modern ? "Next" : "##setupnext"));
+            for (const char* step : {"setup", "setup2", "setup3"}) appear(step);
+            // The server step's Next saves the server (its folder is made with it).
+            appear("setup2");
+            s.host.login_action.reset();
+            click(modern ? "Next" : "##setupnext");
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::Save));
+            s.host.login_action.reset();
+
+            // Past the first start: the account form, the servers, the settings and the box set.
+            login.first_start = false;
+            for (const char* test : {"account", "servers", "settings", "more", "boxset"}) appear(test);
+            if (modern) {
+                appear("servers");
+                CHECK(shown("###modern.pregame.login.servers"));
+                appear("settings");
+                CHECK(shown("###modern.pregame.login.settings"));
+            }
+            // The box set: the ticked account (its password saved, a keyring there) is ready to play.
+            appear("none");
+            appear("boxset");
+            if (modern) CHECK(shown("###modern.pregame.login.boxset"));
+            CHECK(ui::box_ready(login));
+            click(modern ? "Play 1 account###loginbox" : "##loginbox");
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::LoginBox));
+            s.host.login_action.reset();
+
+            // An error offers its fix: no server answered, the server's settings.
+            appear("none");
+            login.status = {"No login server could be reached.", true, "connect"};
+            s.frames(2);
+            click(modern ? "Check the server's address" : "##statusfix");
+            s.frames(2);
+            CHECK(no_errors());
+            if (modern) CHECK(shown("###modern.pregame.login.servers"));
+            else CHECK(seen("##save")); // the server settings page
+            // The password refused: the password field again, emptied.
+            appear("none");
+            login.password = "wrong";
+            login.status = {"The password is not valid.", true, "account"};
+            s.frames(2);
+            click(modern ? "Type the password again" : "##statusfix");
+            CHECK(login.password.empty());
+            s.frames(2);
+            CHECK(no_errors());
+            // An error of no known kind offers nothing.
+            appear("none");
+            login.status = {"Something else went wrong.", true, ""};
+            s.frames(2);
+            REQUIRE(luaL_dostring(L, "SEEN = {}") == LUA_OK);
+            s.frames(2);
+            CHECK_FALSE(seen(modern ? "Check the server's address" : "##statusfix"));
+            CHECK_FALSE(seen("Type the password again"));
+            login.status = {};
         }
         ImGui::DestroyContext(ctx);
     }
@@ -875,6 +1372,78 @@ TEST_CASE("UI packs (modern): the spell book's Memorize replaces the spell of a 
             } else {
                 CHECK_FALSE(conn.spell_state().memorizing.has_value());
             }
+        }
+        ImGui::DestroyContext(ctx);
+    }
+}
+
+TEST_CASE("UI packs: the inventory appearance control opens Set Appearance") {
+    for (const std::string_view pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        const bool gamepad = pack == "gamepad";
+        hailstone::test::ScratchDir scratch("ui_pack_inventory_appearance");
+        const auto dir = scratch.path();
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui";
+        fs::create_directories(dir / "game");
+        fs::copy(source / pack, dir / pack, fs::copy_options::recursive);
+        std::ofstream(dir / "UI_Test_Server.ini") << "[Tips]\nShowTips=0\nShowTOTD=0\n";
+
+        ImGuiContext* ctx = ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures;
+        {
+            hailstone::test::Rig rig;
+            REQUIRE(rig.to_zone());
+            Session s(dir, std::string(pack));
+            s.host.conn = &rig.conn;
+            auto* L = s.lua.state();
+            REQUIRE(luaL_dostring(L, R"lua(
+local invisible = ui.InvisibleButton
+ui.InvisibleButton = function(id, ...)
+  local clicked = invisible(id, ...)
+  if id == "##IW_FacePick" or id == "##facepick" then
+    local x0, y0, x1, y1 = ui.GetItemRect()
+    appearanceButton = {ui.GetItemID(), (x0 + x1) / 2, (y0 + y1) / 2}
+  end
+  return clicked
+end
+)lua") == LUA_OK);
+            s.api.show("TipWindow", false);
+            s.api.show("InventoryWindow", true);
+            s.frames(30); // past the gamepad's settling time after inventory takes focus
+            CHECK_FALSE(s.api.shown("PlayerCustomizationWnd"));
+            REQUIRE(luaL_dostring(L, "return table.unpack(assert(appearanceButton))") == LUA_OK);
+            const auto button_id = static_cast<ImGuiID>(lua_tointeger(L, -3));
+            const auto x = static_cast<float>(lua_tonumber(L, -2));
+            const auto y = static_cast<float>(lua_tonumber(L, -1));
+            lua_settop(L, 0);
+            REQUIRE(button_id != 0);
+
+            if (gamepad) {
+                auto* inventory = ImGui::FindWindowByName("Inventory");
+                REQUIRE(inventory);
+                ImGui::FocusWindow(inventory);
+                ImGui::SetFocusID(button_id, inventory);
+                ImGui::SetNavCursorVisible(true);
+                s.frames(1);
+                io.AddKeyEvent(ImGuiKey_GamepadFaceDown, true);
+                s.frames(1);
+                io.AddKeyEvent(ImGuiKey_GamepadFaceDown, false);
+            } else {
+                io.AddMousePosEvent(x, y);
+                s.frames(1);
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                s.frames(1);
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            }
+            s.frames(2);
+            CHECK(s.api.shown("InventoryWindow"));
+            CHECK(s.api.shown("PlayerCustomizationWnd"));
+            auto* appearance = ImGui::FindWindowByName(gamepad ? "Set Appearance" : "###modern.PlayerCustomizationWnd");
+            CHECK((appearance && appearance->Active));
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
         ImGui::DestroyContext(ctx);
     }

@@ -30,11 +30,12 @@
 #include "plugin/hooks.h"
 #include "plugin/ability_bulk.h"
 #include "plugin/policy.h"
+#include "plugin/ui_icon.h"
 #include "plugin/world_geometry.h"
 
 namespace hailstone { class Config; }
 namespace hailstone::net { class GameConnection; }
-namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; struct Context; }
+namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; class ChatTextFilters; struct Context; }
 namespace hailstone::game { class ExtensionChain; class NameplateCanvasRegistry; struct SpellData; }
 namespace hailstone::plugin { class UiBridge; class WebAccess; }
 namespace hailstone::nav { class NavControl; }
@@ -53,17 +54,25 @@ struct AutomationEnv {
     std::function<std::string()> server_name;
     std::function<std::string()> server_profile; // the saved server's id (servers/<id>/), "" for a test login
     std::function<std::string()> profile_name;   // the saved server's name as the player knows it ("" none)
+    // The .cfg files' server and character layers (app/autoexec.h): servers/<profile>/ and the character's folder
+    // under it, the folders the cfg/ folders are in. Empty, or null: that layer is not looked in.
+    std::function<std::filesystem::path()> server_dir;
+    std::function<std::filesystem::path()> character_dir;
     std::function<bool(std::string_view window)> window_open;  // a stock window shows (hs API)
     // Window.Child's reads and MQ's window methods (mq::Context::window_child, window_act); null: none.
     std::function<std::optional<mq::WindowChild>(std::string_view, std::string_view, bool)> window_child;
     std::function<bool(std::string_view, std::string_view, std::string_view)> window_act;
     std::function<void(double degrees, bool fast)> face;       // MQ degrees, clockwise from north
+    std::function<void(float camera_angle)> look;              // /look: MQ's CameraAngle (-128..128)
     std::function<bool(std::string_view command, int mode)> keypress; // /keypress (0 tap, 1 hold, 2 release)
     std::function<void()> raise_window; // /foreground
     std::function<nav::NavControl*()> nav; // /nav, /moveto and the Navigation TLO (app/navigator.h); null: none
     // The camera's zoom limit for plugins (plugin::NativeEnv); setting it cuts the zoom to it.
     std::function<float()> max_camera_distance;
     std::function<void(float)> set_max_camera_distance;
+    // The stock UI's icons for the plugins' own ImGui drawing (plugin::NativeEnv::ui_icon); null: none.
+    std::function<std::optional<plugin::UiIconImage>(plugin::UiIconKind, std::int32_t)> ui_icon;
+    std::function<void*(plugin::UiFontKind, std::int32_t)> ui_font; // the client's ImGui fonts (NativeEnv::ui_font)
     // The in-game browser for the scripts (mq.web) and plugins (the host table's web_*); null: none.
     plugin::WebAccess* web = nullptr;
     // The hot buttons for plugins (plugin::NativeEnv hot_button ...).
@@ -120,6 +129,8 @@ public:
     const mq::Context& context(); // what the TLOs read now
     mq::MapFilters& map_filters();
     const mq::MapFilters& map_filters() const;
+    // MacroQuest's /filter name texts (mq/chat_text_filter.h), loaded from the shared settings.
+    mq::ChatTextFilters& chat_text_filters();
     // An owner's capabilities by its tag (plugin::UiBridge::owner_tag): "plugin:<name>" a compiled plugin's while it
     // is loaded, "script:<name>" a running Lua plugin's; 0 otherwise (a bare name too). Its windows in the UI pack act
     // with them (LuaUi::caller_tag).

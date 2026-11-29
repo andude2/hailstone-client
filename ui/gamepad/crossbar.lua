@@ -14,6 +14,7 @@ local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
+local PG = dofile("lib/paging.lua")
 local C = T.C
 
 local SLOT_BUTTONS = { "left", "up", "right", "down", "x", "y", "b", "a" }
@@ -103,6 +104,7 @@ local function slot(set, n, cx, cy, size, alpha, held)
     ui.DrawRectFilled(x0, y0, x1, y1, C.accent[1], C.accent[2], C.accent[3], 0.18 * alpha, r)
     T.outline(x0, y0, x1, y1, C.accent, alpha, r, T.px(3))
   end
+  if info.unavailable then ui.DrawRectFilled(x0, y0, x1, y1, 0, 0, 0, 0.55 * alpha, r) end
   T.outline(x0, y0, x1, y1, pressed and C.accent or C.edge, alpha, r, pressed and T.px(3) or 1)
   if hovered then T.outline(x0, y0, x1, y1, C.accent, 0.8, r, T.px(2)) end
   -- the pad button that fires it, at the slot's outer corner
@@ -155,6 +157,28 @@ end
 local function span(size) return size * 1.08 * (3.5 + 3.2) end
 local sizes = {} -- each set's slot size this frame
 
+-- The hot bars the slots come from that a paging rule has turned (lib/paging.lua): the pad's page keys turn the page
+-- picked by hand, so the strip above the bar says which page shows and why. One line per bar, the lowest bar first.
+local ruledBars, notes = {}, {}
+local function ruledNotes()
+  for k in pairs(notes) do notes[k] = nil end
+  for i = #ruledBars, 1, -1 do ruledBars[i] = nil end
+  local context
+  for set = 1, 3 do
+    for n = 1, #SLOT_BUTTONS do
+      local b = pad.cross_slot(set, n)
+      if b and notes[b] == nil then
+        context = context or (API.hotbars.Context and API.hotbars.Context()) or {}
+        local _, why = PG.override(b, context)
+        notes[b] = why or false
+        if why then ruledBars[#ruledBars + 1] = b end
+      end
+    end
+  end
+  table.sort(ruledBars)
+  return ruledBars
+end
+
 ui.window("Cross Hotbar", function()
   if not W.shown("HotButtonWnd") then return end
   T.frame()
@@ -185,6 +209,17 @@ ui.window("Cross Hotbar", function()
       local alpha = (held == 0 or held == s) and 1 or 0.35
       set(s, x + sw / 2, held == s and cy - T.px(16) or cy, sizes[s], alpha, held == s)
       x = x + sw + gap
+    end
+    local ruled = ruledNotes()
+    if #ruled > 0 then
+      T.font(18)
+      local lh = T.px(22)
+      local top = bar.y0 - T.px(8) - lh * #ruled
+      for i, b in ipairs(ruled) do
+        local y = top + (i - 1) * lh
+        T.textIn(bar.x0, y, bar.x1, y + lh, notes[b], C.accent, 0.5)
+      end
+      T.unfont()
     end
     T.unfont()
   end

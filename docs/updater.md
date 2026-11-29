@@ -12,8 +12,10 @@ Code: `src/app/updater.*` (check, download), `src/app/update_install.*` (install
 
 ## What the player sees
 
-- **The corner.** The login screen's top left corner always shows this build ("Hailstone 0.4.0-alpha") and the
-  updater's word on it (`ui::update_status_text`):
+- **The build.** The login screen always shows this build ("Hailstone 0.4.0-alpha") and the updater's word on it
+  (`ui::update_status_text`). In the Modern pack it is the version button on the top bar: it reads "Update available"
+  when there is one to offer, and its popup holds the rest. In the Gamepad pack it is the top left corner, with the
+  buttons on More options:
   - "Checking for updates...", "Up to date", "Version 0.5.0 is out";
   - "Could not check for updates" (offline, no manifest yet: the reason is only logged);
   - "Not up to date: the update feed went back to 0.6.0 (0.7.0 was out)" (see "A feed that went back");
@@ -228,6 +230,13 @@ shared `journal.txt`, nor removes `previous/` while another rolls back from it:
   install can run while this process does, see below);
 - `retire_old_release_files` waits for the next start.
 
+The lock is also not given when a folder on the path to the lock file could be changed by someone else, and the
+process then acts as if another one held it. A folder is accepted when it belongs to this user or to root and nobody
+else can write to it, when it is sticky (like `/tmp`), or when only its owner and the owner's own private group can
+write to it. That group is one named like the user with no other member, neither listed in it nor having it as
+their primary group, which is what the default umask 002 gives a
+new folder on Debian, Ubuntu and Fedora. A folder anyone can write to, or that a shared group can write to, is refused.
+
 **Every Hailstone running from the folder holds `update/running.lock` shared** (`claim_running`): from its start
 (`update_at_start` takes it before it lets go of the install lock, so no other start counts in between; a box set's
 window and a launcher's ticket launch take it in `main`) until its window, browser helper and plugins are gone. Whatever
@@ -275,9 +284,9 @@ updater and the add-on manager otherwise run as usual.
    `-DHAILSTONE_BROWSER=ON`, on a clean checkout of the release commit (docs/ci.md):
    - Linux x64 in the `hailstone-linux-build:24.04` container (`tools/docker/linux.Dockerfile`), so it runs on
      Ubuntu 24.04 and newer;
-   - Linux arm64 in the same container built for arm64, under QEMU on an x64 machine (`tools/docker/build.sh
-     linux-arm64`, docs/ci.md "Builds in containers"). Its tests are best run natively on an arm64 machine
-     (`--no-test`, then copy the build folder there), as they run slowly under QEMU;
+   - Linux arm64 in the same container built for arm64, natively on an arm64 machine over SSH
+     (`tools/docker/remote_build.sh HOST linux-arm64`, docs/ci.md "Builds on another machine"), which runs its tests
+     there too; or under QEMU on an x64 machine (`tools/docker/build.sh linux-arm64`, slow, the tests most of all);
    - Windows x64 with MSVC under Wine (`tools/docker/msvc_build.sh`, docs/ci.md "MSVC under Wine");
    - macOS arm64 is on hold (docs/plan.md, 0.9) and not part of a release for now. When a test build is wanted, the
      macOS workflow makes it on the release commit (`gh workflow run macos.yml -f ref=<commit>`, docs/ci.md "macOS
@@ -289,12 +298,19 @@ updater and the add-on manager otherwise run as usual.
 
    Run each platform's `hailstone_tests` (Windows under Wine) before going on; the macOS workflow runs its own.
 
+   The release settings include `HAILSTONE_SEPARATE_SYMBOLS`: each build also writes its binaries' debug information
+   to `build-<platform>/symbols/`, which `tools/docker/build.sh` copies to `release-symbols/<version>/<platform>/`.
+   It is not part of the install or the download, and is not uploaded. Keep that folder for as long as players may
+   run the version: it is what names a crash report's functions later (docs/hardening.md "Crash reports
+   from release builds"). A build made with `linux_build.sh` or `msvc_build.sh` alone leaves them in its build
+   folder's `symbols/`: copy that folder there by hand.
+
    `linux_build.sh` and `msvc_build.sh` configure every time with the release's settings before `CMAKE_ARGS`
    (`tools/docker/release_options.sh`): `-DHAILSTONE_UPDATE_KEY=` the line of `update-key.pub`, Release, the
    sanitizer and `HAILSTONE_ALLOW_IN_EQ_FOLDER` off, and the feed, index and page addresses back to their defaults.
    A reused build folder therefore keeps none of an earlier configure's options (CMake caches
    `HAILSTONE_UPDATE_KEY`, and read `update-key.pub` only at the folder's first configure). A configure whose key
-   differs from `update-key.pub`'s warns.
+   differs from `update-key.pub`'s warns. They also turn on `HAILSTONE_SEPARATE_SYMBOLS` (above).
 
    The build environment is pinned. msvc-wine is pinned to a commit, and MSVC and the Windows SDK to the release
    install's versions (Visual Studio 17.14, toolset 14.44.35207; SDK 10.0.26100.0; `tools/docker/msvc_setup.sh`).

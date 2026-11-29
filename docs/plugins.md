@@ -180,9 +180,9 @@ close.
 | 2 | `commands` | run commands outside the groups below: windows, options, `/who`, other plugins' commands, `/lua`; add commands of its own (`mq.bind`, `AddCommand`). The player is told "run other commands (windows, options, /who, other plugins' commands)" |
 | 4 | `target` | change the target: `/target`, `/assist`, `/xtarget`, ... |
 | 8 | `actions` | act: `/cast`, `/disc`, `/doability`, `/useitem`, `/attack`, `/memspellset`, `/pet`, `/loot`, `/autoinventory`, `/alternateadv` (`/alt`), `/split`, `/consent`, `/guilddelete`, non-movement `/keypress`, `/notify`, `/removebuff`, `/removepetbuff` and the window methods that act (`Window[...].DoOpen`, `.DoClose`, `.Child[...].LeftMouseUp`, `.RightMouseUp`); Hailstone's own item commands `/destroy`, `/destroycursor`, `/stowcursor`, `/exchange` and `/unequip`, and `use_ability`. No code presses Yes on a destroy's or a guild disband's question, by `/notify`, a window method or `hs.ClickChild`: only the player answers it |
-| 16 | `move` | move: `/face`, movement `/keypress` (forward, jump, ...), `/follow`, `/sit`, `/stand`, `/duck`, `/camp` |
+| 16 | `move` | move: `/face`, `/look`, movement `/keypress` (forward, jump, ...), `/follow`, `/sit`, `/stand`, `/duck`, `/camp` |
 | 32 | `chat` | speak: plain text, `/say`, `/tell`, `/g`, `/gu`, `/rs`, channels, emotes |
-| 64 | `events` | see chat lines: `mq.event`, `OnIncomingChat`, and hide them (`OnFilterChat`) |
+| 64 | `events` | see chat lines: `mq.event`, `OnIncomingChat`, `OnIncomingPluginScriptChat`, and hide them (`OnFilterChat`) |
 | 128 | `ui` | draw windows: `mq.imgui.init`, `OnUpdateImGui` |
 | 256 | `packets` | see, change, drop and send raw packets (compiled plugins: `OnPacket`, `send_packet`) |
 | 512 | `extend` | change the client's rules as a server's own client does (compiled plugins: the server extension below) |
@@ -215,8 +215,12 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
 - **Nested binds.** A bind whose commands start binds of the same script again
   (`mq.bind('/x', function() mq.cmd('/x') end)`) ends the script once they nest 16 deep.
 - **Command size.** A command of more than 1000 words for a bind is refused (a chat line), and the script runs on. An
-  `mq.cmd` line is at most 2047 bytes (MQ's command buffer; longer is an error). `/docommand`, `/noparse` and
-  `/squelch` nest at most 16 deep in one line (the rest is dropped, with a chat line).
+  `mq.cmd` line is at most 2047 bytes (MQ's command buffer; longer is an error). `/docommand`, `/noparse`,
+  `/squelch` and `/loadcfg` nest at most 16 deep in one line (the rest is dropped, with a chat line).
+- **`/loadcfg`.** A script or plugin names a `.cfg` file (looked up in the cfg folders, docs/autoexec.md); a path is
+  refused with a chat line, so code that cannot read files cannot run the data folder's other files as chat. A file
+  already running is not run inside itself, and one `/loadcfg` runs at most 1000 lines in all, its nested files'
+  included.
 - **Memory.** 256 MB a script; past it, "not enough memory".
 - **No finalizers.** `setmetatable` refuses `__gc` (finalizers cannot be stopped); an `mq.TLO` value's metatable is
   locked (`getmetatable` gives `"mq.TLO"`).
@@ -236,6 +240,7 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
 | `mq.getAllSpawns()`, `mq.getFilteredSpawns(fn)` | spawn values |
 | `mq.pickle(path, table)`, `dofile(path)` / `loadfile(path)` | settings files under `mq.configDir`; see "Settings files" below |
 | `mq.luaDir`, `mq.configDir` | |
+| `mq.addon(name)` | the version of the add-on of that name (a script or a plugin) that runs now, `""` for one put in by hand, or nil (docs/addons.md "Dependencies") |
 | `print(...)`, `printf(fmt, ...)` | the chat window |
 | `require('mq')`, `require('ImGui')`, `require('mymodule')` | modules next to the script or in the script folders; see "Modules" below |
 | `ImGui.*`, `ImGuiWindowFlags`, `ImGuiCond`, `ImGuiCol`, ..., `ImVec2`, `ImVec4` | MQ's ImGui names and argument orders over the client's `ui` functions |
@@ -322,7 +327,7 @@ members are `EverQuest`'s, as in MQ, so `.Server` is the server's name), `Hailst
 `Heading[deg]`, `Int`, `Float`, `Bool`, `String`, `Select`, `Math`,
 `If`, `Range`, `LineOfSight[...]`, `Debuff` and `Debuff[pet]` (`.Count`, `.Poisoned`, `.Diseased`, `.Cursed`,
 `.Corrupted`: the counters on the player or the pet; `.Silenced`; docs/scripting-reference.md), `Navigation`, `Stick`,
-`MoveTo` and `AdvPath` (below).
+`MoveTo`, `MoveUtils` and `AdvPath` (below).
 Compiled plugins can add more.
 
 The data types use MQ's member names and inheritance:
@@ -452,11 +457,12 @@ Not yet:
 
 `/echo`, `/target` (`id N`, `clear`, `mycorpse`, `myself`, or a spawn search; with nothing, yourself; `next` / `prev`
 walk the search's matches), `/face` (target, `id`, `heading H`, `loc y,x`,
-a search; `fast`), `/mapfilter` (MacroQuest's map filters and colours), `/keypress <command> [hold|release]` (the game's
+a search; `fast`), `/mapfilter` (MacroQuest's map filters and colours), `/filter name` (MacroQuest's chat text
+filters, docs/commands.md), `/keypress <command> [hold|release]` (the game's
 key command names: `forward`, `jump`, `hot1_1`, ...), `/squelch <cmd>`, `/docommand <cmd>`, `/noparse <cmd>`, `/timed <deciseconds> <cmd>`, `/nomodkey`, `/shiftkey` and
 `/ctrlkey <cmd>`, `/itemnotify`, `/notify <window> <child> <notification> [value]`, `/doortarget`, `/memspell`,
 `/click`, `/makemevisible`, `/removelev`, `/removeaura`, `/removebuff [-pet|-both] <name>`, `/removepetbuff <name>`,
-`/beep [sound]`, `/popup <text>`, `/popcustom` and `/popupecho [colour] [seconds] <text>` (a hold of at most 60 s),
+`/beep [sound]`, `/foreground`, `/popup <text>`, `/popcustom` and `/popupecho [colour] [seconds] <text>` (a hold of at most 60 s),
 `/invoke ${...}` (reads its line for the window methods), `/lua ...`, `/plugin ...` (docs/commands.md). `/nav` (MQ2Nav's commands), `/moveto` and `/stick` are built in (`docs/navigation.md`).
 
 `${...}` is parsed in every command line, typed or scripted, except:
@@ -643,9 +649,12 @@ paused, ended, error):
 - A script the rules do not allow is greyed, with the reason in its tooltip.
 - The server's own scripts show Stop and Pause greyed: the player cannot stop them.
 
-Scripts keep running through a zone change. Camping to character select makes the rules provisional again (only
-`login` scripts keep running); a disconnect stops every script. The autorun list is read once per login, so a script
-the player stopped stays stopped after zoning.
+Scripts keep running through a zone change, and compiled plugins stay loaded: the zone-in's rules hold until the
+character leaves the world, so a zone change neither stops, unloads, starts nor loads anything. A script the player
+stopped stays stopped, and a plugin the player unloaded stays unloaded, after zoning. Camping to character select
+makes the rules provisional again (only `login` scripts keep running); a disconnect stops every script. The autorun
+list is read once per login. The server's `run` scripts and required add-on scripts are started at the zone-in of
+each login too, so one that stopped or failed stays stopped until the next login, not the next zone.
 
 ## Lua socials
 
@@ -727,7 +736,8 @@ Callbacks:
 
 - `InitializePlugin`, `ShutdownPlugin`, `OnPulse`, `SetGameState(state)`
 - `OnBeginZone`, `OnEndZone`, `OnZoned`, `OnAddSpawn(id)`, `OnRemoveSpawn(id)`
-- `OnIncomingChat(line, color)`, `OnFilterChat(line, color)` (nonzero hides the line); see "Chat hooks" below
+- `OnIncomingChat(line, color)`, `OnFilterChat(line, color)` (nonzero hides the line),
+  `OnIncomingPluginScriptChat(line, color)` (the plugins' and scripts' own lines); see "Chat hooks" below
 - `OnUpdateImGui`, `OnPacket(stream, direction, packet)` (nonzero drops it)
 
 Host functions:
@@ -745,6 +755,11 @@ Host functions:
   Hailstone's folder (`${MacroQuest.Path[config]}`, Lua's `mq.configDir`), shared by every plugin and script. Made
   on demand and written as `config_dir` writes its folder; 0 when the client has none. Needs no capability. Added
   later in ABI 4: test `HAILSTONE_HOST_HAS(host, get_scripts_config_dir)` first;
+- `host->addon_version(host->host, name, out, size)`: whether another add-on (a script or a plugin, by name) runs now,
+  and its installed version (`""` for one put in by hand), cut to fit; 1 when it runs, 0 when not. An add-on that
+  `requires` another starts only while that one runs; this is how one that only `wants` another finds out
+  (docs/addons.md "Dependencies"). Needs no capability. Added later in ABI 4: test
+  `HAILSTONE_HOST_HAS(host, addon_version)` first;
 - `host->world_placement_start`, `world_placement_get` and `world_placement_cancel`: a one-shot ground aim for the
   player (needs `ui` and `extend`; see "Mouse-aimed ground placement"). Added later in ABI 4: test
   `HAILSTONE_HOST_HAS` for all three first;
@@ -820,7 +835,10 @@ with MacroQuest's colour codes, as `WriteChatColor` takes them: BEL (`\a` in C, 
 #### Chat hooks
 
 `OnIncomingChat` and `OnFilterChat` get the server's lines and the client's own, not those a script or plugin writes
-(`print`, `/echo`, `WriteChatf`, a reply to its command; MQ hands those to `OnWriteChatColor`).
+(`print`, `/echo`, `WriteChatf`, a reply to its command). Those go to `OnIncomingPluginScriptChat(line, color)`
+instead, MacroQuest's `OnWriteChatColor` (`events` too): every plugin's and script's line, the plugin's own included,
+with MacroQuest's colour codes as written (`\ag...`). A line the plugin writes from inside that call is not handed
+back to it. Its result is ignored: such a line cannot be hidden.
 
 Combat hit lines (melee and spell damage, heals) always arrive as the full sentence, whatever the player's Hit Modes,
 so a parser matches one form. A hook that rewrites such a line shows its rewrite in full.
@@ -891,6 +909,36 @@ A plugin that draws with Dear ImGui must be built with the client's Dear ImGui v
 `ImGui::SetCurrentContext(host->imgui_context(host->host))`. Dear ImGui 1.92 changed the context's layout (fonts, textures,
 the draw callbacks), so the client does not call `OnUpdateImGui` of a plugin built for an older ABI (it logs that when the
 plugin loads), and `imgui_context` and `web_view` give such a plugin nothing. Rebuild it against this SDK.
+
+#### Fonts
+
+Besides `ImGui::GetFont()`, the UI's own face, a plugin drawing with the client's Dear ImGui can push:
+
+- **"RobotoRegular"** (16 px) and **"RobotoRegular (Large)"** (22 px): the names MacroQuest gives its default and
+  large fonts, found by name in `ImGui::GetIO().Fonts->Fonts` (`GetDebugName()`). Both are Roboto 3.016 with
+  FontAwesome 4.7's icons (U+F000 to U+F2E0) merged in, as MacroQuest merges them, so a MacroQuest plugin's or
+  script's icon labels draw. Hailstone ships both fonts in `fonts/`, under the SIL Open Font License (THIRD_PARTY.md);
+  MacroQuest's Roboto is the older 2.0, so the letters differ slightly. MacroQuest's Material Design icons are not
+  shipped (Apache-2.0).
+- **EverQuest's font table** with `ui_font` (added later in ABI 4): `HAILSTONE_UI_FONT_EQ` and 0 to 10, MacroQuest's
+  `GetEQImFont`, the chat window's `/chatfontsize` fonts: the UI face at 10, 12, 14, 15, 16, 20, 24, 20, 24, 14 and
+  40 px, 5, 6 and 10 bold.
+
+The client builds its fonts again when the player changes the UI face or scale, so look a font up in each
+`OnUpdateImGui` rather than keeping it.
+
+`ui_icon` (added later in ABI 4) gives such a plugin the stock UI's icons from the player's game folder, the same
+textures the client's own windows draw: `HAILSTONE_UI_ICON_SPELL` for a cell of A_SpellIcons (a spell's
+`spell_icon`, MacroQuest's `SpellIcon`; `HailstoneSpell` carries it since ABI 4) and `HAILSTONE_UI_ICON_GEM` for
+A_SpellGems (its `gem_icon`). It needs `ui`, returns 0 for a cell or sheet that is not there, and the texture is for
+the same `OnUpdateImGui` only:
+
+```c
+HailstoneUiImage icon = {sizeof icon};
+if (HAILSTONE_HOST_HAS(host, ui_icon) && host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, spell.spell_icon, &icon))
+    ImGui::Image(ImTextureRef((ImTextureID)icon.texture), ImVec2(40, 40), ImVec2(icon.u0, icon.v0),
+                 ImVec2(icon.u1, icon.v1));
+```
 
 ### Server extensions (ABI 2)
 
@@ -1045,12 +1093,21 @@ requests and no player vanilla mode (the settings stay saved for other servers).
 (for example `IT63`) when the client has not received an item name; Hailstone does not invent one. `map_spawn` is still asked for every other
 spawn each time a map draws (the minimap: only inside its circle) and shows those it answers for, with a colour, a map
 layer (layer switches and height filter apply) and a label, prefilled from the con colour and name. A Lua plugin's
-`map_spawn(spawn)` answers true for the defaults, or a table with `color`, `layer` and `label`. Plugin marks are
+`map_spawn(spawn)` answers true for the defaults, or a table with `color`, `layer`, `label` and `hover_label`. Plugin
+marks are
 independent of `/mapfilter`: hiding a spawn type with `/mapfilter` does not hide a mark supplied by `map_spawn`.
 Vanilla mode is the exception: it hides every map mark and does not call `map_spawn`. A server's `map_visible` denial
 wins over both `/mapfilter` and plugin spawn marks; its spawn-only hook does not cover ground objects. `/mapfilter`'s
 marks for living NPCs (NPC, Named, custom searches) also follow the map policy as the packs' Find overlays do (see
 "Map policy").
+
+Hailstone: a mark can ask for its label on hover. With the map's Labels off, the Modern and Gamepad zone maps show
+the label of the opted-in mark nearest the mouse pointer, at the mark's drawn position and under the same
+visibility, layer and height rules as its dot (not the minimap). A native plugin sets `HAILSTONE_MAP_SPAWN_HOVER_LABEL`
+in `HailstoneMapSpawn.flags`, a Lua plugin `hover_label = true` (only a boolean counts). The record is 80 bytes:
+`size` (offset 0), `color` (4), `layer` (8), `label[64]` (12) and `flags` (76). A host before this one hands over only
+the first 76 bytes, so write `flags` only when the `size` given is 80 or more; the host reads it only when the
+returned `size` is. A missing or clear flag leaves the map as it was.
 
 #### Activity, order and compatibility
 
@@ -1062,17 +1119,14 @@ Several plugins may extend the client at once: they are asked in load order and 
 
 **Compatibility.** The host table and the hook table carry their size and only grow at their end.
 
-- A plugin built for an older ABI loads in a newer client, not the reverse. This SDK reports ABI 5. ABI 4 moved the
-  client to Dear ImGui 1.93.0: no `OnUpdateImGui`, `imgui_context` or `web_view` for a plugin of ABI 3 or before. ABI 3
-  added the web pages, `web_*`, "Web pages" below.
-- ABI 4 is upstream's layout unchanged: the UI contribution pair sits straight after `get_spells_data_bulk`, then the
-  later ABI 4 calls (`get_spells_by_name_data_bulk`, `acquire_bulk_buffer`, `release_bulk_buffer`, `spell_id_limit`,
-  `spell_data_ready`, `command_exists`, `lend_thread`, `get_scripts_config_dir`).
-  This branch's ABI 5 appends its own loot, inventory and task calls after those, so nothing upstream placed has moved. A
-  plugin reporting ABI 3 gets the same append-only table, and only a plugin built for ABI 5 sees the loot calls.
+- Upstream plugins built for ABIs 1 through 4 still load. ABI 4 moved the client to Dear ImGui 1.93.0:
+  ABI 3 and earlier plugins have no `OnUpdateImGui`, `imgui_context` or `web_view`.
+- This SDK reports ABI 6. The headless loot, inventory and task calls follow upstream's ABI 4 table, which
+  ends with `frame_section`. Rebuild local plugins compiled for the old headless ABI 5. The client rejects
+  those binaries because some offsets overlap upstream's ABI 4 additions.
 - Calls added since keep the ABI they were added in: test `HAILSTONE_HOST_HAS(host, open_bank)` before such a call,
   since an older client has a shorter table. `use_ability`, `ability_state`, `get_ability_data_bulk` and the other
-  calls under "added later in ABI 3" in `sdk/hailstone_plugin.h` are ABI 3; "Added in ABI 5" marks this branch's
+  calls under "added later in ABI 3" in `sdk/hailstone_plugin.h` are ABI 3; "Added in ABI 6" marks this branch's
   loot and inventory calls.
 - The structs a plugin passes to be filled (`HailstonePlayer`, `HailstoneSpawn`, ..., `HailstoneWebState`) carry
   their size too. `HailstoneWebState`'s `size` is a `size_t` (as ABI 3 shipped it), the others' a `uint32_t`.
@@ -1097,6 +1151,31 @@ if (HAILSTONE_HOST_HAS(host, write_chat_group)) {
         host->write_chat(host->host, rows[i], 0);
     }
 }
+```
+
+#### Timing a plugin's parts
+
+The performance window times each plugin's pulse and ImGui calls itself ("Plugin <name> pulse" and "... imgui",
+docs/dev-ui.md). `frame_section` (added later in ABI 4) adds rows of the plugin's own beneath them, for the parts it
+runs: a script host's scripts, say. `host->frame_section(host->host, "e3 pulse", ms)` charges `ms` milliseconds of
+this frame to "Plugin <this plugin>/e3 pulse". It needs no capability and works on the client's thread only.
+
+- Call it only for work that ran. A frame without the row counts as one in which that part did nothing, and the
+  table's "ran" column says in how many frames it had time, "per run" its average in those. So a script that waits
+  (MacroQuest's `mq_Delay`) and is not called shows as waiting, not as cheap.
+- The same name twice in a frame adds up. A name is 1 to 64 bytes of printable ASCII.
+- A plugin has up to 32 names; the time of any more goes to "Plugin <this plugin>/(more)".
+- It returns 1 when counted, 0 for a bad name or time (negative, not finite) or off the client's thread.
+- The rows are inside the plugin's own, so the Plugins total does not add them again.
+
+HSMono reports each C# script's `OnPulse` and `OnUpdateImGui` this way ("Plugin HSMono/e3 pulse").
+
+```cpp
+const auto started = std::chrono::steady_clock::now();
+run_script(script);
+if (HAILSTONE_HOST_HAS(host, frame_section))
+    host->frame_section(host->host, "e3 pulse",
+                        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
 ```
 
 #### Extended spell IDs
@@ -1147,7 +1226,7 @@ Both need `actions`, as `/destroy` does. The id is a plain decimal number above 
 
 #### Inventory rows
 
-`inventory_rows(host, out, capacity)` is an append-only ABI 5 read call. Check it with
+`inventory_rows(host, out, capacity)` is an append-only ABI 6 read call. Check it with
 `HAILSTONE_HOST_HAS`. It returns the number of equipped, carried and carried-bag item rows while in a zone.
 A null output and zero capacity give the count for allocation. A smaller buffer receives its first rows and
 still returns the total. `HailstoneInventoryRow` has the possessions slot and subslot, item ID, icon, quantity,
@@ -1165,7 +1244,7 @@ The calls: `get_buff_data_bulk(host, out, out_size)`, `get_pet_buff_data_bulk(ho
 `get_spells_by_name_data_bulk(host, name, out, out_size)`.
 
 - They need `read`; without it they return 0 and say so in the chat window.
-- They came later in ABI 3, except the loot read, which is ABI 5. Test `HAILSTONE_HOST_HAS(host, <field>)` first.
+- They came later in ABI 3, except the loot read, which is ABI 6. Test `HAILSTONE_HOST_HAS(host, <field>)` first.
 - `out` is an `unsigned char*`, `out_size` an `int32_t`. They return the bytes written.
 
 **The records' layout.** The SDK's packed structs (`#pragma pack(push, 1)`): `HS_Bulk_BuffData`,
@@ -1701,7 +1780,7 @@ member, in roster order, as many whole records as fit.
 
 The loot window's session is a plugin's to read and drive: corpses are found as spawns
 (`get_spawns_data_bulk` and the spawn searches; a corpse's `is_corpse`), and the session the client holds
-for the corpse being looted is read and acted on here. Added in ABI 5: test
+for the corpse being looted is read and acted on here. Added in ABI 6: test
 `HAILSTONE_HOST_HAS(host, get_loot_data_bulk)` first.
 
 - `get_loot_data_bulk(host, out, out_size)` (with `read`): an `HS_BulkLootHeader`
@@ -1751,7 +1830,7 @@ for the corpse being looted is read and acted on here. Added in ABI 5: test
   way: a no-drop item (flag 2 above) and a stack's quantity ask first instead of going out at once.
 - `loot_item_modifiers(slot, auto_loot, shift, ctrl)` (with `actions`) is `loot_item` with the loot
   window's modifier keys held: `shift` takes the whole stack at once, with no quantity question (a
-  headless caller has no dialog to answer), and `ctrl` takes one. Added in ABI 5: test
+  headless caller has no dialog to answer), and `ctrl` takes one. Added in ABI 6: test
   `HAILSTONE_HOST_HAS(host, loot_item_modifiers)` first.
 - `answer_confirmation(yes)` (with `actions`) answers the confirmation question the client is asking now;
   `answer_loot_confirmation(yes)` answers only when that question is the loot window's no-drop one, so
@@ -1767,13 +1846,13 @@ by its id. `free_inventory_slots(host)` (with `read`) says how much room the pla
 item: the empty general slots (23..32) plus the empty slots inside the bags there, as `${Me.FreeInventory}`
 counts them. An empty general slot counts one; a bag counts its empty slots, not the slot the bag itself
 occupies. A bag's size cap is not considered, so a tight bag may still refuse what this counts room for.
-It returns -1 without `read`, with no connection, or off the client's thread. Added in ABI 5: test
+It returns -1 without `read`, with no connection, or off the client's thread. Added in ABI 6: test
 `HAILSTONE_HOST_HAS(host, free_inventory_slots)` first.
 
 `can_loot_corpse(corpse_id)` (with `read`) says whether `loot_corpse` would open that corpse now, the
 same check a right click on it makes: in a zone, alive, no loot session open, and within the corpse's
 reach. That reach is its `AvatarHeight * 1.6 + 14` at z scale 1.2, so a giant's corpse opens from much
-further than a rat's. 1 yes, 0 no, -1 off the client's thread. Added in ABI 5: test
+further than a rat's. 1 yes, 0 no, -1 off the client's thread. Added in ABI 6: test
 `HAILSTONE_HOST_HAS(host, can_loot_corpse)` first.
 
 ### Connections (ABI 2)
@@ -2093,7 +2172,9 @@ A player who copies the same files into a UI pack makes them the pack's own, wit
 #### How plugins load
 
 - The client hashes the file, checks the server's rules, and loads **a copy of exactly the hashed bytes** from
-  `cache/plugins/`, so the file cannot be swapped between the check and the load.
+  `cache/plugins/`, so the file cannot be swapped between the check and the load. The copy is named
+  `<16 hex of its SHA-256>_<file name>`; once it has loaded, the copies of the same file name's other builds are
+  removed. On Windows a copy another running client has loaded cannot be removed and stays until a later load.
 - On Windows a plugin's (and an upscaler provider's) own imports are looked for beside the copy, in Hailstone's
   folder and in System32, never in the current folder or PATH; the client sets the same for every library loaded by
   name alone (`SetDefaultDllDirectories`, `platform::restrict_dll_search`). A plugin that needs a DLL of its own loads
@@ -2258,7 +2339,7 @@ The page and its owner talk through `window.hailstone`.
 
 A page cannot run commands or read the game. What a message does is up to its owner, within the owner's permissions.
 
-| | Lua scripts and Lua plugins | A plugin's windows (UI pack) | Compiled plugins (ABI 5) |
+| | Lua scripts and Lua plugins | A plugin's windows (UI pack) | Compiled plugins (ABI 6) |
 |---|---|---|---|
 | open | `mq.web.open(url [, w, h])` | `hs.WebOpen(url [, w, h])` | `web_open(host, url, w, h)` |
 | go to an address | `mq.web.navigate(tab, url)` | `hs.WebNavigate` | `web_navigate` |
@@ -2295,7 +2376,7 @@ deny = off                ; on blocks Hailstone from entering the server (defaul
 [scripts]
 player = off              ; the player's own scripts: on / off (default off)
 player_caps = read,ui     ; what they may do when on (default all)
-run = hud, autoloot       ; the server's scripts started at each zone-in (/lua run)
+run = hud, autoloot       ; the server's scripts started at the zone-in of each login (/lua run)
 
 [plugins]
 player = off              ; the player's own compiled plugins (default off)
@@ -2387,7 +2468,18 @@ The server opts into this extension by setting command rules in `hailstone.cfg`.
 RoF2 behavior on supporting Hailstone clients. The client checks slash commands from chat, ordinary socials and
 add-on calls, including abbreviations, aliases and nested commands. Rules also cover Hailstone extensions,
 registered add-on commands, and the `/pause` and `/timer` social directives. Blocking `/target`, for example,
-blocks regular targeting by name and extended spawn searches through that command. EQEmu handles `#` commands.
+blocks regular targeting by name and extended spawn searches through that command. Chat text with no command is
+said, so `/say`'s rule covers it too, before any `${...}` in it runs. EQEmu handles `#` commands, which stay allowed.
+Rules apply to the whole command. The Stock rows for `/cast`, `/useitem`, and `/filter` therefore also cover
+casting by spell name, using an item by name or ID, and filtering chat by text.
+Once the command name is known, the policy is checked before macro expressions in its arguments can act.
+For example, denying `/invoke` also prevents its Window methods from running through `/docommand` or `/squelch`.
+The Window methods that act are held to the command they stand for, whichever line reads them: a
+`.Child[...].LeftMouseUp` or `.RightMouseUp` click to `/notify`, a `DoOpen` or `DoClose` to `/invoke`. So with
+`/notify` blocked, `/echo ${Window[...].Child[...].LeftMouseUp}` or a bare `${...}` line does not click either.
+Any other read stays allowed while its line's command is: to keep scripts from reading windows at all, block the
+`Window` TLO (`[tlos]`, `block = Window`).
+The Lua Social Editor's Dry Run previews the command text and skips Window actions during macro expansion or TLO calls.
 
 ```ini
 [commands]
@@ -2410,8 +2502,8 @@ The built-in groups are:
 | Group | Commands |
 |---|---|
 | `non_rof2` | Hailstone's built-in extended commands |
-| `movement_automation` | `/nav`, `/afollow`, `/moveto`, `/stick`, `/face`, `/keypress` |
-| `command_helpers` | `/docommand`, `/echo`, `/noparse`, `/squelch`, `/timed` |
+| `movement_automation` | `/nav`, `/afollow`, `/moveto`, `/stick`, `/face`, `/look`, `/keypress` |
+| `command_helpers` | `/beep`, `/ctrlkey`, `/docommand`, `/echo`, `/invoke`, `/loadcfg`, `/nomodkey`, `/noparse`, `/popcustom`, `/popup`, `/popupecho`, `/shiftkey`, `/squelch`, `/timed` |
 | `addon_commands` | Commands registered by add-ons |
 
 Use `default = deny` and `allow` or `allow_groups` for an allowlist. Without command rules, all commands retain
@@ -2789,6 +2881,10 @@ The roster is read with `get_raid_data_bulk` ("Buff, spawn, extended target, abi
 - `inspect_item_packet` (`read` and `ui`) shows that copied item without inventory change or a link request.
 - `HailstoneItem.serial`, `instance_id`, `augment_ids` and `configuration_complete` distinguish received instances and
   installed configurations. Bag contents are never reported as augment IDs.
+- `HailstoneItem.base_value_copper` gives the template's base value for one item, in copper. Merchant quotes depend on
+  the merchant session. Before reading the field in a callback, check that the supplied `size` reaches its end.
+  For records you pass to `get_item` or `decode_item_packet`, initialize the new field to zero before calling. The
+  host preserves the caller's `size` and older hosts leave the new field as supplied.
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation` let an active
   extension supply plain text metadata and an extra loot question. They do not suppress the stock no-drop
   confirmation.

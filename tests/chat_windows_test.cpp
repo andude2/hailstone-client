@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <sstream>
 
 #include <imgui.h>
 #include <lua.hpp>
@@ -23,11 +24,16 @@
 #include "game/item_links.h"
 #include "game/server_ext.h"
 #include "game/social.h"
+#include "mq/chat_text_filter.h"
 #include "ui/ui_ini.h"
 #include "core/game_dir.h"
 #include "net/game_connection.h"
 #include "platform/local_time.h"
+#include "plugin/hooks.h"
+#include "plugin/policy.h"
 #include "ui/dev_screens.h"
+#include "mock_server/harness.h"
+#include "mq_test_world.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -718,7 +724,7 @@ TEST_CASE("Chat windows: extended channels take only the extended colours and ke
         CHECK(lua.run("return hs.ChatNewWindow('Extended')") == "2");
         const auto original_server_settings = conn.chat_filters().settings;
         for (const auto& item : game::chat_filter_items()) {
-            if (item.channel < game::kChatChannelCountRoF2) continue;
+            if (item.channel < game::kChatChannelCountRoF2 || item.channel == game::kChatChannelCode) continue;
             CAPTURE(item.channel);
             int color = extended_color_of(item.channel);
             REQUIRE(color != 0); // every extended channel in the menu is reached by an extended colour
@@ -797,7 +803,7 @@ TEST_CASE("Chat windows: extended channels take only the extended colours and ke
         Lua lua(api);
         lua.run(kLines + std::string("_G.lines = lines"));
         for (const auto& item : game::chat_filter_items()) {
-            if (item.channel < game::kChatChannelCountRoF2) continue;
+            if (item.channel < game::kChatChannelCountRoF2 || item.channel == game::kChatChannelCode) continue;
             const int window = item.menu == game::ChatFilterMenu::Healing ? 3 : 2;
             CHECK(lua.run(std::format("for _, f in ipairs(hs.ChatFilters({})) do if f.id == {} then return f.on end end",
                                       window, item.channel)) == "true");
@@ -1207,6 +1213,337 @@ TEST_CASE("Chat windows: Always Chat Here takes the chat keys; the main window h
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat windows: Plugins and Scripts takes every line a plugin or script wrote, whatever its colour") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("chat_code_lines");
+    fs::path dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game_dir(dir / "game");
+    {
+        net::GameConnection conn(game_dir);
+        // The connection marks a line written while a plugin's or script's code runs, and no other.
+        conn.ui_message("from the client");
+        {
+            plugin::CallerScope scope(~0u, "lua:helper");
+            conn.ui_message("from a script", 0, 257); // a tell's colour: the channel still wins
+        }
+        auto client_line = conn.poll_chat();
+        auto code_line = conn.poll_chat();
+        REQUIRE(client_line);
+        REQUIRE(code_line);
+        CHECK_FALSE(client_line->from_code);
+        CHECK(code_line->from_code);
+
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game_dir;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        lua.run(kLines + std::string("_G.lines = lines"));
+
+        // Until it is moved, the channel is in the main window, as every channel starts.
+        view.add(ui::ChatChannel::System, "early script line", 0, 273, {}, true);
+        CHECK(lua.run("return lines(1)") == "early script line");
+
+        CHECK(lua.run("return hs.ChatNewWindow('Scripts')") == "2");
+        lua.run(std::format("hs.ChatSetFilter(2, {}, true); hs.ChatClear(2)", game::kChatChannelCode));
+        CHECK(lua.run(std::format("for _, f in ipairs(hs.ChatFilters(2)) do if f.id == {} then return f.name end end",
+                                  game::kChatChannelCode)) == "Plugins and Scripts");
+        view.add(ui::ChatChannel::System, "client line", 0, 273);
+        view.add(ui::ChatChannel::System, code_line->text, 0, code_line->color, {}, code_line->from_code);
+        view.add(ui::ChatChannel::Say, "script say", 0, 0, {}, true);
+        CHECK(lua.run("return lines(2)") == "from a script|script say");
+        view.add_chat_group("script group", {"row"}, true); // a group's title line keeps the mark too
+        CHECK(view.lines.back().from_code);
+        CHECK(lua.run("return lines(1)") == "early script line|client line");
+
+        // The Filters menu has it after System Messages, before the Chat Channel, Melee and Spells submenus.
+        lua.run("hs.ChatMenu(2)");
+        REQUIRE(host.menus.size() == 1);
+        const auto& menu = host.menus[0].rows;
+        auto filters = std::find_if(menu.begin(), menu.end(), [](const auto& row) { return row.text == "Filters"; });
+        REQUIRE(filters != menu.end());
+        REQUIRE(filters->submenu);
+        const auto rows = filters->submenu();
+        auto at = [&](const char* name) {
+            return std::find_if(rows.begin(), rows.end(), [&](const auto& row) { return row.text == name; });
+        };
+        REQUIRE(at("Plugins and Scripts") != rows.end());
+        CHECK(at("Plugins and Scripts")->check);
+        CHECK(at("Plugins and Scripts") + 1 == at("Chat Channel"));
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: raid echoes from add-on commands stay in Raid") {
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    net::GameConnectionTestAccess::raid(rig.conn).active = true;
+    rig.chat();
+
+    const auto owner = hooks.new_owner("raid echo test");
+    std::vector<plugin::ChatLine> observed;
+    hooks.on_chat(owner, [&](plugin::ChatLine& line) {
+        observed.push_back(line);
+        return plugin::Flow::Continue;
+    });
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &rig.game;
+        host.conn = &rig.conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        const auto& dir = rig.dir.path();
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        lua.run(kLines + std::string("_G.lines = lines"));
+        REQUIRE(lua.run("return hs.ChatNewWindow('Raid')") == "2");
+        REQUIRE(lua.run("return hs.ChatNewWindow('Scripts')") == "3");
+        lua.run(std::format("hs.ChatSetFilter(2, {}, true); hs.ChatClear(2)", game::chat_channel_of_color(327)));
+        lua.run(std::format("hs.ChatSetFilter(3, {}, true); hs.ChatClear(3)", game::kChatChannelCode));
+
+        auto check_echo = [&](const std::string& expected_body) {
+            const auto echo = rig.conn.poll_chat();
+            REQUIRE(echo);
+            CHECK(echo->kind == net::ChatEvent::Kind::Raid);
+            CHECK(echo->color == 327);
+            CHECK(echo->text == "You tell your raid, '" + expected_body + "'");
+            CHECK_FALSE(echo->from_code);
+            CHECK_FALSE(rig.conn.poll_chat());
+            view.add(ui::ChatChannel::Raid, echo->text, echo->rgb, echo->color, echo->peer, echo->from_code);
+        };
+
+        rig.conn.send_command("/rsay Typed raid line");
+        check_echo("Typed raid line");
+        const std::string announcement = "Loot roll open for " + game::make_item_link(1001, "Cloth Cap", false);
+        {
+            plugin::CallerScope scope(plugin::kCapChat, "Dicewatch");
+            rig.conn.send_command("/rsay " + announcement);
+            check_echo(announcement);
+            rig.conn.ui_message("Dicewatch diagnostic", 0, 327);
+        }
+        const auto diagnostic = rig.conn.poll_chat();
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->from_code);
+        view.add(ui::ChatChannel::System, diagnostic->text, diagnostic->rgb, diagnostic->color, diagnostic->peer,
+                 diagnostic->from_code);
+
+        REQUIRE(observed.size() == 3);
+        CHECK_FALSE(observed[0].from_code);
+        CHECK(observed[1].from_code);
+        CHECK(observed[1].origin_caps == plugin::kCapChat);
+        CHECK(lua.run("return lines(2)") == "You tell your raid, 'Typed raid line'|You tell your raid, 'Loot roll open for Cloth Cap'");
+        CHECK(lua.run("return lines(3)") == "Dicewatch diagnostic");
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: emote echoes from add-on commands are emotes, not the add-on's lines") {
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    rig.chat();
+
+    const auto owner = hooks.new_owner("emote echo test");
+    std::vector<plugin::ChatLine> observed;
+    hooks.on_chat(owner, [&](plugin::ChatLine& line) {
+        observed.push_back(line);
+        return plugin::Flow::Continue;
+    });
+
+    // The echo routes as an emote (not Plugins and Scripts, channel 108); hooks still see the add-on's origin.
+    auto check_echo = [&](const std::string& contains) {
+        const auto echo = rig.conn.poll_chat();
+        REQUIRE(echo);
+        CAPTURE(echo->text);
+        CHECK(echo->kind == net::ChatEvent::Kind::Emote);
+        CHECK(echo->text.find(contains) != std::string::npos);
+        CHECK_FALSE(echo->from_code);
+        CHECK_FALSE(rig.conn.poll_chat());
+        REQUIRE_FALSE(observed.empty());
+        CHECK(observed.back().from_code);
+        CHECK(observed.back().origin_caps == plugin::kCapChat);
+    };
+    {
+        plugin::CallerScope scope(plugin::kCapChat, "Dicewatch");
+        rig.conn.send_command("/emote rolls the bones");
+        check_echo("rolls the bones");
+        rig.conn.send_command("/wave"); // its text is the string table's (a placeholder without the game folder)
+        check_echo("");
+    }
+    // Typed, the same echo has no add-on origin either way.
+    rig.conn.send_command("/emote stretches");
+    const auto typed = rig.conn.poll_chat();
+    REQUIRE(typed);
+    CHECK_FALSE(typed->from_code);
+    CHECK_FALSE(observed.back().from_code);
+}
+
+TEST_CASE("Chat windows: each tab keeps its own timestamp format; one without follows the old shared setting") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("chat_tab_timestamps");
+    fs::path dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game_dir(dir / "game");
+    std::string shared = "12h-seconds"; // the pack's old chat.timestamps, one format for every tab
+    auto run = [&](auto&& body) {
+        net::GameConnection conn(game_dir);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game_dir;
+        host.conn = &conn;
+        host.chat = &view;
+        host.layout_setting = [&](std::string_view key) { return key == "chat.timestamps" ? shared : std::string(); };
+        host.set_layout_setting = [&](std::string_view key, std::string_view value) {
+            if (key == "chat.timestamps") shared = value;
+        };
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        body(lua, view, api);
+    };
+    const char* stamped = R"lua(
+local _, l = hs.ChatText(%d, nil, false, hs.ChatTimestamps(%d))
+return ((l[#l] or ''):gsub('<[^>]*>', ''))
+)lua";
+    auto last_line = [&](Lua& lua, int slot) {
+        std::string code = stamped;
+        for (std::size_t at; (at = code.find("%d")) != std::string::npos;) code.replace(at, 2, std::to_string(slot));
+        return lua.run(code);
+    };
+    run([&](Lua& lua, ui::ChatView& view, app::UiApi& api) {
+        CHECK(lua.run("return hs.ChatNewWindow('Fights')") == "2");
+        // Neither tab has its own yet: both follow the shared setting.
+        CHECK(lua.run("return hs.ChatTimestamps(1)") == "12h-seconds");
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "12h-seconds");
+
+        lua.run("hs.ChatSetTimestamps(2, '24h-minutes')");
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "24h-minutes");
+        CHECK(lua.run("return hs.ChatTimestamps(1)") == "12h-seconds");
+        lua.run("hs.ChatSetTimestamps(1, 'off')");
+        CHECK(lua.run("return hs.ChatTimestamps(1)") == "off");
+        CHECK(shared == "12h-seconds"); // the tabs' own formats leave the shared setting as it was
+
+        // The menu sets the format of the tab it was opened on only.
+        const auto rows = app::chat_context_rows(2);
+        const auto item = std::find_if(rows.begin(), rows.end(), [](const auto& row) { return row.text == "Timestamps"; });
+        REQUIRE(item != rows.end());
+        REQUIRE(item->submenu);
+        const auto formats = item->submenu();
+        REQUIRE(formats.size() == 4);
+        CHECK(formats[2].check); // [21:07], the tab's own
+        REQUIRE(formats[3].act);
+        formats[3].act();        // [21:07:43]
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "24h-seconds");
+        CHECK(lua.run("return hs.ChatTimestamps(1)") == "off");
+
+        lua.run(std::format("hs.ChatSetFilter(2, {}, true); hs.ChatClear(2)", game::chat_channel_of_color(277)));
+        view.add(ui::ChatChannel::Say, "hello");
+        view.add(ui::ChatChannel::System, "You have been slain", 0, 277); // My Death, to window 2
+        CHECK(last_line(lua, 1) == "hello");
+        const std::string fights = last_line(lua, 2);
+        CHECK(fights.size() == std::string("[21:07:43] You have been slain").size());
+        CHECK(fights.starts_with("["));
+        CHECK(fights.ends_with("] You have been slain"));
+        api.save_layout();
+    });
+    // Kept with each tab in the UI ini; a change to the shared setting no longer moves a tab that has its own.
+    shared = "24h-minutes";
+    run([&](Lua& lua, ui::ChatView&, app::UiApi&) {
+        CHECK(lua.run("return hs.ChatTimestamps(1)") == "off");
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "24h-seconds");
+        lua.run("hs.ChatSetTimestamps(2, true)"); // true is 24h-seconds, as hs.ChatText takes it
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "24h-seconds");
+        lua.run("hs.ChatSetTimestamps(2, 'nonsense')");
+        CHECK(lua.run("return hs.ChatTimestamps(2)") == "off");
+    });
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: each tab keeps its own font face, which the client is told to load") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("chat_tab_font_face");
+    fs::path dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game_dir(dir / "game");
+    std::vector<std::vector<std::string>> told; // what chat_font_faces was told, in order
+    auto run = [&](auto&& body) {
+        net::GameConnection conn(game_dir);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game_dir;
+        host.conn = &conn;
+        host.chat = &view;
+        host.option_choices = [](std::string_view option) {
+            return option == "font_face" ? std::vector<std::string>{"Default", "DejaVu Sans", "Roboto"}
+                                         : std::vector<std::string>{};
+        };
+        host.chat_font_faces = [&](const std::vector<std::string>& faces) { told.push_back(faces); };
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        body(lua, api);
+    };
+    run([&](Lua& lua, app::UiApi& api) {
+        REQUIRE_FALSE(told.empty());
+        CHECK(told.back().empty()); // loaded: no tab has a face of its own
+        CHECK(lua.run("return hs.ChatNewWindow('Fights')") == "2");
+        CHECK(lua.run("return hs.ChatFontFace(1)") == "");
+        lua.run("hs.ChatSetFontFace(2, 'Roboto')");
+        CHECK(lua.run("return hs.ChatFontFace(2)") == "Roboto");
+        CHECK(lua.run("return hs.ChatFontFace(1)") == "");
+        CHECK(told.back() == std::vector<std::string>{"Roboto"});
+
+        // The menu's Font sets the face of the tab it was opened on: Same as UI, then the UI font list's families.
+        const auto rows = app::chat_context_rows(1);
+        const auto item = std::find_if(rows.begin(), rows.end(), [](const auto& row) { return row.text == "Font"; });
+        REQUIRE(item != rows.end());
+        REQUIRE(item->submenu);
+        const auto faces = item->submenu();
+        REQUIRE(faces.size() == 3);
+        CHECK(faces[0].text == "Same as UI");
+        CHECK(faces[0].check);
+        CHECK(faces[1].text == "DejaVu Sans");
+        REQUIRE(faces[1].act);
+        faces[1].act();
+        CHECK(lua.run("return hs.ChatFontFace(1)") == "DejaVu Sans");
+        CHECK(told.back() == std::vector<std::string>{"DejaVu Sans", "Roboto"});
+        lua.run("hs.ChatSetFontFace(2, 'dejavu sans')"); // one face, whatever its case: told once
+        CHECK(told.back() == std::vector<std::string>{"DejaVu Sans"});
+        lua.run("hs.ChatSetFontFace(2, 'Roboto')");
+        lua.run("hs.ChatSetFontFace(1, '\1bad')"); // a control character: none
+        CHECK(lua.run("return hs.ChatFontFace(1)") == "");
+        api.save_layout();
+    });
+    // Kept with the tab in the UI ini, and the client told again when the settings load.
+    told.clear();
+    run([&](Lua& lua, app::UiApi&) {
+        CHECK(lua.run("return hs.ChatFontFace(2)") == "Roboto");
+        CHECK(lua.run("return hs.ChatFontFace(1)") == "");
+        REQUIRE_FALSE(told.empty());
+        CHECK(told.back() == std::vector<std::string>{"Roboto"});
+    });
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Chat windows: named chat groups route, expand, and keep ungrouped readers working") {
     hailstone::test::ScratchDir dir_scratch("chat_client_messages_test");
     const fs::path dir = dir_scratch.path();
@@ -1273,6 +1610,131 @@ return opened[3]:find('+ Client System Messages [2]', 1, true) ~= nil
    and opened[4]:find('First', 1, true) ~= nil and opened[4]:find('Second', 1, true) ~= nil
 )lua") == "true");
     CHECK(lua.run("hs.ChatClear(2); hs.ChatLink(2, 1003, id); return #select(2, hs.ChatText(2))") == "0");
+}
+
+TEST_CASE("Chat windows: hs.ChatTextFilters and its setters edit /filter name's texts") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir dir_scratch("chat_text_filters_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    // Without the client's automation there is no list.
+    CHECK(lua.run("return select('#', hs.ChatTextFilters())") == "0");
+    mq::ChatTextFilters filters;
+    host.chat_text_filters = &filters;
+    CHECK(lua.run("local on, t = hs.ChatTextFilters() return tostring(on) .. #t") == "true0");
+    CHECK(lua.run("return tostring(hs.ChatAddTextFilter('*beams a smile at'))") == "true");
+    CHECK(lua.run("return tostring(hs.ChatAddTextFilter('*BEAMS a smile at'))") == "false"); // listed (case ignored)
+    CHECK(lua.run("return tostring(hs.ChatAddTextFilter(''))") == "false");
+    CHECK(lua.run("hs.ChatSetTextFiltersOn(false) local on, t = hs.ChatTextFilters() return tostring(on) .. t[1]") ==
+          "false*beams a smile at");
+    CHECK_FALSE(filters.enabled());
+    CHECK(lua.run("return tostring(hs.ChatRemoveTextFilter('*Beams A Smile At'))") == "true");
+    CHECK(lua.run("return tostring(hs.ChatRemoveTextFilter('*beams a smile at'))") == "false");
+    CHECK(filters.names().empty());
+    // The versioned names reach the same calls.
+    CHECK(lua.run("return tostring(hs.UI.chat.AddTextFilter('You give '))") == "true");
+    CHECK(filters.names() == std::vector<std::string>{"You give "});
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: a line with a route of its own goes by it, and the chat history keeps it") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir dir_scratch("chat_route_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    auto session = [&](const std::function<void(Lua&, ui::ChatView&)>& check) {
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        lua.run(kLines + std::string("_G.lines = lines"));
+        check(lua, view);
+        app::save_chat_history(true);
+        api.save_layout(); // the second window and its channel, for the next session
+    };
+    session([&](Lua& lua, ui::ChatView& view) {
+        CHECK(lua.run("return hs.ChatNewWindow()") == "2");
+        lua.run("hs.ChatSetFilter(2, 77, true)"); // Your damage over time
+        const auto before = lua.run("return lines(2)");
+        // Colour 325 with the DoT route goes to window 2; without it, to Other (still the main window).
+        view.add(ui::ChatChannel::System, "a rat has taken 5 damage from your Poison Bolt.", 0, 325, {}, false, 77);
+        view.add(ui::ChatChannel::System, "a dot line with no route", 0, 325);
+        CHECK(lua.run("return lines(2)") == before + "|a rat has taken 5 damage from your Poison Bolt.");
+        CHECK(lua.run("return lines(1):find('no route', 1, true) ~= nil") == "true");
+        CHECK(lua.run("return lines(1):find('Poison Bolt', 1, true) == nil") == "true");
+    });
+    // The next session: the routed line comes back to window 2 from the history, kept as "325:77".
+    fs::path file;
+    for (const auto& e : fs::recursive_directory_iterator(dir))
+        if (e.path().filename() == "chat_history.txt") file = e.path();
+    REQUIRE_FALSE(file.empty());
+    {
+        std::ifstream saved(file);
+        std::stringstream all;
+        all << saved.rdbuf();
+        CHECK(all.str().find("\t325:77\t") != std::string::npos);
+    }
+    session([&](Lua& lua, ui::ChatView& view) {
+        bool restored = false;
+        for (const auto& l : view.lines)
+            if (l.text.find("Poison Bolt") != std::string::npos) restored = l.route == 77 && l.color == 325;
+        CHECK(restored);
+        CHECK(lua.run("return lines(2):find('Poison Bolt', 1, true) ~= nil") == "true");
+    });
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: a routed line follows Other Messages while its own channel is on the main window") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir dir_scratch("chat_route_other_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    lua.run(kLines + std::string("_G.lines = lines"));
+    CHECK(lua.run("return hs.ChatNewWindow()") == "2");
+    CHECK(lua.run("return hs.ChatNewWindow()") == "3");
+    lua.run("hs.ChatSetFilter(2, 22, true)"); // Other Messages
+    // A stock server's tick of another's DoT, before the player has moved Others' damage over time: with Other.
+    view.add(ui::ChatChannel::System, "a rat has taken 3 damage from Poison Bolt.", 0, 325, {}, false, 78);
+    CHECK(lua.run("return lines(2):find('3 damage', 1, true) ~= nil") == "true");
+    CHECK(lua.run("return lines(1):find('3 damage', 1, true) == nil") == "true");
+    // Moved to a window of its own, it goes there.
+    lua.run("hs.ChatSetFilter(3, 78, true)");
+    view.add(ui::ChatChannel::System, "a rat has taken 4 damage from Poison Bolt.", 0, 325, {}, false, 78);
+    CHECK(lua.run("return lines(3):find('4 damage', 1, true) ~= nil") == "true");
+    CHECK(lua.run("return lines(2):find('4 damage', 1, true) == nil") == "true");
+    ImGui::DestroyContext(ctx);
 }
 
 TEST_CASE("Chat windows: the chat history keeps times and client-message groups, and reads old formats") {

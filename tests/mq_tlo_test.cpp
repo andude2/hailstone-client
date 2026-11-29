@@ -7,6 +7,7 @@
 #include "core/build_info.h"
 #include "manual_clock.h"
 #include "game/doors.h"
+#include "game/window_notify.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
 #include "plugin/hooks.h"
@@ -188,6 +189,68 @@ TEST_CASE("TLO: Me's own state") {
     CHECK(f.p("${Me.Grouped}") == "TRUE");
 }
 
+TEST_CASE("TLO: FeetWet and Levitating, the player's from its own movement") {
+    Fixture f;
+    auto& w = net::GameConnectionTestAccess::world(*f.world.conn);
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "FALSE FALSE");
+    // The movement's frame: feet in water (5), body dry, levitating (2). The server's fly mode stays ground.
+    f.world.conn->set_player_environment(5, 0, 2);
+    CHECK(w.spawns[w.player_id].fly_mode == 0);
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "TRUE TRUE");
+    f.world.conn->set_player_environment(0, 0, 5); // levitating while running is not MQ's Levitate == 2
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "FALSE FALSE");
+    f.world.conn->set_player_environment(0, 0, 1); // flying
+    CHECK(f.p("${Me.Levitating}") == "FALSE");
+    // Another spawn: its own probe and the fly mode the server gave it.
+    w.spawns[10].feet_wet = 5;
+    w.spawns[10].fly_mode = 2;
+    CHECK(f.p("${Spawn[id 10].FeetWet} ${Spawn[id 10].Levitating}") == "TRUE TRUE");
+    w.spawns[10].local_fly_mode = 2; // not the player's: not read
+    w.spawns[10].fly_mode = 0;
+    CHECK(f.p("${Spawn[id 10].Levitating}") == "FALSE");
+}
+
+TEST_CASE("TLO: Spawn.Guild is the guild's name, a string, as MQ2SpawnType gives it") {
+    Fixture f;
+    auto& w = net::GameConnectionTestAccess::world(*f.world.conn);
+    auto& guild = net::GameConnectionTestAccess::guild(*f.world.conn);
+    guild.names[233] = "Hailstone Testers";
+    // A guild the client knows by name (OP_GuildsList): the name, with the string's members.
+    w.spawns[12].guild_id = 233;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "Hailstone Testers");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[Hailstone Testers]}") == "TRUE");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[233]}") == "FALSE");
+    CHECK(f.p("${Spawn[id 12].Guild.Length}") == "17");
+    CHECK(f.p("${Group.Member[Groupie].Guild}") == "Hailstone Testers");
+    // The player's own spawn, through Me.
+    w.spawns[1].guild_id = 233;
+    CHECK(f.p("${Me.Guild}") == "Hailstone Testers");
+    // An id the guild list has no name for, and EQ's placeholder name: NULL, not the number.
+    w.spawns[12].guild_id = 488;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[488]}") == "NULL");
+    guild.names[488] = "Unknown Guild";
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    // No guild: 0xffffffff (MQ's -1) and 0.
+    w.spawns[12].guild_id = 0xffffffffu;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    w.spawns[12].guild_id = 0;
+    guild.names[0] = "Nobody";
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+}
+
+TEST_CASE("TLO: Me.GuildID is the player's guild id, -1 for none, as MQ2CharacterType gives it") {
+    Fixture f;
+    auto& guild = net::GameConnectionTestAccess::guild(*f.world.conn);
+    guild.guild_id = 0xffffffffu;
+    CHECK(f.p("${Me.GuildID}") == "-1");
+    guild.guild_id = 233;
+    CHECK(f.p("${Me.GuildID}") == "233");
+    CHECK(f.p("${Math.Calc[${Me.GuildID}+1]}") == "234.00");
+    guild.guild_id = 0;
+    CHECK(f.p("${Me.GuildID}") == "0");
+}
+
 TEST_CASE("TLO: spells, gems and buffs") {
     Fixture f;
     CHECK(f.p("${Me.Gem[1]}") == "Minor Healing");
@@ -210,7 +273,9 @@ TEST_CASE("TLO: spells, gems and buffs") {
     CHECK(f.p("${Spell[200].Name}") == "Minor Healing");
     CHECK(f.p("${Spell[Minor Healing].ID}") == "200");
     CHECK(f.p("${Spell[200].Range}") == "100.00");
-    CHECK(f.p("${Spell[200].CastTime}") == "1.50");
+    // The spell times are timestamps (milliseconds), as MQ's and MyCastTime.
+    CHECK(f.p("${Spell[200].CastTime} ${Spell[200].MyCastTime} ${Spell[200].CastTime.TotalSeconds}") == "1500 1500 1");
+    CHECK(f.p("${Spell[200].RecastTime} ${Spell[200].RecoveryTime}") == "0 0");
     CHECK(f.p("${Spell[200].TargetType}") == "Single");
     CHECK(f.p("${Spell[200].SpellType}") == "Beneficial");
     CHECK(f.p("${Spell[11].Level}") == "3"); // the cleric's level column
@@ -607,7 +672,10 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     CHECK(f.p("${Group.Member[0]}") == "Tester");
     CHECK(f.p("${Group.Member[1].Name}") == "Groupie");
     CHECK(f.p("${Group.Member[1].Distance}") == "20.00"); // groupmember inherits spawn
-    CHECK(f.p("${Group.Member[Groupie]}") == "1");
+    CHECK(f.p("${Group.Member[Groupie]}") == "Groupie"); // a name gives the member, as MQ's
+    CHECK(f.p("${Group.Member[groupie].Index}") == "1");
+    CHECK(f.p("${Group.Member[Tester].Index}") == "0");
+    CHECK(f.p("${Group.Member[Nobody]} ${Group.Member[]}") == "NULL NULL");
     CHECK(f.p("${Group.Leader}") == "Groupie");
     CHECK(f.p("${Group.MainTank.Name}") == "Groupie");
     CHECK(f.p("${Zone.ShortName} / ${Zone}") == "qeynos2 / North Qeynos");
@@ -623,8 +691,16 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     CHECK(f.p("${Me.FreeInventory}") == "11"); // 8 empty general slots + 3 in the bag
     CHECK(f.p("${Cursor}") == "NULL");
     CHECK(f.p("${Window[InventoryWindow].Open} ${Window[BankWnd].Open}") == "TRUE FALSE");
-    // pack1..10: TRUE while the slot holds a bag (its slots work with the window closed).
+    // pack1..10 are MQ's container windows: with a UI, TRUE only while the bag's window (Pack<n>) shows; FALSE
+    // without a bag. Without a UI, TRUE while the slot holds a bag (its slots work with the window closed).
+    CHECK(f.p("${Window[pack2].Open} ${Window[pack1].Open} ${Window[pack11].Open}") == "FALSE FALSE FALSE");
+    f.ctx.window_open = [](std::string_view w) {
+        return w == "InventoryWindow" || game::canonical_window(w) == "Pack2" || game::canonical_window(w) == "Pack1";
+    };
+    CHECK(f.p("${Window[pack2].Open} ${Window[PACK2].Open} ${Window[pack1].Open}") == "TRUE TRUE FALSE");
+    f.ctx.window_open = nullptr;
     CHECK(f.p("${Window[pack2].Open} ${Window[pack1].Open} ${Window[pack11].Open}") == "TRUE FALSE FALSE");
+    f.ctx.window_open = [](std::string_view w) { return w == "InventoryWindow"; };
     CHECK(f.p("${EverQuest.GameState} ${EverQuest.Server}") == "INGAME TestServer");
     // MacroQuest.Path[config] is the scripts' settings folder; MQ's other names stay NULL until settled.
     CHECK(f.p("${MacroQuest.Path[config]}") == "NULL"); // no folder given
@@ -955,6 +1031,26 @@ TEST_CASE("spawn search: random text parses and searches without fault") {
     }
 }
 
+TEST_CASE("TLO: Me.Aura[n|name] and .ID, .Name, .SpawnID, .Find (MacroQuest's Aura)") {
+    Fixture f;
+    CHECK(f.p("${Me.Aura}") == "NULL"); // no auras
+    CHECK(f.p("${Me.Aura[1]}") == "NULL");
+    auto& auras = net::GameConnectionTestAccess::auras(*f.world.conn);
+    auras.push_back({net::kAuraAdd, 0, 501, 0, "Aura of the Zealot"});
+    auras.push_back({net::kAuraAdd, 0, 502, 0, "Reverent Aura"});
+    CHECK(f.p("${Me.Aura}") == "Aura of the Zealot"); // no index: the first
+    CHECK(f.p("${Me.Aura[1]}") == "Aura of the Zealot");
+    CHECK(f.p("${Me.Aura[2].Name}") == "Reverent Aura");
+    CHECK(f.p("${Me.Aura[2].ID}") == "2");
+    CHECK(f.p("${Me.Aura[2].SpawnID}") == "502");
+    CHECK(f.p("${Me.Aura[3]}") == "NULL");
+    CHECK(f.p("${Me.Aura[0]}") == "NULL");
+    CHECK(f.p("${Me.Aura[reverent].ID}") == "2"); // the start of a name, any case
+    CHECK(f.p("${Me.Aura[Zealot]}") == "NULL");    // not the middle of one
+    CHECK(f.p("${Me.Aura[1].Find[zealot]}") == "13");
+    CHECK(f.p("${Me.Aura[1].Find[Reverent]}") == "NULL");
+}
+
 TEST_CASE("TLO: Me.Bandolier[name|#] and .Active, .Index, .Name, .Item[n]") {
     Fixture f;
     using A = net::GameConnectionTestAccess;
@@ -1160,6 +1256,37 @@ TEST_CASE("TLO: FindItemBank and FindItemBankCount search the bank and the share
     CHECK(f.p("${Bool[${FindItemBank[=Bone Chips of the Ages]}]} ${FindItemBank[]}") == "FALSE NULL");
 }
 
+TEST_CASE("TLO: Item.Spell is the first of the click, scroll, proc, focus and worn effects (MQ's order)") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& inv = A::inventory(*f.world.conn);
+    const net::ItemSlot primary = net::ItemSlot::possessions(net::kSlotPrimary);
+    net::Item sword;
+    sword.name = "Venom Blade";
+    sword.id = 6101;
+    sword.effects[net::kEffectProc].effect = 3006;  // Test Venom
+    sword.effects[net::kEffectWorn].effect = 11;    // Holy Armor
+    REQUIRE(inv.put(primary, sword));
+    CHECK(f.p("${Me.Inventory[13].Spell} ${Me.Inventory[13].Spell.ID}") == "Test Venom 3006"); // the proc before worn
+    // A click effect comes first; one whose spell the table lacks is passed over, as GetSpellByID's NULL is.
+    CHECK(f.p("${Me.Inventory[13].CastTime}") == "NULL"); // no click effect
+    sword.effects[net::kEffectClick].effect = 200; // Minor Healing
+    sword.effects[net::kEffectClick].extra[1] = 3000; // its cast time (ms)
+    REQUIRE(inv.put(primary, sword));
+    CHECK(f.p("${Me.Inventory[13].Spell}") == "Minor Healing");
+    CHECK(f.p("${Me.Inventory[13].CastTime} ${Me.Inventory[13].Spell.CastTime}") == "3000 1500"); // the item's, the spell's
+    sword.effects[net::kEffectClick].effect = 99999;
+    REQUIRE(inv.put(primary, sword));
+    CHECK(f.p("${Me.Inventory[13].Spell}") == "Test Venom");
+    sword.effects[net::kEffectClick].effect = 0;
+    sword.effects[net::kEffectProc].effect = 0;
+    REQUIRE(inv.put(primary, sword));
+    CHECK(f.p("${Me.Inventory[13].Spell}") == "Holy Armor");
+    sword.effects[net::kEffectWorn].effect = 0;
+    REQUIRE(inv.put(primary, sword));
+    CHECK(f.p("${Me.Inventory[13].Spell}") == "NULL");
+}
+
 TEST_CASE("TLO: item members E3 reads (ItemReady, Timer, Clicky, stacks, worn slots, augments, links)") {
     Fixture f;
     using A = net::GameConnectionTestAccess;
@@ -1259,6 +1386,52 @@ TEST_CASE("TLO: spawns' Aggressive, Primary, Secondary and Body; the group's Pre
     CHECK(f.p("${Group.LowMana[" + std::to_string(my_mana + 1) + "]}") == (my_mana + 1 > 10 ? "2" : "1"));
     CHECK(f.p("${Group.LowMana[5]}") == "0");
     CHECK(f.p("${Group.Injured}") == "0");
+}
+
+TEST_CASE("TLO: the rest of Group and groupmember, as MacroQuest's") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& conn = *f.world.conn;
+    auto& w = A::world(conn);
+    auto& grp = A::group(conn);
+    // Groupie (slot 0, in the zone) and the player: nobody missing, nobody a mercenary.
+    CHECK(f.p("${Group.AnyoneMissing}") == "FALSE");
+    CHECK(f.p("${Group.Member[1].Present} ${Group.Member[0].Present}") == "TRUE TRUE");
+    CHECK(f.p("${Group.MercenaryCount} ${Group.HealerMercCount}") == "0 0");
+    // AvgHPs: the player's 75% and Groupie's 100%.
+    w.spawns[12].hp_percent = 100;
+    CHECK(f.p("${Group.AvgHPs}") == "87");
+    // Cleric: the first player cleric in the zone, in member order (the player, a cleric here, is member 0).
+    w.spawns[1].class_id = game::Cleric;
+    CHECK(f.p("${Group.Cleric} ${Group.Cleric.ID}") == "Tester 1");
+    w.spawns[1].class_id = game::Warrior;
+    w.spawns[12].class_id = game::Warrior; // (the test world makes every player a cleric)
+    CHECK(f.p("${Group.Cleric}") == "NULL");
+    w.spawns[12].class_id = game::Cleric;
+    CHECK(f.p("${Group.Cleric} ${Group.Cleric.ID}") == "Groupie 12");
+    // Mark NPC: the member the leader delegated it to.
+    CHECK(f.p("${Group.MarkNpc} ${Group.Member[1].MarkNpc}") == "NULL FALSE");
+    A::leadership(conn).group_marker = 12;
+    CHECK(f.p("${Group.MarkNpc} ${Group.MarkNpc.Index}") == "Groupie 1");
+    CHECK(f.p("${Group.Member[1].MarkNpc} ${Group.Member[0].MarkNpc}") == "TRUE FALSE");
+    // No master looter in RoF2's group; no hover here.
+    CHECK(f.p("${Group.MasterLooter} ${Group.Member[1].MasterLooter}") == "NULL FALSE");
+    CHECK(f.p("${Group.MouseOver}") == "NULL");
+    // A mercenary cleric joins in the zone; then Groupie goes elsewhere.
+    grp.slots[2].name = "Merc";
+    grp.slots[2].merc = true;
+    auto& merc = w.spawns[14];
+    merc.id = 14;
+    merc.name = "Merc";
+    merc.is_npc = true;
+    merc.class_id = game::Cleric;
+    CHECK(f.p("${Group.MercenaryCount} ${Group.HealerMercCount} ${Group.TankMercCount}") == "1 1 0");
+    CHECK(f.p("${Group.Member[Merc].Mercenary}") == "TRUE");
+    w.spawns.erase(12);
+    CHECK(f.p("${Group.AnyoneMissing} ${Group.Member[Groupie].Present}") == "TRUE FALSE");
+    // Not grouped: none of them.
+    grp.active = false;
+    CHECK(f.p("${Group.AnyoneMissing} ${Group.AvgHPs} ${Group.MercenaryCount}") == "NULL NULL NULL");
 }
 
 TEST_CASE("TLO: Raid and its members") {

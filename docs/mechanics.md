@@ -777,6 +777,46 @@ A drop on a worn slot then checks the class only (6611). An Attuneable item with
 `can_use_item`: class, then deity 6857, level 136, race 6856 (skipped for type 20), prestige; refusals print for a
 player. Auto-inventory equips only what passes it.
 
+Auto-inventory (`GameConnection::auto_inventory`, AutoInventoryCursorItem @004fe090; `/autoinventory`, the doll, the
+Auto button):
+
+1. A stack tops up the worn slots holding the same item that take it (class check), in slot order.
+2. It then tops up the stacks of the same item (`game::can_stack_with`) in general slots 23..32, then in each bag
+   that takes it (`bag_fit`), slot by slot; a full stack is skipped.
+3. A common item that is not an unattuned Attuneable goes into the first empty worn slot that takes it.
+4. Else the first free general slot, else the first free slot of a bag with room.
+
+Hailstone: steps 2 and 3 are in the other order from RoF2's, a deliberate difference. AutoInventoryCursorItem fills the
+worn stacks, then an empty worn slot, and only then calls PcZoneClient_AutoInventoryOrDropItem @0x586710, which tops up
+the stacks in the general slots in slot order, then in each bag that takes the item (merging only, @0x7e58a0, repeated
+by @0x7e5ee0 while a merge was partial), before it looks for a free general slot and then a free bag slot. So arrows
+with an empty ammo slot and a part stack in a quiver fill the ammo slot in RoF2 and top up the quiver in Hailstone.
+The option `pack_stacks_first` (hailstone.ini `game.pack_stacks_first`, Options > General "Auto-inventory Fills Pack
+Stacks First", on by default) switches it: off, the steps run in RoF2's order (1, 3, 2, 4).
+
+Each top-up is OP_MoveItem {cursor, slot, count moved}, which EQEmu's SwapItem merges; the last move is a whole one
+(count 0). Without a free slot what is left stays on the cursor, and `/autoinventory` says eqstr 5290.
+
+#### Item moves while casting
+
+RoF2: CInvSlot::HandleLButtonUp @0x695670 and HandleRButtonUp @0x697250 ignore every click on an inventory slot,
+with no message, while a spell is being cast that CharacterZoneClient::BardCastBard @0x432960 does not exempt (tested
+after the Ctrl / Shift shortcuts, the Inspect and bank-limit checks, the bazaar route and the item-pending check). A
+put-down or swap from the cursor does nothing either.
+
+Hailstone's (`GameConnection::move_blocked_by_cast`), a deliberate difference: while a spell is being cast that is not
+the player's own bard song (`bard_song`), no OP_MoveItem goes out from a slot other than the cursor. EQEmu's
+`Handle_OP_MoveItem` kicks a player for one ("Inventory desync": a source of server slot 0..32 or above 39 while
+`spellend_timer` runs and the spell is not a bard song). A pickup says "You can't pick up items while casting."
+(Hailstone's line); a split, a stack merge or a move made for the player (sort, scripts) does nothing. A drop or swap
+from the cursor goes on, unlike RoF2's, as does OP_MoveMultipleItems, which EQEmu does not test.
+
+The option `cast_put_down` (hailstone.ini `game.cast_put_down`, Options > General "Put Down Items While Casting", on
+by default) switches the slot click: off, `click_slot` does RoF2's test first and a left click on any slot it handles
+(a pickup, a put-down or swap, a trade or a corpse slot) does nothing, silently, during such a cast
+(`bard_cast_bard` on the player's class). The right click (`right_click_item_original`) already has RoF2's test in
+RoF2's place, after the Alt preview and the bazaar route. Moves made for the player keep the guard above either way.
+
 #### Server moves
 
 - `plan_move_item_apply`: a server OP_MoveItem moves only Possessions <-> Possessions: a swap, MoveItemCount onto a
@@ -914,6 +954,12 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
 - `can_use_memorized_spell_slot`: gems < 8, then g - 8 < the SPA 326 total. No profile or profile +0x340c: all.
 - The click needs now > gem timer and now > recovery; the tint needs not casting, a valid spell, now >= both and the
   linked timer ready. The focus reuse mod only shortens the overlay's total.
+- Hailstone: hovering a memorized gem shows a countdown ("Recast in") while its recast overlay is active. Both
+  shipped packs and the C++ spell bar read it from the same display timer as the overlay (`hs.UI.spells.GemInfo`'s
+  `left` field, in milliseconds), so the global recovery alone shows none.
+- Hailstone: **Show extended spell data** (per character, on by default) adds recovery and recast times, range, area
+  range, each effect slot (MacroQuest's ParseSpellEffect text) and the landing and wear-off messages to Spell Info and
+  the books' details. CSpellDisplayWnd::SetSpell shows none of them.
 
 A gem click that cannot cast while a bard song plays stops the song (ClearBardTwist, StopCurrentSpellCast(0): "Your
 song ends.") instead of "You haven't recovered yet..."; the next click casts. Songs stay cast after landing (EQEmu's
@@ -1039,7 +1085,7 @@ OnProcessFrame calls PlayerClient_IsWithinInteractRange (npc, 0, 20.0) @0x5a06f0
 | Trainer | CTrainWnd::OnProcessFrame @0x7812a0 | 500 ms | |
 | Adventure recruiter | AdventureMgr_Process @0x41fa80 | more than 500 ms since the state was set or last checked | see note 2 |
 | Mercenary liaison | the window's observer 0x6eb560 | every update (see docs/unknowns.md) | only with a liaison id set |
-| NPC hand-in or player trade | CTradeWnd::OnProcessFrame @0x780b50 | 500 ms | reach is the partner's avatar height plus 20; exactly that stays open |
+| NPC hand-in or player trade | CTradeWnd::OnProcessFrame @0x780b50 | 500 ms | reach is the partner's avatar height plus 20; exactly that stays open (see below) |
 | World tradeskill station | CContainerMgr::Process @0x65d740 (0x4dc160) | more than 500 ms since the last check | the ground item's 3D distance, at most 20; a missing item closes it too |
 
 1. Tribute master: out of reach it stays while an item request is pending (IsItemPending > 0); a missing master
@@ -1057,8 +1103,12 @@ close when their partner dies (Handle_OP_Death @0x532b50).
 
 #### Trades out of reach
 
-Player trades use the hand-ins' 3D distance check, whoever moves; only an open trade is checked. Cancelling credits
-nothing locally; the server's item packets and OP_MoneyUpdate return them.
+Starting a trade with a cursor item or coin uses 3D distance from the player to the partner. RoF2 measures to the
+partner's spawn position (CEverQuest::DropItemOrMoneyOnPlayer @0x5331f0). For grounded NPC hand-ins, Hailstone
+measures to the closest point between the NPC's spawn position and its feet, one avatar height below. This makes
+the lower body of a tall NPC reachable from a ledge below it. Horizontal reach stays at avatar height plus 20.
+The same distance applies to the 500 ms check after the Give or Trade window opens, whoever moves. On cancellation,
+the server returns the items and coin through item packets and OP_MoneyUpdate.
 
 The client that cancels says nothing; the lines come from the server's OP_CancelTrade: 1448 "<name> has cancelled
 the trade.", and 1450 "You have cancelled the trade." for the receiver's own id. Checked: CTradeWnd_CancelAndClose
@@ -1173,6 +1223,8 @@ Also Hailstone's own: selected rows can be sold, donated as tribute, destroyed o
   code sees or can answer, so it appears even when an interface draws no ConfirmationDialogBox and no script can press
   its Yes. Options' Fast Item Destroy skips the client's
   question, as it does the single item's.
+- A job that stops with its own item on the cursor puts it back whole in the slot it came from while that slot is free
+  (so a late tribute answer still finds its serial); anything else on the cursor is auto-inventoried.
 
 The window shows beforehand how many items each action takes. A job stops, with a chat line and the cursor put away,
 if the items change under it. The selection records each item's ID, serial and quantity, which must still match, so a
@@ -1714,7 +1766,8 @@ Other (22), and keeps 99 user colours (User_1..99). Checked: `CChatWindowManager
   to 95, 397 to Non Melee Hits (40), 398..408 to 97..107. 355, 381 and 384..387 go to Other. (The original sends
   them all to Other in user colour 0's RGB: `GetUserDefinedColor` reads index 0 past 98.)
 - Every colour up to 354 goes where the original sends it: `Chat::NonMelee` (283) to Non Melee Hits,
-  `Chat::DotDamage` (325) and colours below 256 to Other, 348 to Emotes, 349 to Guild.
+  `Chat::DotDamage` (325) and colours below 256 to Other (stock EQEmu's DoT ticks excepted, below), 348 to
+  Emotes, 349 to Guild.
 - The client's own lines keep the original's colours (environmental hits 0x10a / 0x149 / 0x117, deaths 0x116, randoms
   0x11f, interruptions 289, considers); none is extended.
 - The Filters menu is InitContextMenu's for channels 0..56; the extended channels are in an Extended (server) submenu
@@ -1723,8 +1776,27 @@ Other (22), and keeps 99 user colours (User_1..99). Checked: `CChatWindowManager
 - The extended user colours follow the original's rows on the Options Colors page, with Hailstone's defaults; Reset
   Default Colors resets them. `/usercolor` keeps 1..99 (100 a no-op).
 
-Stock EQEmu sends no colour above 340 (`common/eq_constants.h` `Chat`), so on a stock server everything routes as in
-the original; the extension has no switch. The names and meanings of 355..408 are not confirmed (docs/unknowns.md
+- Channel 108, Plugins and Scripts (`game::kChatChannelCode`), takes lines written by add-ons through `mq.print`,
+  `/echo`, `WriteChatf` or a command's own reply, whatever their colour. Its item is in the Filters menu after
+  System Messages, so the Filters menu's ALL moves it too. It starts on the main window, so nothing moves until
+  the player moves it.
+- When an add-on sends a message to a channel such as raid, group, guild or say, the client's immediate echo follows
+  the same filter as the command typed by hand. For example, the local echo of an add-on's `/rsay` appears in the
+  sender's raid chat tab. An add-on's `/emote` and social emotes (`/wave`, `/bow` ...) echo the same way, in the
+  emote filter's window. Chat hooks retain the echo's add-on origin.
+
+- A stock server's damage over time ticks (a deliberate difference): EQEmu sends each in `Chat::DotDamage` (325),
+  which the original routes to Other, as an OP_FormattedMessage of one of three strings (`zone/attack.cpp`, the buff
+  tick in `Mob::CommonDamage`). Those go by their string instead (`game::chat_channel_of_message`): 9072
+  (YOUR_HIT_DOT) to Your damage over time (77), 13327 (OTHER_HIT_DOT) to Others' damage over time (78), 12954
+  (YOU_TAKE_DOT) to Damage over time received (100), so the Extended (server) Damage Over Time items work on a stock
+  server. The line keeps colour 325, and the chat history keeps the route (`325:77` in its colour column). While
+  such a channel is on the main window, where every channel starts, its lines go where Other Messages (22) goes, so
+  nothing moves until the player moves the Damage Over Time items; choosing the main window for them means following
+  Other Messages.
+
+Stock EQEmu sends no colour above 340 (`common/eq_constants.h` `Chat`), so on a stock server everything else routes as
+in the original; the extension has no switch. The names and meanings of 355..408 are not confirmed (docs/unknowns.md
 "Chat").
 
 ## Chat keys, the PvP rule set, trade and group invites
@@ -1957,6 +2029,12 @@ pages go to HB_<fileNum>.ini [Hotbuttons] Page<p>.Slot<b>.
 
 #### Tracking
 
+The Tracking window, list and auto update work during the camp countdown. Standing to cancel the camp keeps the
+same list and pending reply. Sending OP_Logout closes the window and retires any pending list.
+RoF2 does the same: `Send_OP_Camp` (@0x5317a0) sits, saves, sends OP_Camp and starts the camp timer without
+touching any window; `CharacterZoneClient::UseSkill` (@0x45b2d0, case 0x35) refuses Tracking only while feigned
+(StandState 'f'); the window goes at `CDisplay::DeactivateMainUI` (@0x4891b0) after OP_Logout.
+
 The reply's entries are ordered by an introsort (insertion sort up to 32, median of nine above 40, heap sort when
 depth runs out) by the ranger's /tracksort order or the reply order, so ties land in a fixed place. The filter sets
 the standard con bit and hides by the con mask and the player / pet / mercenary filters.
@@ -1998,13 +2076,29 @@ last_cast_time).
   0..99; -1 has none). Setting it writes now + delay to both.
 - CastSpell refuses a clicky with 236 while now < that timer; it sets the timer at once for an instant item (cast time
   <= 100 ms).
-- OP_ItemRecastDelay (cast item valid, or the packet's ignore byte) sets the timer; OP_MemorizeSpell 3 sets the cast
-  item's timer = recast + the client time offset, in client-time ms.
+- OP_ItemRecastDelay (cast item valid, or the packet's ignore byte) sets the timer. Hailstone's differences
+  (deliberate, docs/unknowns.md): the cast item counts only when its recast type is the packet's; during zone
+  departure the packet sets a linked type even without a cast item, since a teleport click can queue the zone change
+  ahead of it; and a server update also rewrites carried items of that type, so an older item timestamp cannot keep
+  the group cooling after the server shortens it.
+- Zone-in: the original copies the profile's 100 type timers; EQEmu writes them as zeros. Hailstone (a deliberate
+  difference) keeps a type timer the server sent this session through a zero until the zone-in inventory arrives.
+  Then each carried item of that type settles it: its header last_cast_time (the latest, if several) is the server's
+  ready time, as stock EQEmu sends it, and 0 once the server cleared it (`Client::ClearItemRecast` sends no
+  OP_ItemRecastDelay), so a cleared timer does not come back. With no such item carried, the kept timer stays.
+  Entering from character select starts with no timers.
+- OP_MemorizeSpell 3 for the item gem starts the cast item's own timer at its listed recast when no timer is active.
+  The original adds the seconds to EQ time (ms); Hailstone keeps it on the Unix clock (a deliberate difference), and
+  only for an unlinked item (type outside 0..99). A linked item's comes from the server's OP_ItemRecastDelay, which
+  carries the recast its focus shortened, so a full-length local timer would outlast it. Spell gem timers stay in
+  client-time milliseconds.
 
 The inventory slot draw (every item slot: `hs.Item` / `hs.BagSlotItem` / `hs.SlotItem` give `cooldown`; inventory hot
 buttons) takes the time left (timer - now). When the button has no cool-down, or its cool-down differs from that time
-by 1000 ms or more, the draw restarts it (or stops it once the time is up).
-The potion belt starts a slot's only while its button has none and the timer is ahead.
+by 1000 ms or more, the draw restarts it (or stops it once the time is up). A shared cooldown can be longer than
+an item's listed delay, so the drawing interval is at least the time remaining. The potion belt starts a slot's
+only while its button has none and the timer is ahead. Modern inventory and bag tooltips and the Gamepad pack's item summary show the
+remaining time for active slots through `cooldownLeftMs` on the item record.
 
 #### Item preview
 
@@ -2071,16 +2165,24 @@ behaviour worth keeping.
 
 #### Slam
 
-Skill 111, `slam_innate`. A deliberate change: Hailstone takes the innate Slam from the spawn's current race
-(`app::skill_race`), as EQEmu does (Client::OPCombatAbility checks `GetRace()`). The combat lists gain or lose Slam
-with an illusion, and Bash without a shield uses the Slam path; both send `DoAttack(100, 10)`. The original uses the
-profile race (EQ_Character::InitInnates).
+Skill 111, `slam_innate`. The innate Slam (`EQ_Character::InitInnates` @0x44d4d0: slot 11, profile +0x325c, set for
+races 2 / 90, 9 / 92 and 10 / 93) follows the spawn's current race (`app::skill_race`), as in the original:
+`EQPlayer::SetHeights` (@0x5a3f40) reruns `InitInnates(GetRace())`, keeping only slot 10 (regeneration), and
+`EQPlayer::do_change_form` (@0x596b20) and `EQ_Character::eqspa_change_form` (@0x43e2a0) call it on a change of
+form. EQEmu also checks `GetRace()` (Client::OPCombatAbility). The combat lists gain or lose Slam with an illusion,
+and Bash without a shield uses the Slam path; both send `DoAttack(100, 10)`.
+
+The Combat skill picker and the Ability Book list Slam on the innate slot alone (`has_innate_slam`), as
+`CSkillsSelectWnd::SetTypesToDisplay` (@0x756ce0) does: it checks no Bash, so a 90, 92 or 93 form without the Bash
+skill sees Slam too, and its use is refused (below). Hailstone's UI dims a saved Actions or hotbar Slam button, which
+then does nothing, while the current form cannot use Slam (`can_slam`: the innate slot, plus Bash for 90, 92 and 93),
+and it works again as soon as the form can.
 
 That attack still goes through `CanUseCombatSkill` (@0x5a2f10), which lets Bash pass without the skill or a shield
 only when the spawn's `GetRace` (vtable +0x88, 0x58b4e0: the raw race an illusion sets) is 2, 9 or 10. The citizen
 races 90, 92 and 93 have the innate Slam but not that pass, so in the original their Slam needs Bash and a shield.
 
-A second deliberate change: Slam never needs a shield. Under a 90, 92 or 93 form Hailstone's Slam (and Bash, which
+A deliberate change: Slam never needs a shield. Under a 90, 92 or 93 form Hailstone's Slam (and Bash, which
 goes the Slam way there) needs only the Bash skill (`can_use_combat_skill(..., slam)`): a character with the skill
 slams shieldless, one without it sends nothing. That is what stock EQEmu accepts: `Client::OPCombatAbility` bypasses
 the skill check only for races 2, 9 and 10 by `GetRace()` and checks no shield (it uses one only for the damage).
@@ -2288,6 +2390,11 @@ updates overwrite the pools whenever they come; the ticks move them on in betwee
 Hailstone caps the mana predicted by the six-second tick at the maximum from the player's latest `OP_ManaUpdate`.
 Until the server sends a maximum, the tick uses the client formula. Mana vitals supplied by a server extension still
 take priority. The Character diagnostics still compare the client formula with the server's reported maximum.
+
+Hailstone lets the HP predicted by the six-second tick reach a maximum past RoF2's 10M formula cap the same way: a
+maximum the server sends in `OP_HPUpdate` raises ModifyCurHP's ceiling when it is the larger, so a heal at full
+health keeps the pool the server gave whole. A stock maximum (at most the formula's 10M) clamps as the original's
+does.
 
 #### Held buff countdowns
 

@@ -14,6 +14,7 @@
 #include <limits>
 
 #include "core/log.h"
+#include "net/cast_line.h"
 #include "game/chat_windows.h"
 #include "game/coords.h"
 #include "game/eq_names.h"
@@ -258,6 +259,9 @@ void GameConnection::send_command(const std::string& typed) {
         return;
     }
     case game::CommandLine::Kind::Text:
+        // Hailstone (server command rules): plain text is said, so it follows the /say rule, as the ' shortcut does.
+        // EQEmu's own # commands travel as said text but are the server's (game::said_text_follows_say_rule).
+        if (game::said_text_follows_say_rule(cl.text) && !allow_server_command("/say")) return;
         // InterpretCmd's default channel: the chat window's (say here).
         say_to_channel(8, cl.text);
         return;
@@ -470,7 +474,23 @@ bool GameConnection::run_slash_command(std::size_t index, const std::string& arg
     }
     if (h == "Cmd_stand") { set_sitting(false); return true; }
     if (h == "Cmd_cast") {
-        // Cmd_cast @0x4e8900: /cast 1..12 (the bard twist cleared first).
+        // Cmd_cast @0x4e8900: /cast 1..12 (the bard twist cleared first). MacroQuest's Cast adds a memorized
+        // spell's name (net/cast_line.h).
+        if (!cast_line_is_gem(args)) {
+            std::string_view words = args;
+            const std::string spell_name = game::next_cmd_arg(words);
+            for (int g = 0; g < game::kSpellGems; ++g) {
+                const std::uint32_t id = spells_.gems[static_cast<std::size_t>(g)].spell;
+                const game::SpellData* s = id == game::kNoSpell || !spell_table_ ? nullptr : spell_table_->get(id);
+                if (s && cast_spell_name_matches(s->name, spell_name)) {
+                    clear_bard_twist();
+                    cast_gem(g);
+                    return true;
+                }
+            }
+            chat(ChatEvent::Kind::System, "You do not seem to have that spell memorized.");
+            return true;
+        }
         int gem = std::atoi(args.c_str());
         if (gem < 1 || gem > game::kSpellGems) system(13255);
         else {
@@ -559,11 +579,11 @@ void GameConnection::say_to_channel(std::uint32_t channel, const std::string& te
     // server's copy of our own line is dropped on arrival (msg_new_text).
     const std::string said = expand_chat_text(text);
     send_channel(channel, {}, said);
-    // the echo colours: 307 say, 309 group, 310 guild, 311 ooc, 312 auction, 313 shout (raid has none: 327)
+    // The echo colours: 307 say, 309 group, 310 guild, 311 ooc, 312 auction, 313 shout. Raid shares colour 327.
     std::uint32_t c = color_of_channel(channel);
     std::uint32_t echo_color = c == 256 ? 307 : c >= 258 && c <= 262 ? c + 51 : c;
     if (std::uint32_t echo = game::own_chat_echo(channel))
-        chat(kind_of_channel(channel), fmt_eq(strings_, echo, {said}), 0, echo_color);
+        echo_channel_chat(kind_of_channel(channel), fmt_eq(strings_, echo, {said}), echo_color);
 }
 
 void GameConnection::say_command(const std::string& text) {
@@ -587,7 +607,7 @@ void GameConnection::say_command(const std::string& text) {
     send_channel(8, t->second.name, said);
     std::int32_t graft = 0;
     with_character([&](game::mechanics::Character& ch) { graft = ch.total_effect(0x4b, true, 0, true, true); });
-    if (graft == 0) chat(ChatEvent::Kind::Say, fmt_eq(strings_, 13086, {said}), 0, 0x133);
+    if (graft == 0) echo_channel_chat(ChatEvent::Kind::Say, fmt_eq(strings_, 13086, {said}), 0x133);
 }
 
 void GameConnection::send_tell(const std::string& name, const std::string& text) {
@@ -632,7 +652,8 @@ void GameConnection::emote_command(const std::string& args) {
     // CEverQuest::Emote @0x51f400: channel 22 (SendNewText converts the codes), echoed as "<name> <text>" (colour
     // 0x13a), which dsp_chat converts as a whole line.
     send_channel(22, {}, expand_chat_text(text));
-    chat(ChatEvent::Kind::Emote, expand_chat_text(character_ + " " + text, false), 0, 0x13a);
+    // An add-on's /emote echoes as a typed one does: hooks see the caller, the chat windows route it as an emote.
+    echo_channel_chat(ChatEvent::Kind::Emote, expand_chat_text(character_ + " " + text, false), 0x13a);
 }
 
 void GameConnection::social_emote(const game::SocialEmote& e, const std::string& args) {
@@ -678,7 +699,7 @@ void GameConnection::social_emote(const game::SocialEmote& e, const std::string&
         a.speed = 10;
         send_zone(encode(a));
     }
-    if (!text.echo.empty()) chat(ChatEvent::Kind::Emote, text.echo);
+    if (!text.echo.empty()) echo_channel_chat(ChatEvent::Kind::Emote, text.echo, 0); // as /emote's echo
 }
 
 // ---------------------------------------------------------------- chat in
@@ -1262,6 +1283,26 @@ void GameConnection::load_client_options() {
     tracking_from_options();
     // Logging that was on goes on in the default log ("eqlog") once the character is known.
     open_chat_log("eqlog");
+}
+
+void GameConnection::reload_imported_options(bool chat, bool options, bool trader, bool barter) {
+    if (options) {
+        const game::ClientOptions before = client_options_;
+        load_client_options();
+        // These are the options with live effects beyond updating the local setting.
+        for (const auto id : {game::ClientOption::HideCorpses, game::ClientOption::MailForwarding})
+            if (const int previous = before.get(id); previous != client_options_.get(id))
+                apply_client_option(id, previous);
+    }
+    if (chat) {
+        load_chat_filters();
+        send_server_filter();
+    }
+    if (trader && trader_.window_open && !trader_.trader) {
+        trader_prices_.load(own_files().trader_prices());
+        load_trader_slots();
+    }
+    if (barter && barter_window_.open && !barter_window_.buyer_mode) barter_load_ini();
 }
 
 void GameConnection::copy_character_settings(const std::filesystem::path& from_dir, bool chat, bool options) {

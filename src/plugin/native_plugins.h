@@ -29,6 +29,7 @@
 #include "plugin/consent.h"
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
+#include "plugin/ui_icon.h"
 
 namespace hailstone::mq { class Registry; struct Context; }
 namespace hailstone::net { class GameConnection; }
@@ -39,6 +40,12 @@ namespace hailstone::plugin {
 
 struct NativeEnv {
     Hooks* hooks = nullptr;
+    // Why an add-on of this name may not start now, "" it may: a dependency it requires does not run
+    // (app/addon_dependency_gate.h). `fresh` is set when the player was not told already. Empty: nothing waits.
+    std::function<std::string(std::string_view name, bool& fresh)> start_blocked;
+    // An add-on that runs now, by name: its installed version, "" for one put in by hand; nullopt when none of that
+    // name runs (app/addon_dependency_gate.h; addon_version, mq.addon). Empty: none known.
+    std::function<std::optional<std::string>(std::string_view name)> addon_version;
     const Policy* policy = nullptr;
     mq::Registry* registry = nullptr;
     std::function<const mq::Context&()> context;
@@ -49,7 +56,7 @@ struct NativeEnv {
     std::function<void(const std::string& line)> run;                        // a command line (through the hooks)
     std::function<void(Stream stream, const net::AppPacket& p)> send;        // a packet to the server
     std::function<void*()> imgui_context;
-    // ABI 5: spell icon (A_SpellIcons index) -> live ImGui texture id and UV rect for OnUpdateImGui; empty headless.
+    // ABI 6: spell icon (A_SpellIcons index) -> live ImGui texture id and UV rect for OnUpdateImGui; empty headless.
     std::function<bool(std::uint32_t icon, std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1)>
         spell_icon;
     // ABI 2: the chain a plugin's server extension joins (game/server_ext_chain.h; each connection asks it), and the
@@ -86,6 +93,13 @@ struct NativeEnv {
     // (app/spell_ui.h spell_description), for get_spells_data_bulk's spells that are the player's own (spell book,
     // disciplines, owned AAs). Empty: those get dbstr_us.txt's text unfilled, as every other spell does.
     std::function<std::string(const game::SpellData&)> spell_description;
+    // ABI 4: a stock UI icon for ui_icon (the UI's textures). Empty, or nullopt: none.
+    std::function<std::optional<UiIconImage>(UiIconKind kind, std::int32_t icon)> ui_icon;
+    // ABI 4: one of the client's ImGui fonts for ui_font (an ImFont*). Empty, or null: none.
+    std::function<void*(UiFontKind kind, std::int32_t index)> ui_font;
+    // A plugin has loaded (InitializePlugin returned): the client runs its <name>-AutoExec.cfg, as MacroQuest's
+    // LoadMQ2Plugin does (app/autoexec.h). Null: nothing.
+    std::function<void(const std::string& name)> loaded;
     std::vector<std::filesystem::path> dirs; // where plugins are looked for, and one level down (plugins/<name>/)
     std::filesystem::path cache_dir;         // the approved copies
     std::filesystem::path config_dir;        // each plugin's own directory is config_dir / name

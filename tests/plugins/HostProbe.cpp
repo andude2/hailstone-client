@@ -3,6 +3,10 @@
 //   /probethread   calls host functions from a std::thread, then reports what they answered (ability_state too,
 //   when the host table has it)
 //   /probechatgroup   writes a valid group and tries invalid and off-thread local chat submissions
+//   /probeuiicon      asks ui_icon for a spell and a gem icon, a missing cell, another kind, a short struct and
+//                     from another thread
+//   /probeuifont      asks ui_font for EQ fonts 4 and 11, another kind, and from another thread
+//   /probesection     frame_section: "alpha" twice, bad names and times, from another thread, and 33 more names
 //   /probethrow    lets an exception out (not a std::exception); so do ${Probe.Throw} and OnUpdateImGui
 //   /probestate n  web_state(tab 1) with a struct whose size says n bytes, as a plugin built with a shorter one
 //   /probemessage n  web_message(tab 1) into a buffer of n bytes (0: no buffer)
@@ -26,6 +30,7 @@
 //   strings and effect lines after each
 //   /probecommand <name>  command_exists with the rest of the line as it is, when the host table has it
 //   /probescriptsdir  get_scripts_config_dir, when the host table has it
+//   /probeaddon <name>  addon_version for that name into 4 bytes and into 64, when the host table has it
 //   /probespellsbyname [n] name  get_spells_by_name_data_bulk for that name the same way, printed as /probespells
 //   does
 //   /probeloot [n]  get_loot_data_bulk the same way, through HS_BulkLootHeader / HS_BulkLootRecord; one line per item
@@ -43,6 +48,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -66,7 +72,7 @@ static_assert(offsetof(PluginHostApi, set_class_name) == offsetof(PluginHostApi,
 static_assert(offsetof(PluginHostApi, get_spells_data_bulk) ==
               offsetof(PluginHostApi, nameplate_spell_icon) + sizeof(PluginHostApi::caps));
 // ABI 4 is upstream's: the UI contribution pair through write_chat_group.
-// ABI 5 appends this branch's loot, inventory, task and icon block after them.
+// ABI 6 appends this branch's loot, inventory, task and icon block after them.
 static_assert(offsetof(PluginHostApi, set_ui_contribution) ==
               offsetof(PluginHostApi, get_spells_data_bulk) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, remove_ui_contribution) ==
@@ -95,8 +101,15 @@ static_assert(offsetof(PluginHostApi, world_placement_cancel) ==
               offsetof(PluginHostApi, world_placement_get) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, write_chat_group) ==
               offsetof(PluginHostApi, world_placement_cancel) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+static_assert(offsetof(PluginHostApi, ui_icon) ==
               offsetof(PluginHostApi, write_chat_group) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ui_font) == offsetof(PluginHostApi, ui_icon) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, addon_version) ==
+              offsetof(PluginHostApi, ui_font) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, frame_section) ==
+              offsetof(PluginHostApi, addon_version) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+              offsetof(PluginHostApi, frame_section) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_confirmation) ==
               offsetof(PluginHostApi, get_loot_data_bulk) + 5 * sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, free_inventory_slots) ==
@@ -150,6 +163,51 @@ void probe_thread(void*, const char*) {
 }
 
 void probe_throw(void*, const char*) { throw 42; }
+
+void probe_ui_icon(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, ui_icon)) return;
+    HailstoneUiImage spell{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int got = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &spell);
+    HailstoneUiImage gem{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int gem_got = host->ui_icon(host->host, HAILSTONE_UI_ICON_GEM, 3, &gem);
+    HailstoneUiImage other{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int missing = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 9999, &other);
+    const int bad_kind = host->ui_icon(host->host, 3, 7, &other);
+    HailstoneUiImage small{sizeof(HailstoneUiImage) - 1, 0, 0, 0, 0, 0};
+    const int too_small = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &small);
+    int off_thread = -1;
+    std::thread([&] { off_thread = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &other); }).join();
+    WriteChatf("[Probe] ui icon: spell %d %u %.2f %.2f %.2f %.2f, gem %d %u, missing %d, kind %d, size %d, thread %d",
+               got, static_cast<unsigned>(spell.texture), spell.u0, spell.v0, spell.u1, spell.v1, gem_got,
+               static_cast<unsigned>(gem.texture), missing, bad_kind, too_small, off_thread);
+}
+
+void probe_ui_font(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, ui_font)) return;
+    const void* eq4 = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 4);
+    const void* eq11 = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 11);
+    const void* kind = host->ui_font(host->host, 2, 4);
+    const void* off_thread = &eq4;
+    std::thread([&] { off_thread = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 4); }).join();
+    WriteChatf("[Probe] ui font: eq 4 %s, eq 11 %s, kind %s, thread %s", eq4 ? "set" : "null", eq11 ? "set" : "null",
+               kind ? "set" : "null", off_thread ? "set" : "null");
+}
+
+void probe_section(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, frame_section)) return;
+    const int first = host->frame_section(host->host, "alpha", 1.5f);
+    const int again = host->frame_section(host->host, "alpha", 0.5f);
+    const int bad = host->frame_section(host->host, "", 1.0f) + host->frame_section(host->host, nullptr, 1.0f) +
+                    host->frame_section(host->host, "tab\there", 1.0f) +
+                    host->frame_section(host->host, std::string(65, 'x').c_str(), 1.0f) +
+                    host->frame_section(host->host, "alpha", -1.0f) +
+                    host->frame_section(host->host, "alpha", std::numeric_limits<float>::quiet_NaN());
+    int off_thread = -1;
+    std::thread([&] { off_thread = host->frame_section(host->host, "alpha", 1.0f); }).join();
+    int more = 0;
+    for (int i = 0; i < 33; ++i) more += host->frame_section(host->host, ("part" + std::to_string(i)).c_str(), 0.25f);
+    WriteChatf("[Probe] section: first %d, again %d, bad %d, thread %d, more %d", first, again, bad, off_thread, more);
+}
 
 void probe_chat_group(void*, const char*) {
     if (!HAILSTONE_HOST_HAS(host, write_chat_group)) return;
@@ -690,6 +748,14 @@ void probe_decode(void*, const char* arguments) {
     WriteChatf("[Probe] decode %d slot_unchanged %d item_unchanged %d id %u", result,
         std::memcmp(old_slot.data(), &slot, sizeof(slot)) == 0,
         std::memcmp(old_item.data(), &item, sizeof(item)) == 0, item.id);
+    if (result) WriteChatf("[Probe] decode base value %u", item.base_value_copper);
+}
+
+const char* probe_item_description(const HailstoneItem* item) {
+    if (item->size < offsetof(HailstoneItem, base_value_copper) + sizeof(item->base_value_copper)) return nullptr;
+    static std::string text;
+    text = "Base value " + std::to_string(item->base_value_copper);
+    return text.c_str();
 }
 
 HailstoneSpawn saved_spawn{};
@@ -716,6 +782,28 @@ void probe_raid_move(void*, const char* args) {
 std::uint32_t map_flags = 0;
 std::uint64_t map_revision = 0;
 int map_format = 0;
+struct OldMapSpawn {
+    std::uint32_t size, color;
+    std::int32_t layer;
+    char label[64];
+};
+static_assert(sizeof(OldMapSpawn) == 76 && offsetof(HailstoneMapSpawn, flags) == sizeof(OldMapSpawn));
+int map_spawn(const HailstoneSpawn* spawn, HailstoneMapSpawn* out) {
+    if (!spawn || spawn->id != 10 || !out || out->size < sizeof(OldMapSpawn) ||
+        map_format < 10 || map_format > 13) return 0;
+    const OldMapSpawn legacy{sizeof(OldMapSpawn), 0x123456, 2, "Probe mark"};
+    if (map_format == 10) {
+        std::memcpy(out, &legacy, sizeof(legacy));
+        return 1;
+    }
+    if (out->size < sizeof(*out)) return 0;
+    out->color = legacy.color;
+    out->layer = legacy.layer;
+    std::memcpy(out->label, legacy.label, sizeof(out->label));
+    out->flags = map_format == 13 ? 2u : HAILSTONE_MAP_SPAWN_HOVER_LABEL;
+    if (map_format == 12) out->size = sizeof(legacy); // a short record cannot enable the tail
+    return 1;
+}
 struct OldMapPolicy72 { std::uint32_t size, flags; char name[64]; };
 struct OldMapPolicy80 { OldMapPolicy72 prefix; std::uint64_t revision; };
 static_assert(sizeof(OldMapPolicy72)==72 && alignof(OldMapPolicy72)==4);
@@ -958,6 +1046,18 @@ void probe_scripts_dir(void*, const char*) {
     char dir[1024];
     const int n = host->get_scripts_config_dir(host->host, dir, sizeof dir);
     WriteChatf("[Probe] scripts dir %d %s", n, n > 0 ? dir : "");
+}
+
+void probe_addon(void*, const char* line) {
+    if (!HAILSTONE_HOST_HAS(host, addon_version)) {
+        WriteChatf("[Probe] addon: not in this client");
+        return;
+    }
+    char small[4] = "xxx", big[64] = "x";
+    const int a = host->addon_version(host->host, line, small, sizeof small);
+    const int b = host->addon_version(host->host, line, big, sizeof big);
+    const int null_name = host->addon_version(host->host, nullptr, big + 32, 32);
+    WriteChatf("[Probe] addon %d '%s' %d '%s' null %d", a, a ? small : "", b, b ? big : "", null_name);
 }
 
 // /probelendinner: run by /probelend nested through do_command, a callback inside a host call the client's thread
@@ -1322,6 +1422,9 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probethread", probe_thread, nullptr);
     AddCommand("/probethrow", probe_throw, nullptr);
     AddCommand("/probechatgroup", probe_chat_group, nullptr);
+    AddCommand("/probeuiicon", probe_ui_icon, nullptr);
+    AddCommand("/probeuifont", probe_ui_font, nullptr);
+    AddCommand("/probesection", probe_section, nullptr);
     AddCommand("/probestate", probe_state, nullptr);
     AddCommand("/probemessage", probe_message, nullptr);
     AddCommand("/probetcp", probe_tcp, nullptr);
@@ -1390,6 +1493,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probespells", probe_spells, nullptr);
     AddCommand("/probecommand", probe_command, nullptr);
     AddCommand("/probescriptsdir", probe_scripts_dir, nullptr);
+    AddCommand("/probeaddon", probe_addon, nullptr);
     AddCommand("/probelend", probe_lend, nullptr);
     AddCommand("/probelendafter", probe_lend_after, nullptr);
     AddCommand("/probelendinner", probe_lend_inner, nullptr);
@@ -1406,6 +1510,8 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probethread");
     RemoveCommand("/probethrow");
     RemoveCommand("/probechatgroup");
+    RemoveCommand("/probeuiicon");
+    RemoveCommand("/probeuifont");
     RemoveCommand("/probestate");
     RemoveCommand("/probemessage");
     RemoveCommand("/probetcp");
@@ -1456,6 +1562,8 @@ HAILSTONE_API int OnPacket(int, int, HailstonePacket* packet) {
 HAILSTONE_API const HailstoneHooks* hailstone_plugin_hooks(void) {
     static HailstoneHooks hooks{};
     hooks.size = sizeof(hooks);
+    hooks.map_spawn = map_spawn;
     hooks.map_policy = map_policy;
+    hooks.item_description_append = probe_item_description;
     return &hooks;
 }

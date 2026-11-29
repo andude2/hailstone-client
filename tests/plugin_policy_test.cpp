@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 #include "core/sha256.h"
 #include "net/settings_packets.h"
@@ -285,6 +286,17 @@ Block_Groups = addon_commands
     CHECK_FALSE(rules.allowed("/follow"));
 }
 
+TEST_CASE("hailstone.cfg: command_helpers covers /loadcfg, as it covers /docommand") {
+    const auto rules = plugin::parse_server_cfg("[commands]\nblock_groups = command_helpers\n").commands;
+    REQUIRE(rules.enabled);
+    CHECK_FALSE(rules.allowed("/loadcfg"));
+    CHECK_FALSE(rules.allowed("/LoadCfg"));
+    CHECK_FALSE(rules.allowed("/docommand"));
+    CHECK(rules.allowed("/sit"));
+    const auto allowed = plugin::parse_server_cfg("[commands]\ndefault = deny\nallow_groups = command_helpers\n").commands;
+    CHECK(allowed.allowed("/loadcfg"));
+}
+
 TEST_CASE("command catalog: stock aliases, extended commands, and live add-on registrations") {
     const std::vector<std::string> registered{"/nav", "/target", "/raidnotes"};
     const auto rows = plugin::command_catalog(registered);
@@ -327,6 +339,13 @@ TEST_CASE("command catalog: stock aliases, extended commands, and live add-on re
     }
     CHECK(plugin::canonical_command_name("/clickthrough") == "/clickthrough");
     CHECK(find("/nomodkey")->groups == std::vector<std::string>{"non_rof2", "command_helpers"});
+    // MQ's /foreground is the client's own, a helper as /beep is, and not RoF2's /follow or /fontface by prefix.
+    const auto foreground = find("/foreground");
+    REQUIRE(foreground != rows.end());
+    CHECK(foreground->origin == plugin::CommandOrigin::Extended);
+    CHECK(foreground->groups == std::vector<std::string>{"non_rof2", "command_helpers"});
+    CHECK(plugin::canonical_command_name("/foreground") == "/foreground");
+    CHECK_FALSE(groups.allowed("/foreground", 250));
     CHECK(plugin::parse_server_cfg("[commands]\nblock_groups = addon_commands\n").commands.allowed("/itemnotify"));
     // PR 228's: /notify and the buff commands are built in, not RoF2's /note or /removeaura taken by prefix.
     for (const char* name : {"/notify", "/removebuff", "/removepetbuff"}) {
@@ -349,6 +368,46 @@ TEST_CASE("command catalog: stock aliases, extended commands, and live add-on re
     CHECK(find("/pause") != rows.end());
     CHECK(find("/timer") != rows.end());
     CHECK(find("/servermanagement") != rows.end());
+}
+
+TEST_CASE("command catalog: recent commands retain their policy names and groups") {
+    const auto rows = plugin::command_catalog();
+    auto find = [&](std::string_view name) {
+        return std::find_if(rows.begin(), rows.end(), [&](const auto& row) { return row.name == name; });
+    };
+    const auto groups = plugin::parse_server_cfg(
+        "[commands]\nblock_groups = command_helpers, movement_automation\n").commands;
+    const std::pair<const char*, const char*> extended[] = {
+        {"/beep", "command_helpers"}, {"/loadcfg", "command_helpers"}, {"/look", "movement_automation"},
+        {"/popcustom", "command_helpers"}, {"/popup", "command_helpers"}, {"/popupecho", "command_helpers"},
+    };
+    for (const auto& [name, group] : extended) {
+        CAPTURE(name);
+        const auto row = find(name);
+        REQUIRE(row != rows.end());
+        CHECK(row->origin == plugin::CommandOrigin::Extended);
+        CHECK(row->groups == std::vector<std::string>{"non_rof2", group});
+        CHECK(plugin::canonical_command_name(name) == name);
+        CHECK(groups.decision(name).reason == group);
+        CHECK_FALSE(groups.allowed(name));
+    }
+    const auto layout = find("/layoutprofiles");
+    REQUIRE(layout != rows.end());
+    CHECK(layout->origin == plugin::CommandOrigin::Extended);
+    CHECK(layout->groups == std::vector<std::string>{"non_rof2"});
+    CHECK(groups.allowed("/layoutprofiles"));
+
+    const auto explicit_names = plugin::parse_server_cfg("[commands]\nblock = /cast, /filter, /useitem\n").commands;
+    for (const auto* name : {"/cast", "/filter", "/useitem"}) {
+        CAPTURE(name);
+        const auto row = find(name);
+        REQUIRE(row != rows.end());
+        CHECK(row->origin == plugin::CommandOrigin::Stock);
+        CHECK(row->description.find("name") != std::string::npos);
+        CHECK(plugin::canonical_command_name(name) == name);
+        CHECK(groups.allowed(name));
+        CHECK_FALSE(explicit_names.allowed(name));
+    }
 }
 
 TEST_CASE("hailstone.cfg: every setting, defaults for the rest, warnings for what it does not know") {

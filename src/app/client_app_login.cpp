@@ -10,6 +10,8 @@
 #include "app/lua_ui.h"
 #include "app/addon_install.h"
 #include "core/asset_folder.h"
+#include "game/chat_windows.h"
+#include "mq/chat_text_filter.h"
 #include "net/server_files.h"
 #include "ui/ui_ini.h"
 #include "platform/open_folder.h"
@@ -158,6 +160,7 @@ void ClientApp::start_box_login() {
 #else
     const std::filesystem::path exe = platform::install_dir() / "hailstone";
 #endif
+    int started = 0;
     for (std::size_t i = 1; i < set.size(); ++i) {
         // --box-child: only this window updates the folder and its add-ons (app/updater.h kBoxChildArg).
         std::vector<std::string> args{exe.string(), "--server", saved->id, "--account", set[i].username,
@@ -166,9 +169,15 @@ void ClientApp::start_box_login() {
         if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
         if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
         std::string error;
-        if (box_clients_.start(args, error)) log::info("box: started a window for {}", set[i].username);
-        else log::warn("box: could not start a window for {}: {}", set[i].username, error);
+        if (box_clients_.start(args, error)) {
+            log::info("box: started a window for {}", set[i].username);
+            ++started;
+        } else {
+            log::warn("box: could not start a window for {}: {}", set[i].username, error);
+        }
     }
+    // Each takes the focus as it opens: this window, where the player logged in, takes it back after them.
+    box_refocus_.start(started, Clock::now());
     login_view_.username = set.front().username;
     login_view_.password = passwords.front();
     for (auto& pw : passwords) core::wipe(pw);
@@ -943,7 +952,11 @@ void ClientApp::back_to_login(std::string message, bool is_error) {
 
 void ClientApp::leave_character() {
     // The character's UI settings are saved and let go: the next login's character writes its own, never these.
-    if (actions_ui_) actions_ui_->save_character(); // its hot buttons' last changes (ActionsUi::save_if_due)
+    if (actions_ui_) {
+        actions_ui_->save_character(); // its hot buttons' last changes (ActionsUi::save_if_due)
+        actions_ui_->discard_hotbar_bindings();
+        actions_ui_->hot_buttons().reset_pages();
+    }
     layout_for_.clear(); // Even the same character gets a new connection and needs its window visibility restored.
     ui_character_dir_.clear();
     if (ui_api_) ui_api_->clear_layout_profile_undo();
@@ -964,6 +977,7 @@ void ClientApp::update_login() {
         // The server took the password: now it is kept, when the account saves it (a box window's already is).
         if (!token_login_active_ && opts_.auto_user.empty() && opts_.account.empty())
             ui::save_login_password(login_view_);
+        if (ui::finish_first_start(login_view_, config_)) config_.save(config_path_);
         // And it leaves the fields: nothing needs it again (a saved one comes back from the keyring on the login
         // screen, return_to_login), and a crash dump or bug report from in game must not hold it.
         core::wipe(login_view_.password);
@@ -1030,8 +1044,10 @@ void ClientApp::update_login() {
     }
     case net::LoginState::Failed: {
         std::string error = login_->error();
+        const char* kind = net::login_error_kind(login_->error_id());
         login_.reset();
         back_to_login(error, true);
+        login_view_.status.kind = kind; // (the screen offers the fix beside it: the server's settings, the password)
         break;
     }
     default:
@@ -1526,13 +1542,19 @@ void ClientApp::update_connection() {
     }
     if (auto z = conn_->take_zone_to_load()) load_zone(*z);
     while (auto c = conn_->poll_chat()) {
-        // Under DriveClient, headless streams authoritative ChatEvents (zone, UCS tells/channels, plugins) directly.
-        if (!drive_client_) {
-            if (c->group.empty())
-                game_view_.chat.add(chat_channel(c->kind), std::move(c->text), c->rgb, c->color, std::move(c->peer));
-            else
-                game_view_.chat.add_chat_group(std::move(c->text), std::move(c->group));
-        }
+        if (drive_client_) continue; // The headless client streams the authoritative ChatEvents.
+        // Hailstone: MacroQuest's /filter name hides a game line by its text (not a plugin's or script's, which MQ's
+        // dsp_chat detour never sees). Hidden from the chat windows only, a deliberate difference: MQ drops it before
+        // plugins' OnIncomingChat and the EQ log too, so a filter could silently stop a plugin; here they had it.
+        if (automation_ &&
+            automation_->chat_text_filters().hides_game_line(c->text, c->from_code, c->unfiltered, !c->group.empty()))
+            continue;
+        if (c->group.empty())
+            game_view_.chat.add(chat_channel(c->kind), std::move(c->text), c->rgb, c->color, std::move(c->peer),
+                                c->from_code,
+                                game::chat_channel_of_message(static_cast<std::int32_t>(c->color), c->string_id));
+        else
+            game_view_.chat.add_chat_group(std::move(c->text), std::move(c->group), c->from_code);
     }
     // Hailstone: the chat history every few minutes too (a crash keeps most of it).
     if (screen_ == Screen::InGame && Clock::now() - chat_saved_ > std::chrono::minutes(3)) {

@@ -427,6 +427,11 @@ ParsedRegistry parse_registry(const fs::path& file) {
         else if (what == "notes") a.notes = std::string(rest);
         else if (what == "required_tlos") a.required_tlos = parse_addon_tlo_list(rest);
         else if (what == "suggested_tlos") a.suggested_tlos = parse_addon_tlo_list(rest);
+        else if (what == "requires" || what == "wants") {
+            auto dep = parse_addon_dependency(rest, what == "requires");
+            if (!dep) bad = true;
+            else a.dependencies.push_back(std::move(*dep));
+        }
         else if (what == "file") {
             auto [hash, rest2] = split(rest);
             auto [size, path] = split(rest2);
@@ -569,6 +574,8 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
         if (!a.notes.empty()) text += "notes " + a.notes + "\n";
         append_roots("required_tlos", a.required_tlos);
         append_roots("suggested_tlos", a.suggested_tlos);
+        for (const auto& d : a.dependencies)
+            text += std::string(d.required ? "requires " : "wants ") + addon_dependency_text(d) + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;

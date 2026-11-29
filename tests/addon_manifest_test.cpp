@@ -399,3 +399,42 @@ TEST_CASE("binary_header: a library's platform from its header") {
     CHECK(plugin_extension("macos-arm64") == ".dylib"sv);
     CHECK(plugin_extension("").empty());
 }
+
+TEST_CASE("addon_manifest: requires and wants name other add-ons") {
+    const auto m = parse_addon_manifest(script_manifest("requires buffcore 1.2.0\n"
+                                                        "requires corelib owner/corelib@v2\n"
+                                                        "wants   mapmarks 0.3.0 https://github.com/owner/mapmarks\n"));
+    REQUIRE(m);
+    REQUIRE(m->dependencies.size() == 3);
+    CHECK(m->dependencies[0].name == "buffcore");
+    CHECK(m->dependencies[0].required);
+    CHECK(m->dependencies[0].min_version_text == "1.2.0");
+    CHECK(m->dependencies[0].source.empty());
+    CHECK_FALSE(m->dependencies[1].min_version);
+    CHECK(m->dependencies[1].source == "owner/corelib@v2");
+    CHECK_FALSE(m->dependencies[2].required);
+    CHECK(m->dependencies[2].source == "owner/mapmarks");
+    CHECK(parse_addon_manifest(script_manifest())->dependencies.empty());
+
+    for (const char* bad : {"requires\n", "requires bad!name\n", "requires a 1.0.0 owner/a extra\n",
+                            "requires a owner/a 1.0.0\n", "requires a https://example.com/a\n",
+                            "requires autoloot\n", "wants AUTOLOOT\n", "requires a\nwants A\n"})
+        CHECK_FALSE(parse_addon_manifest(script_manifest(bad)));
+
+    std::string many;
+    for (std::size_t i = 0; i <= kMaxAddonDependencies; ++i) many += "requires dep" + std::to_string(i) + "\n";
+    CHECK_FALSE(parse_addon_manifest(script_manifest(many)));
+
+    // Only a script or a plugin names other add-ons.
+    const std::string ui = "hailstone-addon 1\nname pack\nkind ui\nversion 1.0.0\ncaps none\n"
+                           "package any 1 " + kHash + " p.zip\n";
+    CHECK(parse_addon_manifest(ui));
+    CHECK_FALSE(parse_addon_manifest(ui + "requires buffcore\n"));
+
+    // The records are signed with the rest.
+    const Keys keys;
+    std::string signed_text = keys.sign(script_manifest("requires buffcore\n"));
+    CHECK(parse_addon_manifest(signed_text));
+    signed_text.replace(signed_text.find("requires buffcore"), 17, "requires buffcorf");
+    CHECK_FALSE(parse_addon_manifest(signed_text));
+}

@@ -95,6 +95,7 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 | `/attack [on\|off]` | Auto attack. |
 | `/autofire` | Auto fire (ranged). |
 | `/cast <1..12>` | Cast the spell in a gem. |
+| `/cast "<spell name>"`, `/cast "=<spell name>"` | Cast the first memorized spell whose name starts with the text, in any case; with `=`, the one with that whole name. As MacroQuest's `/cast`: the name is the first word, so quote a name with spaces. "You do not seem to have that spell memorized." when no gem matches. MacroQuest's `/cast item <name>` and `/cast list` are not supported: `/useitem` uses an item. |
 | `/stopcast` | Stop casting. |
 | `/melody <gems>`, `/stopsong` | Twist songs; stop singing. |
 | `/discipline <name>`, `/stopdisc` | Use a discipline; end the active one. |
@@ -139,6 +140,7 @@ discipline's name may leave out its rank.
 | `/lootnodrop [always \| usable \| never]` | Ask before looting No Drop items. |
 | `/autoinventory` | Put the item on your cursor into your inventory. |
 | `/useitem <slot> [bag index]` | Use an item by slot number. |
+| `/useitem <item name>`, `/useitem "<item name>"`, `/useitem <item id>` | Use the first carried item (worn, then the general slots and their bags) whose name holds the text, in any case; in quotes, with that whole name. As MacroQuest's `/useitem`; when no item matches, a quoted name says nothing (as MacroQuest) and an unquoted one shows RoF2's usage text (as any word but a number did before). The slot number may be in single or double quotes (`/useitem '12'`), as RoF2 reads it. A single number past the slots (0..32) is an item id when you carry that item (Hailstone's; otherwise it stays an invalid slot, as in RoF2). |
 | `/split <pp> <gp> <sp> <cp>`, `/autosplit` | Split coin with the group; split it always. |
 | `/bandolier <add \| delete \| activate> <name or number>` | Weapon sets. |
 | `/potionbelt` | The potion belt. |
@@ -189,12 +191,13 @@ discipline's name may leave out its rank.
 | `/map` | The map. |
 | `/note [text]` | The notes window, or add a dated line to your notes. |
 | `/filter` | Chat filters. |
+| `/filter name [on\|off\|add <text>\|remove <text>\|remove all]` | MacroQuest's text filters: a game chat line that starts with a text (case ignored), or contains one that starts with `*` (the rest, case kept: `*beams a smile at`), is hidden from the chat windows. A `*` alone is refused, since it would hide every line (MacroQuest takes it). With nothing after `name`, the list. Plugins, scripts and the chat log still get the line, and lines plugins and scripts write are never hidden. The texts are shared by every character (`chatfilter.*` in hailstone.ini) and are also on the Options window's Chat page. MacroQuest's other `/filter` words (`skills`, `target`, `money` ...) are not here. |
 | `/hotbutton <name> [colour] <text>` | Make a hot button from a line and put it on the cursor. |
 | `/loadskin <name> [keep]` | Load a UI skin. |
 | `/copylayout` | Open Copy Layout to copy another character's layout and optionally their keyboard bindings. For a direct copy with arguments, use a bare file name beside the current layout file. |
 | `/layoutprofiles` | Open Layout Profiles to save a named setup, preview its saved window size and contents, apply it to the active character, or undo the last apply. |
-| `/import` | List character INIs in the configured game data folder and preview eligible socials and hotbar buttons for the active character. Apply and restore require confirmation in the dialog. |
-| `/fontface <name>` | The UI font. |
+| `/import` | Import a character's INI settings and legacy client preferences from the configured game data folder. Choose **Import all** or **Preview import** to exclude individual settings. Replacements require explicit confirmation. |
+| `/fontface <name>` | The UI font: a family of the system's font folders or of Hailstone's own `fonts/` (Roboto). |
 | `/viewport reset`, `/viewport <x> <y> <w> <h> [scale]` | The 3D view's area on screen. |
 | `/fullscreen [on \| off \| toggle]` | Full screen or windowed. |
 | `/shownames [1..6 \| off]` | Name plates above heads. |
@@ -275,11 +278,14 @@ one, the server's add-on rules decide whether it may.
 | `/stick [<distance>] [behind] [maintain] [id <#>]`, `/stick off`, `/stick pause`, `/stick unpause` | Stay with the target or a spawn. MQ2MoveUtils' `hold`, `snaproll`, `uw`, `delaystrafe`, `moveback` (= `maintain`) and `imsafe` are taken too (docs/navigation.md). |
 | `/target ...`, `/face ...` | Target or face by MacroQuest's spawn search (`/target` is above). |
 | `/mapfilter [help \| option [show\|hide\|on\|off] \| color R G B \| radius]` | MacroQuest's map filters: spawn types, colours, target lines, paths and circles, markers, vectors and custom spawn searches. `vanilla` shows only the map background, without labels, marks, routes or overlays; navigation keeps working. Settings are shared by every character; a custom search lasts until cleared or the client exits. `on`/`off` are aliases for `show`/`hide`. `targetpath` is Hailstone's own: it keeps a silent server path on the target (MQ2Map's only lets a right-click on a map label through), asked once the target has stayed selected for half a second and at most once a second. NPC marks follow the server's map policy (docs/plugins.md "Map policy"), and a server whose `[commands]` rules deny `/mapfilter` switches the saved options off while you play there. |
+| `/look <angle>` | Look up or down (MacroQuest's): 128 straight up, -128 straight down, 0 or nothing level. The look keys and Look Spring take it from there. |
 | `/keypress <command> [hold\|release]` | Press a key command by name. |
 | `/echo <text>` | Print a line to chat. As in MacroQuest, `\a` then a colour letter colours what follows (`\ayYellow \agGreen\ax`), `\n` breaks the line and `\\` is a backslash. A colour that comes from a `${...}` in a typed line (a server's text) does not colour. |
 | `/beep [sound]` | Play a sound (MacroQuest's; scripts use it as an alert). With nothing given, the Beep sound chosen in Individual Sounds: the tone (1280 Hz for a quarter second, as MacroQuest), a short list of game sounds that suit an alert, or any sound of your game folder (the drop-down has a search). With a sound name or any game sound file (`/beep LevelUp.WAV`) it plays that instead; MacroQuest plays any file path, Hailstone only the game folder's own sounds, and a name it lacks plays the tone. All at the Beep volume. |
+| `/foreground` | Bring the game's window to the front with the keyboard focus, as MacroQuest does (scripts use it to call a box set's window up). A minimized window is restored first, as it was: a maximized window stays maximized. On Wayland the desktop decides: while another program has the focus it may only mark the window as wanting attention. |
 | `/docommand <line>`, `/noparse <line>` | Run a line; run it without expanding `${...}`. |
-| `/invoke ${...}` | Read the line's `${...}` and do nothing else: what acts is the read, for MacroQuest's window methods (`${Window[InventoryWindow].DoOpen}`, `${Window[BigBankWnd].Child[BIGB_AutoButton].LeftMouseUp}`). |
+| `/loadcfg <name>` | Run a `.cfg` file's command lines now, as MacroQuest does (docs/autoexec.md): a name from the character's, the server's or the global `cfg/` folder, or (typed by you only) a path to a `.cfg` file inside one of those folders. |
+| `/invoke ${...}` | Read the line's `${...}` and do nothing else: what acts is the read, for MacroQuest's window methods (`${Window[InventoryWindow].DoOpen}`, `${Window[BigBankWnd].Child[BIGB_AutoButton].LeftMouseUp}`). Where the server's command rules block `/notify`, a method that clicks is refused from any line, and where they block `/invoke`, `DoOpen` and `DoClose` are. |
 | `/squelch <line>` | Run a line without the chat lines it prints. |
 | `/timed <deciseconds> <line>` | Run a line that many tenths of a second later (MacroQuest's). Its `${...}` are read when it runs; a script's line keeps the script's permissions. At most 1000 wait at once. |
 | `/doortarget [id <n> \| <name>]`, `/doortarget clear` | Pick a door for `${DoorTarget}` (MacroQuest's): the one with that id, or the nearest whose name holds the text (the nearest door with no text); `clear` drops it. |

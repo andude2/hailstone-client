@@ -6,12 +6,14 @@
 #include "net/item_click.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <format>
 #include <glm/geometric.hpp>
+#include <optional>
 
 #include "core/log.h"
 #include "core/wrap_math.h"
@@ -21,6 +23,7 @@
 #include "game/mechanics/character.h"
 #include "game/server_ext.h"
 #include "game/slash_commands.h"
+#include "net/use_item.h"
 #include "net/item_packets.h"
 
 namespace hailstone::net {
@@ -319,28 +322,61 @@ void GameConnection::handle_apply_poison(const ApplyPoison& r) {
 }
 
 void GameConnection::useitem_command(const std::string& args) {
-    // Cmd_useitem @0x479200: /useitem <slot 0..32> [index in the bag], numbers only.
-    std::string_view rest = args;
-    const std::string a = game::next_cmd_arg(rest);
-    const bool numeric = !a.empty() && std::all_of(a.begin(), a.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
-    if (!numeric) {
+    // Cmd_useitem @0x479200: /useitem <slot 0..32> [index in the bag], numbers only. Hailstone adds MacroQuest's name
+    // form and an item id (net/use_item.h); the slot form is the original's.
+    const UseItemLine line = parse_use_item(args);
+    // MacroQuest's name form: the first carried item (worn, the general slots and their bags, in slot order, as
+    // find_possession takes them) whose name matches.
+    std::optional<ItemSlot> named;
+    if (line.kind == UseItemLine::Kind::Name)
+        for (std::int16_t slot = 0; slot <= kSlotGeneral10 && !named; ++slot) {
+            const Item* item = inventory_.at(ItemSlot::possessions(slot));
+            if (!item) continue;
+            if (use_item_name_matches(item->name, line.name, line.exact)) {
+                named = ItemSlot::possessions(slot);
+                break;
+            }
+            for (const auto& c : item->contents)
+                if (use_item_name_matches(c.item.name, line.name, line.exact)) {
+                    named = ItemSlot::possessions(slot, static_cast<std::int16_t>(c.index));
+                    break;
+                }
+        }
+    // No item of that name: RoF2's usage text when the name was not quoted (any word but a number had it before the
+    // name form, "-1" too); nothing for a quoted one, as in MacroQuest.
+    if (line.kind == UseItemLine::Kind::Usage || (line.kind == UseItemLine::Kind::Name && !named && !line.exact)) {
         static constexpr const char* kSlots[] = {"Charm", "Left Ear", "Head", "Face", "Right Ear", "Neck", "Shoulders",
                                                  "Arms", "Back", "Left Wrist", "Right Wrist", "Range", "Hands",
                                                  "Primary", "Secondary", "Left Ring", "Right Ring", "Chest", "Legs",
                                                  "Feet", "Waist", "Power Source", "Ammo"};
         chat(ChatEvent::Kind::System, "usage: /useitem <slot> <subindex>");
         chat(ChatEvent::Kind::System, "slot definitions:");
-        for (int i = 0; i < 23; ++i) chat(ChatEvent::Kind::System, std::format("       {} = {}", kSlots[i], i));
-        for (int i = 23; i < 33; ++i) chat(ChatEvent::Kind::System, std::format("       Bag Slot {} = {}", i - 22, i));
+        for (int i = 0; i < kSlotGeneral1; ++i) chat(ChatEvent::Kind::System, std::format("       {} = {}", kSlots[i], i));
+        for (int i = kSlotGeneral1; i <= kSlotGeneral10; ++i)
+            chat(ChatEvent::Kind::System, std::format("       Bag Slot {} = {}", i - kSlotGeneral1 + 1, i));
         chat(ChatEvent::Kind::System,
              "subindex: Only used if slot is a bag. Bag slot number starting at 0, left to right, top to bottom.");
+        chat(ChatEvent::Kind::System, "or: /useitem <item name>, /useitem \"<item name>\" or /useitem <item id>");
         return;
     }
-    const unsigned long n = std::strtoul(a.c_str(), nullptr, 10);
-    if (n > 0x20) {
+    if (line.kind == UseItemLine::Kind::Name) {
+        if (named) use_item(*named);
+        return;
+    }
+    // Hailstone's: one number past the slots (the last is kSlotGeneral10) that a carried item's id is (the original
+    // has no such form, and says the slot is invalid, as it still does when no item has that id).
+    if (line.alone && line.number > kSlotGeneral10 && line.number <= UINT32_MAX)
+        if (const auto at = find_possession(static_cast<std::uint32_t>(line.number))) {
+            use_item(*at);
+            return;
+        }
+    if (line.number > kSlotGeneral10) {
         chat(ChatEvent::Kind::System, "That is an invalid slot index.", 0, 0xf);
         return;
     }
+    const auto n = static_cast<unsigned long>(line.number);
+    std::string_view rest = args;
+    game::next_cmd_arg(rest); // the slot
     ItemSlot at = ItemSlot::possessions(static_cast<std::int16_t>(n));
     std::int32_t sub = -1;
     if (const std::string b = game::next_cmd_arg(rest); !b.empty() &&
@@ -366,10 +402,25 @@ std::uint32_t GameConnection::item_recast_timer(const Item* item) const {
     return own > type ? own : type;
 }
 
-void GameConnection::set_item_recast_timer(Item* item, std::int32_t delay, std::int32_t type) {
+void GameConnection::set_item_recast_timer(Item* item, std::int32_t delay, std::int32_t type, bool from_server) {
     const auto at = static_cast<std::uint32_t>(std::time(nullptr)) + static_cast<std::uint32_t>(delay);
     if (item) item->last_cast_time = at; // +0x30 (changed) is the original's update mark; nothing reads it here
-    if (static_cast<std::uint32_t>(type) < item_recast_timers_.size()) item_recast_timers_[static_cast<std::size_t>(type)] = at;
+    if (static_cast<std::uint32_t>(type) >= item_recast_timers_.size()) return;
+    item_recast_timers_[static_cast<std::size_t>(type)] = {at, from_server};
+    if (!from_server) return;
+
+    // Carried items can have the previous shared timestamp in their inventory headers. Refresh those too
+    // so a server update that shortens the group timer can take effect.
+    auto update_shared = [&](Item& carried) {
+        const auto& click = carried.effects[kEffectClick];
+        if (click.recast_delay() > 0 && click.recast_type() == type) carried.last_cast_time = at;
+    };
+    for (std::int16_t slot = 0; slot <= kSlotCursor; ++slot) {
+        if (Item* carried = inventory_.at(ItemSlot::possessions(slot))) {
+            update_shared(*carried);
+            for (auto& child : carried->contents) update_shared(child.item);
+        }
+    }
 }
 
 void GameConnection::reset_all_item_recast_timers() {
@@ -383,7 +434,33 @@ void GameConnection::reset_all_item_recast_timers() {
                 for (auto& socket : child.item.contents) socket.item.last_cast_time = 0;
         }
     }
-    item_recast_timers_.fill(0);
+    item_recast_timers_.fill({});
+}
+
+void GameConnection::settle_kept_item_recast_timers() {
+    // Stock EQEmu sends each carried item's ready time for its recast type in the item header (shareddb.cpp
+    // GetInventory, rof2.cpp SerializeItem), and 0 once the server cleared it: Client::ClearItemRecast sends no
+    // OP_ItemRecastDelay. So a carried item of a kept type says what the timer is now; with none, it stays.
+    std::array<std::optional<std::uint32_t>, 100> header{};
+    auto look = [&](const Item& item) {
+        const auto& click = item.effects[kEffectClick];
+        const auto type = click.recast_type();
+        if (click.recast_delay() == 0 || type < 0 || static_cast<std::size_t>(type) >= header.size()) return;
+        auto& h = header[static_cast<std::size_t>(type)];
+        h = std::max(h.value_or(0u), item.last_cast_time);
+    };
+    for (std::int16_t slot = 0; slot <= kSlotCursor; ++slot) {
+        if (const Item* carried = inventory_.at(ItemSlot::possessions(slot))) {
+            look(*carried);
+            for (const auto& child : carried->contents) look(child.item);
+        }
+    }
+    for (std::size_t i = 0; i < item_recast_timers_.size(); ++i) {
+        auto& timer = item_recast_timers_[i];
+        if (!timer.kept) continue;
+        if (header[i]) timer = {*header[i], *header[i] != 0, false};
+        timer.kept = false;
+    }
 }
 
 ItemSlot GameConnection::cast_item_slot() const {

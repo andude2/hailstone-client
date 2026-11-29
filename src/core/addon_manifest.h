@@ -15,6 +15,8 @@
 //                                    tool's are none (it is a program of its own, not run by the client)
 //   required_tlos Me,Target          TLO roots essential to a script or plugin, or none
 //   suggested_tlos Spawn             roots used by optional features, or none
+//   requires buffcore 1.2.0          another add-on it needs (core/addon_dependency.h), repeated for each; optional
+//   wants mapmarks owner/mapmarks    another add-on it can use; optional
 //   notes https://...                optional: its release notes
 //   package any 41233 <sha256> autoloot-1.3.0.zip
 //   key <Ed25519 public key, 64 hex digits>          optional
@@ -32,6 +34,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/addon_dependency.h"
 #include "core/ed25519.h"
 #include "core/sha256.h"
 #include "core/version.h"
@@ -68,6 +71,7 @@ struct AddonManifest {
     std::optional<Ed25519PublicKey> key; // set only when the signature checked against it
     // Missing declarations are unknown. An explicit "none" is a known empty list.
     std::optional<std::vector<std::string>> required_tlos, suggested_tlos;
+    std::vector<AddonDependency> dependencies; // requires and wants, in the manifest's order (a script or plugin's)
 };
 
 // The manifest in `text`; nullopt with *error why not. A manifest with a key must carry a signature that matches it,

@@ -262,6 +262,13 @@ struct ChatEvent {
     std::string peer; // the player the line is from: a tell's other player (the sender, or whom we told), a channel's
                       // speaker (Hailstone: the modern chat's name links)
     std::vector<std::string> group; // the group's plain text rows. When nonempty, text is its title.
+    // Hailstone: the chat windows route a plugin's or script's own output to game::kChatChannelCode.
+    bool from_code = false;
+    // The string id of a line from OP_FormattedMessage (0 for any other), which the chat windows route a few by
+    // (game::chat_channel_of_message).
+    std::uint32_t string_id = 0;
+    // Hailstone: never hidden by /filter name's texts (its own replies, as MacroQuest's never go through its filter).
+    bool unfiltered = false;
 };
 
 // Something the client plays a sound for (audio/; the wave each gets is
@@ -410,6 +417,8 @@ public:
     const WorldTicket& ticket() const { return ticket_; }
 
     ConnectionState state() const { return state_; }
+    // EnteringWorld on a zone change's pass through world, not an entry from character select: still in game.
+    bool zone_reentry() const { return state_ == ConnectionState::EnteringWorld && zone_reentry_; }
     // In a zone, the camp's 30 s included (the player is still there): what the plugins see as in_zone.
     bool in_zone() const { return state_ == ConnectionState::InZone || state_ == ConnectionState::Camping; }
     const std::string& error() const { return error_; }
@@ -504,11 +513,22 @@ public:
     // Hailstone (option cast_animation_fallback): the added proc cast stage's animation for a spell without a
     // casting animation (game::spell_cast_animation).
     void set_cast_animation_fallback(bool on) { cast_animation_fallback_ = on; }
+    // Hailstone (option pack_stacks_first): auto_inventory tops up the part stacks in the packs before an empty worn
+    // slot, a deliberate difference from RoF2 (see top_up_pack_stacks). Off: RoF2's order.
+    void set_pack_stacks_first(bool on) { pack_stacks_first_ = on; }
+    // Hailstone (option cast_put_down): while a spell that is not a bard song is cast, a slot click may still put
+    // down or swap the cursor item and only a pickup is refused, with a line (move_blocked_by_cast), a deliberate
+    // difference from RoF2. Off: RoF2's, every left click on a slot does nothing then, silently (click_slot).
+    void set_cast_put_down(bool on) { cast_put_down_ = on; }
     void reground() { world_.reground(); }
-    // The player's BodyWet (+0xa2) from this frame's movement, on its spawn.
-    void set_player_body_wet(std::uint8_t body_wet) {
-        if (auto it = world_.spawns.find(world_.player_id); world_.player_id && it != world_.spawns.end())
+    // The player's FeetWet (+0xa1), BodyWet (+0xa2) and fly mode (Spawn::local_fly_mode) from this frame's
+    // movement, on its spawn.
+    void set_player_environment(std::uint8_t feet_wet, std::uint8_t body_wet, std::uint8_t fly_mode) {
+        if (auto it = world_.spawns.find(world_.player_id); world_.player_id && it != world_.spawns.end()) {
+            it->second.feet_wet = feet_wet;
             it->second.body_wet = body_wet;
+            it->second.local_fly_mode = fly_mode;
+        }
     }
     const std::optional<PlayerProfile>& profile() const { return profile_; }
     // The level-up effects to show (OP_LevelAppearance), once a frame; at most kLevelEffectCuesKept.
@@ -701,6 +721,7 @@ public:
     // Sets the target and tells the server (OP_TargetMouse, as the original
     // does on every target change); 0 clears it.
     void set_target(std::uint32_t spawn_id);
+    bool request_target_of_target();
     enum class GroupTargetMode { CyclePet, MemberOnly };
     // F1 = self, F2..F6 = the group's other rows. The keys select the pet when the owner is already
     // targeted. A click on the member's row selects the member. The selection /disband reads is
@@ -1948,13 +1969,19 @@ public:
     // The inventory window's Destroy button (CInventoryWnd::DestroyHeld @0x692340, game/item_options.h): with Fast
     // Item Destroy the cursor's item or coin goes at once, else it asks first (2043 / 2061, 10 s).
     void destroy_held();
-    // Puts the cursor item into the first free general slot or bag slot; false when it stays on the cursor.
+    // Puts the cursor item away (AutoInventoryCursorItem): a stack tops up the worn stacks, then the stacks in the
+    // general slots and bags (top_up_pack_stacks; RoF2 does that after the empty worn slot, a deliberate difference);
+    // then an empty worn slot, else the first free general slot or bag
+    // slot. False when some or all of it stays on the cursor.
     // `equipped`, when given, tells whether the item went into a worn slot (its stack merged into one, or it was put
     // on): the callers' own item-moved wave is then an equip sound too.
     bool auto_inventory(bool* equipped = nullptr);
     // auto_inventory's last steps only: the first free general slot, else the first bag with room; never a worn slot
     // (Hailstone's bulk withdraw, which is not the original's and must not equip what it takes from the bank).
     bool stow_cursor_in_packs();
+    // auto_inventory's merge into the stacks of the same item in the general slots, then in the bags, in slot order
+    // (OP_MoveItem with the count moved each time; full stacks skipped). True when all of it went.
+    bool top_up_pack_stacks();
     // Hailstone: the items marked Keep (game/kept_items.h; the Advanced Inventory window), kept per character in
     // kept_items.txt (read at enter_world, written at each change). A kept item, or a bag holding one, is not
     // destroyed, dropped on the ground, put in a trade or a give, sold to a merchant or sent by parcel: each of those
@@ -2382,12 +2409,16 @@ public:
     std::uint32_t item_recast_timer(const Item* item) const;
     // PcZoneClient_SetItemRecastTimer @0x5805b0: now + delay into the item's own (+0x30 marked changed) and, for a
     // type 0..99, the type's.
-    void set_item_recast_timer(Item* item, std::int32_t delay, std::int32_t type);
+    void set_item_recast_timer(Item* item, std::int32_t delay, std::int32_t type, bool from_server = false);
     // PcZoneClient_ResetAllItemRecastTimers @0x583640 (opcode 0x73ac, which EQEmu never sends): the own timers of
     // the 34 possessions slots' items and of the items directly in the bags there, then the 100 type timers.
     void reset_all_item_recast_timers();
+    // Hailstone: the zone-in inventory's item headers settle the type timers init_spells_from_profile kept
+    // through a zone change (docs/mechanics.md "Item recast timers").
+    void settle_kept_item_recast_timers();
     std::uint32_t item_recast_type_timer(std::int32_t type) const {
-        return static_cast<std::uint32_t>(type) < item_recast_timers_.size() ? item_recast_timers_[static_cast<std::size_t>(type)] : 0;
+        return static_cast<std::uint32_t>(type) < item_recast_timers_.size()
+                   ? item_recast_timers_[static_cast<std::size_t>(type)].ready : 0;
     }
     // CharacterBase vtable +0 GetGameFeature (PcClient::GetGameFeature_ @0x5784e0): the membership's entry
     // (OP_SendMembership; FreeToPlayClient +0xc + 4 x feature). Before OP_SendMembership the original reads
@@ -2815,6 +2846,7 @@ public:
     // as an Options window change. The anonymous / roleplay flags stay this character's. The original keeps these in
     // the one eqclient.ini that every character shares, so it has nothing to copy.
     void copy_character_settings(const std::filesystem::path& from_dir, bool chat, bool options);
+    void reload_imported_options(bool chat, bool options, bool trader, bool barter);
     // An option changed for this session only, neither saved nor acted on (/indicator's TargetIndicator flag).
     void set_client_option_for_session(game::ClientOption id, int value) { client_options_.set(id, value); }
     // The General and Display pages' boxes that show the character's own state rather than an ini value
@@ -2860,6 +2892,8 @@ public:
     // A line in the chat windows as dsp_chat shows it (`color`: the chat colour index, 0 the default), and one from
     // the string table.
     void show_chat(std::string text, std::uint32_t color = 0) { chat(ChatEvent::Kind::System, std::move(text), 0, color); }
+    // The same, never hidden by /filter name (ChatEvent::unfiltered).
+    void show_chat_unfiltered(std::string text, std::uint32_t color = 0);
     void show_eqstr(std::uint32_t eqstr, std::vector<std::string> args = {}, std::uint32_t color = 0) {
         system(eqstr, std::move(args), color);
     }
@@ -2968,6 +3002,7 @@ public:
         game::TrackList list;
     };
     const Tracking& tracking() const { return tracking_; }
+    std::uint64_t tracking_context() const;
     bool tracking_admitted() const;
     // CTrackingWnd::AboutToShow: Activate (the list cleared, the controls), then OP_Track.
     void open_tracking(bool skill_admitted = false);
@@ -3196,7 +3231,8 @@ private:
     // `client_codes`: the client's own line keeps the MQ colour codes it wrote (client_message).
     void chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0,
               std::string peer = {}, std::optional<std::string> display_text = std::nullopt, bool filter = true,
-              bool client_codes = false);
+              bool client_codes = false, std::uint32_t string_id = 0);
+    void echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color);
     bool prepare_chat(ChatEvent& event, std::optional<std::string> display_text, bool filter,
                       bool group_member = false, bool client_codes = false);
     void enqueue_chat(ChatEvent event);
@@ -3335,8 +3371,11 @@ private:
     void forget_group_vital(std::uint32_t spawn_id);
     void note_pet_spawn(const game::Spawn& s);
     void forget_pet_spawn(std::uint32_t spawn_id);
-    // False when the inventory refused the swap (nothing moved, nothing sent).
+    // False when the inventory refused the swap, or move_blocked_by_cast refused it (nothing moved, nothing sent).
     bool move_item(const ItemSlot& from, const ItemSlot& to, std::uint32_t count);
+    // Hailstone: an OP_MoveItem out of any slot but the cursor while a spell that is not a bard song is being cast,
+    // which EQEmu's zone answers by kicking the player (see the definition).
+    bool move_blocked_by_cast(const ItemSlot& from, const ItemSlot& to) const;
     // The item-moved wave 0x92 (game::kSoundItemMoved), 2D: queued by the callers that play it in the original.
     // `context`: ItemWorn when the move touched a worn slot (worn_context), given by each caller.
     void item_moved_sound(SoundCue::Context context = SoundCue::Context::None);
@@ -3348,7 +3387,7 @@ private:
     // PcClient_RefreshWornSlotVisual's instrument bit (0x5923f0): the local player's PlayerState bit 0x10, set when
     // the primary or secondary hand holds an instrument (item types 23..26).
     void refresh_instrument_state();
-    void init_spells_from_profile();
+    void init_spells_from_profile(bool zone_reentry = false);
     void update_spells();
     void update_spells_at(std::int64_t now); // one step of update_spells, at `now` (now_ms()'s clock)
     // DoPassageOfTime's 1 s and 6 s blocks (game/passage_of_time.h), once a frame in a zone.
@@ -3446,7 +3485,12 @@ private:
     void useitem_command(const std::string& args); // Cmd_useitem
     ItemPreview item_preview_;
     Marketplace marketplace_;
-    std::array<std::uint32_t, 100> item_recast_timers_{}; // PcBase +0x6a5c: the item recast timers by type (time(0))
+    struct ItemRecastTimer {
+        std::uint32_t ready = 0; // Unix seconds
+        bool from_server = false;
+        bool kept = false; // kept through a zone change until the zone-in item headers settle it
+    };
+    std::array<ItemRecastTimer, 100> item_recast_timers_{}; // PcBase +0x6a5c
     void system(std::uint32_t eqstr, std::vector<std::string> args = {}, std::uint32_t color = 0);
     void send_tell(const std::string& name, const std::string& text);
     void who_command(const std::string& args);
@@ -3641,6 +3685,9 @@ private:
     std::string zone_host_;
     std::uint16_t zone_port_ = 0;
     bool zoning_ = false;
+    // EnteringWorld is a zone change's (world's OP_EnterWorld while Zoning), not an entry from character select:
+    // the character stays in the world, so the server's rules and the game state the plugins see stay as they were.
+    bool zone_reentry_ = false;
     bool world_login_sent_ = false;
     // ZoneServerInfo's hand-off (4.4): OP_WorldComplete went out and the zone is connected once world drops the
     // link (NetMgr_WaitForDisconnect, 30 s).
@@ -3726,6 +3773,8 @@ private:
     bool attack_until_xtarget_clear_ = false;
     bool fast_camp_ = false;
     bool cast_animation_fallback_ = true; // set_cast_animation_fallback
+    bool pack_stacks_first_ = true; // set_pack_stacks_first
+    bool cast_put_down_ = true; // set_cast_put_down
     // The spell whose landing animation the zone was last told of (OP_Animation), and until when (now_ms()) a landing
     // of it on another target sends none: an area spell or a group song lands on each target with an OP_Action of its
     // own, and the animation is one.
@@ -3899,11 +3948,17 @@ private:
     game::ServerPathLease shown_find_lease_;
     bool shown_find_silent_ = false;
     std::uint64_t shown_find_owner_ = 0, shown_find_generation_ = 0;
-    mutable std::uint64_t interaction_context_ = 0, interaction_player_ = 0;
-    mutable const void* interaction_session_ = nullptr;
-    mutable ConnectionState interaction_state_ = ConnectionState::Idle;
-    mutable bool interaction_dead_ = false;
+    struct InteractionContext {
+        std::uint64_t id = 0, player = 0;
+        const Session* session = nullptr;
+        ConnectionState state = ConnectionState::Idle;
+        bool dead = false;
+    };
+    mutable InteractionContext interaction_, tracking_interaction_;
+    std::uint64_t context_for(InteractionContext& context, ConnectionState state) const;
     void invalidate_interaction_context();
+    std::optional<ActorRef> capture_actor_ref(std::uint32_t id, std::uint64_t context) const;
+    bool matches_actor_ref(const ActorRef& actor, std::uint64_t context) const;
     game::SwitchClock switch_clock_;
     std::vector<game::GroundObject> ground_objects_;
     std::optional<game::WorldContainer> world_container_;
@@ -4033,6 +4088,7 @@ private:
     bool tracking_request_retired_ = false;
     mutable bool tracking_admission_running_ = false;
     std::unordered_map<std::int32_t, ActorRef> tracking_actors_;
+    bool tracking_in_zone() const;
     std::optional<TrackingAdmission> tracking_admission() const;
     bool tracking_admission_current(TrackingAdmission admission) const;
     void retire_tracking();

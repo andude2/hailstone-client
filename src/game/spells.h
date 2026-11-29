@@ -231,7 +231,7 @@ enum TargetType : std::uint8_t {
     kTargetOptional = 1, kTargetAEClientV1 = 2, kTargetGroupTeleport = 3, kTargetAECaster = 4, kTargetSingle = 5,
     kTargetSelf = 6, kTargetAETarget = 8, kTargetAnimal = 9, kTargetUndead = 10, kTargetSummoned = 11,
     kTargetTap = 13, kTargetPet = 14, kTargetCorpse = 15, kTargetAEClientV2 = 40, kTargetGroup = 41,
-    kTargetDirectional = 42,
+    kTargetDirectional = 42, kTargetSummonedPet = 38, kTargetPetMaster = 47,
 };
 
 // EQ_Spell_TargetTypeNeedsTarget @0x432500: the single-target types.

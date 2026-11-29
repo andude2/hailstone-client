@@ -41,3 +41,29 @@ TEST_CASE("child processes: a tracked child reports its name and exit code") {
     for (const auto& e : exited) CHECK(e.exit_code == 0);
     CHECK(exited[0].name != exited[1].name); // each exit is reported under its own name
 }
+
+
+#ifdef HAILSTONE_MOCK_WEB_HELPER
+TEST_CASE("Child processes: a started program runs with its output going nowhere, and is collected once it exits") {
+    platform::ChildProcesses children;
+    std::string error;
+    // The stand-in browser helper's --print writes to stdout and exits at once.
+    REQUIRE_MESSAGE(children.start({HAILSTONE_MOCK_WEB_HELPER, "--print"}, error), error);
+    CHECK(error.empty());
+    CHECK(children.running() == 1);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (children.running() != 0 && std::chrono::steady_clock::now() < until) {
+        children.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(children.running() == 0);
+}
+#endif
+
+TEST_CASE("Child processes: a program that is not there is not started, and says why") {
+    platform::ChildProcesses children;
+    std::string error;
+    CHECK_FALSE(children.start({"/no/such/program/hailstone-test-missing"}, error));
+    CHECK_FALSE(error.empty());
+    CHECK(children.running() == 0);
+}

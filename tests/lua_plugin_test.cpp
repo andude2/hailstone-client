@@ -125,7 +125,8 @@ hs.hooks{
   item_right_click = function(slot) return slot.slot == 33 end,
   reuse_focus_dropped = function(id) return id == 4498 end,
   map_spawn = function(s)
-    if s.id == 10 then return {color = 0x123456, layer = 7, label = s.name .. '!'} end
+    if s.id == 10 then return {color = 0x123456, layer = 7, label = s.name .. '!', hover_label = true} end
+    if s.id == 13 then return {label = 'Corpse', hover_label = 1} end
     return s.id == 11
   end,
 }
@@ -769,11 +770,18 @@ TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers
     CHECK(rat->rgb == 0x123456u);
     CHECK(rat->layer == 3);
     CHECK(rat->label == "a_rat01!");
+    CHECK(rat->hover_label);
     auto fippy = h.chain.map_spawn(c, spawns.at(11), d);
     REQUIRE(fippy);
     CHECK(fippy->rgb == 0xff0000u);
     CHECK(fippy->label == "x");
+    CHECK_FALSE(fippy->hover_label);
     CHECK_FALSE(h.chain.map_spawn(c, spawns.at(12), d));
+    // Only a boolean opts in.
+    auto corpse = h.chain.map_spawn(c, spawns.at(13), d);
+    REQUIRE(corpse);
+    CHECK(corpse->label == "Corpse");
+    CHECK_FALSE(corpse->hover_label);
     game::SpellData s7, s8;
     s7.id = 7;
     s8.id = 8;

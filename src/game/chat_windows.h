@@ -7,6 +7,8 @@
 // Hailstone (a deliberate difference, docs/mechanics.md "Extended chat routing"): channels 57..107 and the user
 // colours 355..408 extend the tables for a server that sends a later client's extended chat colours. Stock EQEmu
 // sends none of them and the client makes none itself, so they change nothing on a stock server.
+// Hailstone (also a difference): channel 108 holds every line a plugin or script wrote, whatever its colour
+// (kChatChannelCode). It starts in the main window, as every channel does, so nothing moves until the player moves it.
 
 #include <cstdint>
 #include <span>
@@ -18,7 +20,10 @@ namespace hailstone::game {
 
 inline constexpr int kChatWindowSlots = 32;
 inline constexpr int kChatChannelCountRoF2 = 57; // ChannelMap's size (SetChannelMap's bound 0x39)
-inline constexpr int kChatChannelCount = 108;    // Hailstone: with the extended channels 57..107
+inline constexpr int kChatChannelCount = 109;    // Hailstone: with the extended channels 57..107 and 108
+// Hailstone: the lines a plugin or script wrote while its code ran (mq.print, /echo, WriteChatf, a command's own reply;
+// net::ChatEvent::from_code), routed here instead of by their colour. Its item is in the Filters menu.
+inline constexpr int kChatChannelCode = 108;
 inline constexpr int kChatUserColorCountRoF2 = 99; // CDisplay's user colours (GetUserDefinedColor's bound 0x62)
 inline constexpr int kChatUserColorCount = 153;    // Hailstone: with the extended colours 355..408 (indices 99..152)
 inline constexpr int kChatChannelOther = 22;  // GetChannelFromColor's answer for any colour it does not list
@@ -29,6 +34,12 @@ inline constexpr int kChatHitModeCount = 8;   // CChatWindowManager::HitModes (+
 // by the table at 0x650780; any other colour, the basic ones below 256 too, is channel 22). Hailstone adds the
 // extended colours 356..408 (chat_windows.cpp).
 int chat_channel_of_color(std::int32_t color);
+// Hailstone (a deliberate difference, docs/mechanics.md "Extended chat routing"): the channel a server's formatted
+// message goes to by its string id, where that differs from its colour's, else -1 (chat_channel_of_color decides).
+// Stock EQEmu sends every damage over time tick in Chat::DotDamage (325), which the original routes to Other (22),
+// so the extended Damage Over Time routes were never reached; its three tick strings go there instead: 9072
+// (YOUR_HIT_DOT) to 77, 13327 (OTHER_HIT_DOT) to 78, 12954 (YOU_TAKE_DOT) to 100. The line keeps its colour.
+int chat_channel_of_message(std::int32_t color, std::uint32_t string_id);
 
 // The Filters menu (CChatWindowManager::InitContextMenu @0x6513c0): the menu (+0x180) and its Chat Channel (+0x1a4),
 // Melee (+0x194) and Spells (+0x19c) submenus, each item a channel (item id 100 + channel) by its eqstr name, in

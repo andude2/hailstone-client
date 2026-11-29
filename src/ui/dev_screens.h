@@ -33,10 +33,16 @@ namespace hailstone::ui {
 // World, Create), B goes back, and a text field activated with the pad opens an on-screen keyboard.
 void set_screen_gamepad(bool connected, platform::PadType type);
 
-// Status line shared by the pre-game screens.
+// Status line shared by the pre-game screens. `kind` says what an error is about, so a screen can offer its fix beside
+// it: "connect" (no login server answered), "account" (the server refused the username or password), "" anything
+// else (net::login_error_kind). (A constructor, not an aggregate: the many {text, is_error} lines stay as they are.)
 struct StatusLine {
+    StatusLine() = default;
+    StatusLine(std::string text_, bool is_error_, std::string kind_ = {})
+        : text(std::move(text_)), is_error(is_error_), kind(std::move(kind_)) {}
     std::string text;
     bool is_error = false;
+    std::string kind;
 };
 
 // A required add-on that failed once the character is in the world (docs/plugins.md "Opt-in add-on policies"): the
@@ -94,6 +100,8 @@ struct AddonOfferView {
     std::string blocked;           // why it cannot be installed ("" it can)
     std::vector<std::string> caps; // what it asks to do, in plain words
     bool autoload = false;        // managed Lua addon: activate automatically when the rules allow it
+    std::vector<std::string> needs; // its requires and wants, a sentence each (docs/addons.md "Dependencies")
+    std::string needed_by;        // offered because this add-on, just installed, names it ("" the player's own card)
 };
 // A suggested add-on (app/addon_suggest.h, docs/addons.md "Suggested add-ons"): the picked server has an add-on of
 // its own the player does not have.
@@ -218,6 +226,10 @@ struct LoginView {
     // Headless launcher: hailstone_headless binary found beside hailstone, and an optional crew.ini in data/install dir.
     bool headless_available = false;
     std::filesystem::path crew_ini;
+    // The login screen's first-start setup (a Hailstone screen: the UI packs' steps through the game files, the
+    // server and the account) until a login has gone through once (login.first_login_done), and only while no saved
+    // server keeps an account (load_login_settings). A successful login clears it (finish_first_start).
+    bool first_start = false;
 };
 
 // Save, Delete (asked again first) and OpenAssets are for the picked server; picking another and New are done
@@ -309,9 +321,13 @@ ServerProfile profile_from_view(const LoginView& view);
 // eqhost.txt) names a login server: that becomes the first profile (profile_from_eqhost_file), as a fresh install's
 // default. Only once: login.eqhost_imported is set then, or when an eqhost.txt is there while the player already has
 // a saved server, so a player who deletes every server does not get it back.
+// It also sets first_start.
 bool load_login_settings(LoginView& view, Config& config,
                          const std::filesystem::path& servers = platform::servers_dir(),
                          const std::filesystem::path& eqhost = {});
+// A login went through: the first-start setup is done for good (login.first_login_done). Returns true when `config`
+// changed and needs saving.
+bool finish_first_start(LoginView& view, Config& config);
 // Saves the view's server (its server.ini and assets folder), lists the profiles again, picks it and names it in
 // login.profile. Nullopt (with the status set) when it cannot be written; test logins are never saved.
 std::optional<ServerProfile> store_login_settings(LoginView& view, Config& config);
@@ -496,6 +512,8 @@ struct ChatLine {
                               // buffer (each chat window keeps its own last lines: app/lua_ui_chat.cpp)
     std::vector<std::string> group_messages; // nonempty when text is the title of a collapsible chat group
     bool group_expanded = false;
+    bool from_code = false; // Hailstone: a plugin's or script's own line (net::ChatEvent::from_code)
+    int route = -1;         // Hailstone: the chat channel it goes to instead of its colour's (game::chat_channel_of_message)
 
     std::string group_label() const;
 };
@@ -512,8 +530,9 @@ struct ChatView {
     std::uint64_t revision = 0; // counts added lines (the Lua chat window's hs.ChatText version)
     std::uint64_t group_revision = 0; // changes when an existing group is opened or closed
 
-    void add(ChatChannel channel, std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0, std::string peer = {});
-    void add_chat_group(std::string title, std::vector<std::string> messages);
+    void add(ChatChannel channel, std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0, std::string peer = {},
+             bool from_code = false, int route = -1);
+    void add_chat_group(std::string title, std::vector<std::string> messages, bool from_code = false);
     void add_client_messages(std::vector<std::string> messages);
     void toggle_chat_group(ChatLine& line);
 };
@@ -551,6 +570,7 @@ struct TargetView {
     int level = 0;
     int hp_percent = 0;
     std::uint32_t con_rgb = 0xffffff; // consider colour of the name
+    std::string con_label;            // the con colour in words (Con Labels, game/accessibility.h); empty: none
     bool is_corpse = false;
     bool is_self = false;
     float distance = 0.0f;

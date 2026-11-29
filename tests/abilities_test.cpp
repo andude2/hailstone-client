@@ -445,6 +445,11 @@ TEST_CASE("CanUseCombatSkill: Bash without the skill is for races 2, 9 and 10 by
         c.form_race = race;
         c.form_slam = slam_innate(race);
         CHECK_FALSE(can_use_combat_skill(c, skill::kBash, true));
+        CHECK_FALSE(can_slam(bard.ch, race));
+        // Listed all the same, as CSkillsSelectWnd::SetTypesToDisplay lists it from the innate slot alone.
+        CHECK(has_innate_slam(bard.ch, race));
+        const auto skills = usable_skills(bard.ch, true, race);
+        CHECK(std::find(skills.begin(), skills.end(), skill::kSlam) != skills.end());
         c.target = Fixture::rat(10.0f);
         for (std::uint32_t id : {skill::kBash, skill::kSlam}) {
             SkillState state;
@@ -841,6 +846,39 @@ TEST_CASE("hot buttons: the character ini format") {
     CHECK(back.social(13).lines[0] == "/pet attack");
     CHECK(back.combat_skills[0] == 30);
     CHECK(back.abilities[0] == -1);
+}
+
+TEST_CASE("Hotbar paging keeps manual pages under ordered temporary overrides") {
+    HotButtonStore store;
+    store.set_paging_rules(4, {2, {3, 5, 6, 8, 9}});
+    CHECK(store.base_page(4) == 2);
+    CHECK(store.page(4) == 2);
+    store.at(4, 3, 0).label = "Shift page";
+    store.set_paging_context({true, true, true, true, true});
+    CHECK(store.current(4, 0).label == "Shift page");
+    CHECK(store.page(3) == 0);
+    store.set_page(4, 9);
+    store.step_page(4, 1);
+    CHECK(store.base_page(4) == 0);
+    CHECK(store.page(4) == 3);
+    store.set_paging_context({false, true, true, true, true});
+    CHECK(store.page(4) == 5);
+    store.set_paging_context({false, false, true, true, true});
+    CHECK(store.page(4) == 6);
+    store.set_paging_context({false, false, false, true, true});
+    CHECK(store.page(4) == 8);
+    store.set_paging_context({false, false, false, false, true});
+    CHECK(store.page(4) == 9);
+    store.set_paging_context({});
+    CHECK(store.page(4) == 0);
+    store.step_page(4, -1);
+    CHECK(store.page(4) == 9);
+    store.set_paging_rules(4, {2, {-1, -1, -1, -1, 6}});
+    CHECK(store.page(4) == 9); // editing an override leaves the manual base alone
+    store.reset_pages();
+    CHECK(store.paging_rules(4) == HotBarPagingRules{});
+    CHECK(store.page(4) == 0);
+    CHECK(store.at(4, 3, 0).label == "Shift page"); // reset never touches actions
 }
 
 TEST_CASE("Disarm while hidden drops the first buff of each invisibility SPA, then unhides") {

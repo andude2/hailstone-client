@@ -207,6 +207,7 @@ void emit_status(Out& o, const ui::StatusLine& status) {
     o.table();
     o.str("text", status.text);
     o.boolean("error", status.is_error);
+    o.str("kind", status.is_error ? status.kind : std::string());
     o.close("status");
 }
 
@@ -289,6 +290,8 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.boolean("autoload", of.autoload);
         o.str("blocked", of.blocked);
         emit_strings(o, "caps", of.caps);
+        emit_strings(o, "needs", of.needs);
+        o.str("neededBy", of.needed_by);
         o.close("offer");
     }
     o.table();
@@ -487,25 +490,29 @@ void emit_login(Out& o, const ui::LoginView& v) {
     o.boolean("headlessAvailable", v.headless_available);
     o.boolean("hasCrewIni", v.headless_available && !v.crew_ini.empty());
     o.str("crewIni", v.crew_ini.string());
+    o.boolean("firstStart", v.first_start && !v.transient);
 }
 
 // view = hs.LoginScreen([revision])   -- nil unless the client shows its login screen; reading it draws the screen
 // in the client's place this frame. view.revision changes whenever anything in the view does: given the revision of
 // the table the script holds, hs.LoginScreen gives true while nothing changed (keep that table; nothing is built),
 // else a new view. (The same holds for hs.ServerSelect and hs.CharacterSelect.)
-// view: revision, busy, status {text, error}, transient (a test login: no saved servers), ready (Login can go),
+// view: revision, busy, status {text, error, kind (an error's: "connect", "account" or ""; net::login_error_kind)},
+//   transient (a test login: no saved servers), ready (Login can go),
 //   sessionTicketAvailable (the app holds a returned ticket for this endpoint; no ticket value is exposed),
 //   servers {name, host, port, id, ui}, selected (0: a new server), name, host, port, username, password, remember,
 //   savePassword, canSavePasswords, music, ui, defaultUi, uiPacks {id, name, description, input, available, reason},
 //   accounts {username, passwordSaved, box, canBox, world, character, characters {name, world, level, classes}},
 //   worlds, characters {name, world, level, classes, account, passwordSaved, last}, quick (0: none),
 //   gameFolders {path, label, live, usable} (the one in use first), gameFolderFixed, assetsDir, boxCount, boxReady,
+//   firstStart (the first-start setup: no login has gone through yet, and no saved server keeps an account),
 //   addons (docs/addons.md): open (the panel shown: hs.LoginSet "addonsOpen"), available (links can be installed;
 //     else whyOff says why), link, inspecting, status,
 //     server (the picked server's name), suggestions {name ("" a server's suggestion), source, text, fromServer,
 //       required} (the picked server's offered add-ons: docs/addons.md "Suggested add-ons"),
 //     offer {name, kind, version, author, description, source, page, notes, key
-//     (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in words)},
+//     (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in words),
+//     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none)},
 //     rows {name, kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
 //     description, state, stateText, newVersion, caps, newCaps, modified, note, autoUpdate, signed, canUpdate,
 //     canRemove, canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")}.
@@ -523,10 +530,29 @@ int LoginScreen(lua_State* L) {
     return push_view(L, 1, [&v](auto& o) { emit_login(o, v); });
 }
 
-// hs.LoginSet(field, value): a field as the player edits it. "name", "host", "username", "password", "ui" (a pack's
-// id: the client switches to it at once, and a saved server keeps it at once), strings; "port", 1..65535; "remember", "savePassword", "music" (the
-// pre-game music, kept in hailstone.ini at once), booleans; "quick", the Characters list's row (0: none); "addonLink",
-// the add-on link field; "addonsOpen", the add-ons panel shown.
+// Hailstone: "host:port" typed or pasted in the address puts the port in its own field (as a server's website often
+// writes it). Only one colon with 1 to 5 digits after it, 1..65535, is split off; anything else (an IPv6 address, a
+// colon with no number yet) stays as typed.
+void split_host_port(std::string& host, int& port) {
+    const auto colon = host.find(':');
+    if (colon == std::string::npos || host.find(':', colon + 1) != std::string::npos) return;
+    const std::string_view digits = std::string_view(host).substr(colon + 1);
+    if (digits.empty() || digits.size() > 5) return;
+    int n = 0;
+    for (char c : digits) {
+        if (c < '0' || c > '9') return;
+        n = n * 10 + (c - '0');
+    }
+    if (n < 1 || n > 65535) return;
+    port = n;
+    host.resize(colon);
+}
+
+// hs.LoginSet(field, value): a field as the player edits it. "name", "host" (a "host:port" also sets the port),
+// "username", "password", "ui" (a pack's id: the client switches to it at once, and a saved server keeps it at once),
+// strings; "port", 1..65535; "remember", "savePassword", "music" (the pre-game music, kept in hailstone.ini at once),
+// booleans; "quick", the Characters list's row (0: none); "addonLink", the add-on link field; "addonsOpen", the
+// add-ons panel shown.
 int LoginSet(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.login || h.login->busy || plugin_window() || !h.trusted_ui) return 0; // (LoginScreen)
@@ -537,6 +563,7 @@ int LoginSet(lua_State* L) {
     else if (field == "host") {
         std::string s = text();
         std::erase_if(s, [](char c) { return c == ' ' || c == '\t'; }); // CharsNoBlank, as the client's field
+        split_host_port(s, v.port);
         v.host = std::move(s);
     } else if (field == "port") v.port = static_cast<int>(std::clamp<lua_Integer>(luaL_checkinteger(L, 2), 1, 65535));
     else if (field == "username") v.username = text();

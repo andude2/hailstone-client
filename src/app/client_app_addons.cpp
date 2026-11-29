@@ -389,6 +389,8 @@ void ClientApp::update_addons() {
         ov.older = o.older;
         ov.blocked = o.blocked;
         ov.caps = addon_access(o.manifest.kind, o.caps);
+        for (const auto& need : o.needs) ov.needs.push_back(need.text);
+        ov.needed_by = o.needed_by;
         v.offer = std::move(ov);
     }
 
@@ -471,6 +473,31 @@ void ClientApp::update_addons() {
         else if (consent == plugin::Consent::Unasked) row.note += " Your next visit asks whether it may run.";
     };
 
+    // The dependencies (docs/addons.md "Dependencies"): what an installed add-on still needs, and what needs it, said
+    // on its row (before a removal, too).
+    std::vector<AddonNode> present;
+    for (const auto& a : installed_for_notes)
+        if (a.kind == AddonKind::Script || a.kind == AddonKind::Plugin)
+            present.push_back({a.name, parse_version(a.version), {}});
+    for (const ManualAddon& m : manual_addons_) present.push_back({m.name, std::nullopt, {}});
+    auto dependency_note = [&](const InstalledAddon& addon) {
+        std::string note;
+        for (const auto& dep : addon.dependencies)
+            if (dep.required)
+                if (auto problem = addon_dependency_unmet(dep, present))
+                    note += " It " + addon_unmet_text(dep, *problem) + ", and does not start until it is.";
+        std::vector<std::string> by;
+        for (const auto& other : installed_for_notes)
+            for (const auto& dep : other.dependencies)
+                if (dep.required && same_name(dep.name, addon.name)) by.push_back(other.name);
+        if (!by.empty()) {
+            note += " Needed by ";
+            for (std::size_t i = 0; i < by.size(); ++i) note += (i ? ", " : "") + by[i];
+            note += ": they stop without it.";
+        }
+        return note;
+    };
+
     v.rows.clear();
     for (const AddonStatus& s : st.addons) {
         const InstalledAddon& a = s.addon;
@@ -493,6 +520,8 @@ void ClientApp::update_addons() {
         r.modified = s.modified;
         r.note = server_note(a.kind, a.name, a.caps);
         required_consent(r, a);
+        if (s.installed) r.note += dependency_note(a);
+        if (r.note.starts_with(' ')) r.note.erase(0, 1);
         r.auto_update = a.auto_update;
         r.managed = a.kind == AddonKind::Script && a.autoload;
         r.enabled = r.managed && a.enabled;
@@ -520,6 +549,8 @@ void ClientApp::update_addons() {
             r.caps = addon_access(a.kind, a.caps);
             r.note = server_note(a.kind, a.name, a.caps);
             required_consent(r, a);
+            r.note += dependency_note(a);
+            if (r.note.starts_with(' ')) r.note.erase(0, 1);
             r.auto_update = a.auto_update;
             r.managed = a.kind == AddonKind::Script && a.autoload;
             r.enabled = r.managed && a.enabled;

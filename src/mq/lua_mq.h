@@ -57,6 +57,12 @@ struct TextureCell {
 
 struct ScriptEnv {
     plugin::Hooks* hooks = nullptr;
+    // Why an add-on of this name may not start now, "" it may: a dependency it requires does not run
+    // (app/addon_dependency_gate.h). `fresh` is set when the player was not told already. Empty: nothing waits.
+    std::function<std::string(std::string_view name, bool& fresh)> start_blocked;
+    // An add-on that runs now, by name: its installed version, "" for one put in by hand; nullopt when none of that
+    // name runs (app/addon_dependency_gate.h; addon_version, mq.addon). Empty: none known.
+    std::function<std::optional<std::string>(std::string_view name)> addon_version;
     const plugin::Policy* policy = nullptr;
     const Registry* registry = nullptr;
     std::function<const Context&()> context;
@@ -96,6 +102,9 @@ struct ScriptEnv {
     // cell < 0 returns the animation's first frame (e.g. A_RecessedBox); cell >= 0 returns that grid cell
     // (e.g. A_DragItem cell = icon - 500). Empty in headless mode.
     std::function<std::optional<TextureCell>(std::string_view name, int cell)> texture_animation;
+    // A script has started (its name as /lua run took it, lower case): the client runs its <name>-AutoExec.cfg
+    // (app/autoexec.h). Null: nothing.
+    std::function<void(const std::string& script)> started;
     // How long a script may run without a chance to yield before it is stopped, in real time; 0: kRunawayMs (5 s).
     // Only tests set it, so a runaway is stopped in milliseconds.
     std::int64_t runaway_ms = 0;

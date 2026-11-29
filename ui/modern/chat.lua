@@ -70,9 +70,9 @@ local function state(slot)
 end
 
 local function update(slot, c)
-  -- (players' names as links: a click opens a tell; with Timestamps each line's time first; only the lines that
+  -- (players' names as links: a click opens a tell; with the tab's Timestamps each line's time first; only the lines that
   -- came since the last look, unless the window's lines changed otherwise)
-  local version, lines, reset, count = API.chat.Text(slot, c.version, true, ui.GetSetting("chat.timestamps"), true, true)
+  local version, lines, reset, count = API.chat.Text(slot, c.version, true, API.chat.Timestamps(slot), true, true)
   if version == c.version or not lines then return end
   c.version = version
   if reset then stml.UpdateLines(c, lines, C.chatText) else stml.AppendLines(c, lines, count, C.chatText) end
@@ -187,7 +187,7 @@ local function body(slot, c, w, x, y, width, height, s)
   local cb = C.chatBg -- (a light palette's: a dark page under the lines, whose colours are the player's user colours)
   if cb[4] > 0 then ui.DrawRectFilled(x + pad - 4 * s, oy - 2 * s, x + width - pad + 4 * s, oy + math.max(oh, 10) + 2 * s, cb[1], cb[2], cb[3], cb[4], 6 * s) end
   ui.SetCursorPos(x - wx + pad, oy - wy)
-  ui.PushChatFont(font)
+  ui.PushChatFont(font, API.chat.FontFace and API.chat.FontFace(slot) or nil) -- (the tab's own face, if any)
   ui.PushStyleColor(ui.Col.ChildBg, 0, 0, 0, 0)
   local selected = w.tabs[w.tab] or {}
   local scrollFlags = selected.scrollbar == false and ui.WindowFlags.NoScrollbar or 0

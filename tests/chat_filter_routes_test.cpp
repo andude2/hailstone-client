@@ -28,7 +28,9 @@ TEST_CASE("Chat filters: the extended colours 355..408 go to the extended channe
         CHECK(chat_channel_of_color(color) == destinations[index]);
     }
     CHECK(chat_channel_of_color(408) == 107);
-    CHECK(kChatChannelCount == 108);
+    CHECK(kChatChannelCount == 109);
+    CHECK(kChatChannelCode == 108); // no colour goes there: the plugins' and scripts' own lines do
+    for (int color = -300; color <= 1000; ++color) CHECK(chat_channel_of_color(color) != kChatChannelCode);
     CHECK(kChatUserColorCount == 153);
 }
 
@@ -56,6 +58,26 @@ TEST_CASE("Chat filters: every colour up to 354 goes to the channel GetChannelFr
     }
 }
 
+TEST_CASE("Chat filters: a stock server's DoT ticks (Chat::DotDamage) go to the extended Damage Over Time routes") {
+    // EQEmu's YOUR_HIT_DOT, OTHER_HIT_DOT and YOU_TAKE_DOT, all in colour 325, which by colour alone is Other.
+    CHECK(chat_channel_of_message(325, 9072) == 77);
+    CHECK(chat_channel_of_message(325, 13327) == 78);
+    CHECK(chat_channel_of_message(325, 12954) == 100);
+    // Any other string, and those strings in another colour, go by the colour.
+    CHECK(chat_channel_of_message(325, 0) == -1);
+    CHECK(chat_channel_of_message(325, 6688) == -1);
+    CHECK(chat_channel_of_message(283, 9072) == -1);
+    CHECK(chat_channel_of_message(376, 9072) == -1);
+    // Each route is a Damage Over Time item.
+    for (const int channel : {77, 78, 100}) {
+        CAPTURE(channel);
+        bool found = false;
+        for (const auto& item : chat_filter_items())
+            if (item.channel == channel) found = item.menu == ChatFilterMenu::DamageOverTime;
+        CHECK(found);
+    }
+}
+
 TEST_CASE("Chat filters: menu descriptors cover every destination and form an acyclic hierarchy") {
     std::array<int, kChatChannelCount> destinations{};
     for (const auto& item : chat_filter_items()) {
@@ -63,15 +85,22 @@ TEST_CASE("Chat filters: menu descriptors cover every destination and form an ac
         ++destinations[item.channel];
         if (item.channel >= 57) CHECK_FALSE(item.label.empty());
     }
-    // Every channel once but the unused 48, and the extended ones no extended colour reaches.
+    // Every channel once but the unused 48, and the extended ones no extended colour reaches. The plugins' and
+    // scripts' channel is reached by who wrote a line, not its colour.
     for (int channel = 0; channel < kChatChannelCount; ++channel) {
         CAPTURE(channel);
-        bool reached = channel < kChatChannelCountRoF2;
+        bool reached = channel < kChatChannelCountRoF2 || channel == kChatChannelCode;
         for (int color = 355; color <= 408 && !reached; ++color) reached = chat_channel_of_color(color) == channel;
         CHECK(destinations[static_cast<std::size_t>(channel)] == (channel == 48 || !reached ? 0 : 1));
     }
-    // The extended items are in Hailstone's own submenus only; the original menus keep their RoF2 items.
+    // The extended items are in Hailstone's own submenus only; the original menus keep their RoF2 items, and the
+    // Filters menu adds only Plugins and Scripts.
     for (const auto& item : chat_filter_items()) {
+        if (item.channel == kChatChannelCode) {
+            CHECK(item.menu == ChatFilterMenu::Filters);
+            CHECK(item.label == "Plugins and Scripts");
+            continue;
+        }
         const bool original_menu = item.menu == ChatFilterMenu::Filters || item.menu == ChatFilterMenu::ChatChannel ||
                                    item.menu == ChatFilterMenu::Melee || item.menu == ChatFilterMenu::Spells;
         CHECK(original_menu == (item.channel < kChatChannelCountRoF2));

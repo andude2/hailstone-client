@@ -3,16 +3,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <array>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <unordered_set>
@@ -24,7 +27,9 @@
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
 #include "core/binary_measurement.h"
+#include "core/frame_sections.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/process_serial.h"
 #include "game/targeting.h"
 #include "net/item_packets.h"
@@ -68,6 +73,7 @@ static_assert(HAILSTONE_CAP_READ == kCapRead && HAILSTONE_CAP_COMMANDS == kCapCo
               HAILSTONE_CAP_EVENTS == kCapEvents && HAILSTONE_CAP_UI == kCapUi && HAILSTONE_CAP_PACKETS == kCapPackets &&
               HAILSTONE_CAP_EXTEND == kCapExtend && HAILSTONE_CAP_LOGIN == kCapLogin && HAILSTONE_CAP_NET == kCapNet &&
               HAILSTONE_CAP_WEB == kCapWeb);
+static_assert(offsetof(HailstoneMapSpawn, flags) == 76 && sizeof(HailstoneMapSpawn) == 80);
 static_assert(offsetof(HailstoneMapPolicy, revision)==72 && offsetof(HailstoneMapPolicy, context)==80 &&
               offsetof(HailstoneMapPolicy, npc_find_mode)==88 && sizeof(HailstoneMapPolicy)==96);
 // The add-on service records' sizes as released (docs/plugins.md "Server add-on services"): a field moved or added
@@ -272,6 +278,9 @@ struct Loaded {
     void* lib = nullptr; // platform::load_library's
     PluginHostApi table{};
     Hooks::Owner owner = 0;
+    const char* imgui_section = nullptr; // "Plugin <name> imgui" (core/frame_sections.h), with its imgui hooks' time
+    // frame_section's rows, "Plugin <name>/<part>", by part (kMaxPluginSections of them; the rest share "(more)").
+    std::map<std::string, const char*, std::less<>> part_sections;
     std::vector<std::string> tlos;
     game::NameplateCanvasOwner nameplate_owner = 0;
     NativeNameplateFrame* nameplate_frame = nullptr;
@@ -287,6 +296,10 @@ struct Loaded {
     void (*remove_spawn)(std::uint32_t) = nullptr;
     int (*incoming_chat)(const char*, std::uint32_t) = nullptr;
     int (*filter_chat)(const char*, std::uint32_t) = nullptr;
+    // OnIncomingPluginScriptChat: the lines a plugin or script wrote (MQ's OnWriteChatColor); `in_plugin_script_chat`
+    // while it runs, so a line it writes there is not handed back to it.
+    int (*plugin_script_chat)(const char*, std::uint32_t) = nullptr;
+    bool in_plugin_script_chat = false;
     void (*update_imgui)() = nullptr;
     std::uint32_t built_abi = 0; // the ABI the plugin reported
     int (*packet)(int, int, HailstonePacket*) = nullptr;
@@ -616,7 +629,8 @@ public:
         copy_name(m.label, defaults.label);
         if (!run(h().map_spawn, &spawn, &m)) return std::nullopt;
         m.label[sizeof m.label - 1] = '\0';
-        return game::MapSpawnMark{m.color & 0xffffffu, std::clamp(m.layer, 0, 3), m.label};
+        const bool hover_label = m.size >= sizeof(m) && (m.flags & HAILSTONE_MAP_SPAWN_HOVER_LABEL) != 0;
+        return game::MapSpawnMark{m.color & 0xffffffu, std::clamp(m.layer, 0, 3), m.label, hover_label};
     }
     std::optional<std::string> combat_effect_label(const net::GameConnection&) const override {
         if (!l_ || !h().combat_effect_label) return std::nullopt;
@@ -905,6 +919,74 @@ void* h_imgui_context(void* h) {
     return l.host->env.imgui_context();
 }
 
+static_assert(HAILSTONE_UI_ICON_SPELL == static_cast<int>(UiIconKind::Spell));
+static_assert(HAILSTONE_UI_ICON_GEM == static_cast<int>(UiIconKind::Gem));
+
+// For the plugin's own ImGui drawing: so the same gate as imgui_context, which that drawing needs.
+int h_ui_icon(void* h, std::int32_t kind, std::int32_t icon, HailstoneUiImage* out) {
+    Loaded& l = Loaded::of(h);
+    if (!out || out->size < sizeof(HailstoneUiImage) || !l.can(kCapUi) || !l.imgui_compatible()) return 0;
+    if (!l.host->env.ui_icon) return 0;
+    if (kind != HAILSTONE_UI_ICON_SPELL && kind != HAILSTONE_UI_ICON_GEM) return 0;
+    const auto image = l.host->env.ui_icon(static_cast<UiIconKind>(kind), icon);
+    if (!image || !image->texture) return 0;
+    *out = {sizeof(HailstoneUiImage), image->texture, image->u0, image->v0, image->u1, image->v1};
+    return 1;
+}
+
+static_assert(HAILSTONE_UI_FONT_EQ == static_cast<int>(UiFontKind::Eq));
+
+void* h_ui_font(void* h, std::int32_t kind, std::int32_t index) {
+    Loaded& l = Loaded::of(h);
+    if (!l.can(kCapUi) || !l.imgui_compatible() || !l.host->env.ui_font) return nullptr;
+    if (kind != HAILSTONE_UI_FONT_EQ) return nullptr;
+    return l.host->env.ui_font(UiFontKind::Eq, index);
+}
+
+// The performance window's rows of a plugin's parts (h_frame_section): each name is kept for good
+// (core/frame_sections.h intern), so a plugin has this many.
+constexpr std::size_t kMaxPluginSections = 32;
+constexpr std::size_t kMaxPluginSectionName = 64;
+
+int h_frame_section(void* h, const char* name, float ms) {
+    Loaded& l = Loaded::of(h);
+    if (!name || !std::isfinite(ms) || ms < 0.0f) return 0;
+    std::size_t n = 0;
+    for (; n <= kMaxPluginSectionName && name[n]; ++n)
+        if (name[n] < 0x20 || name[n] > 0x7e) return 0;
+    if (n == 0 || n > kMaxPluginSectionName) return 0;
+    const std::string_view part(name, n);
+    auto it = l.part_sections.find(part);
+    if (it == l.part_sections.end()) {
+        const std::string_view key = l.part_sections.size() < kMaxPluginSections ? part : std::string_view("(more)");
+        it = l.part_sections.find(key);
+        if (it == l.part_sections.end()) {
+            std::string row(core::frame_sections::kPluginPrefix);
+            row.append(l.name).append("/").append(key);
+            it = l.part_sections.emplace(std::string(key), core::frame_sections::intern(row)).first;
+        }
+    }
+    core::frame_sections::add(it->second, std::min(ms, 60000.0f));
+    return 1;
+}
+
+int h_addon_version(void* h, const char* name, char* out, std::size_t out_size) {
+    const Loaded& l = Loaded::of(h);
+    if (!name || !l.host->env.addon_version) return 0;
+    // An add-on's name is at most 32 bytes (addon_name_ok): a longer or unterminated one names nothing.
+    std::size_t len = 0;
+    while (len <= 32 && name[len] != '\0') ++len;
+    if (len == 0 || len > 32) return 0;
+    const auto version = l.host->env.addon_version(std::string_view(name, len));
+    if (!version) return 0;
+    if (out && out_size > 0) {
+        const std::size_t n = std::min(version->size(), out_size - 1);
+        std::memcpy(out, version->data(), n);
+        out[n] = '\0';
+    }
+    return 1;
+}
+
 // ---- ABI 2: the server extension
 
 // A struct the plugin passes for the client to fill: it gets what both know (its `size`, the client's sizeof).
@@ -940,6 +1022,7 @@ HailstoneItem item_struct(const net::Item& it) {
     v.icon = it.icon;
     v.stack_count = it.stack_count;
     v.charges = it.charges;
+    v.base_value_copper = it.value;
     auto spell = [](std::int32_t id) { return id > 0 ? static_cast<std::uint32_t>(id) : 0u; };
     v.click_spell = spell(net::item_click_source(it).effects[net::kEffectClick].effect);
     v.scroll_spell = spell(it.effects[net::kEffectScroll].effect);
@@ -1878,6 +1961,7 @@ int h_get_spell(void* h, std::uint32_t id, HailstoneSpell* out) {
     v.skill = s->skill;
     v.is_skill = s->is_skill ? 1 : 0;
     v.gem_icon = static_cast<std::uint32_t>(s->gem_icon);
+    v.spell_icon = s->spell_icon;
     return give(out, v);
 }
 
@@ -3824,6 +3908,34 @@ std::size_t NativePlugins::bulk_buffers_for_test() const {
 }
 
 namespace {
+// Hailstone's own cleanup of cache/plugins: every build or update of a plugin is copied there under its own name
+// (<16 hex of its SHA-256>_<file name>, as load() names it), and none was ever removed. Once `keep` is loaded, the
+// copies of the same file name with another hash go. One another running Hailstone (a box set's window) has loaded is
+// safe to remove on POSIX, which keeps the file it mapped; Windows refuses to remove a loaded DLL, and the failure is
+// ignored, so that copy goes at a later load. Only regular files of that exact form, never anything else in the folder.
+std::size_t remove_other_copies(const fs::path& keep) {
+    constexpr std::size_t kHexLength = 16;
+    const std::u8string own = keep.filename().u8string();
+    if (own.size() <= kHexLength + 1 || own[kHexLength] != u8'_') return 0;
+    const std::u8string_view file_name = std::u8string_view(own).substr(kHexLength + 1);
+    auto is_hex = [](char8_t c) { return (c >= u8'0' && c <= u8'9') || (c >= u8'a' && c <= u8'f'); };
+    std::size_t removed = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(keep.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::u8string name = it->path().filename().u8string();
+        if (name == own || name.size() != own.size() || name[kHexLength] != u8'_' ||
+            std::u8string_view(name).substr(kHexLength + 1) != file_name ||
+            !std::all_of(name.begin(), name.begin() + kHexLength, is_hex))
+            continue;
+        std::error_code status_ec;
+        if (!it->is_regular_file(status_ec) || it->is_symlink(status_ec)) continue;
+        std::error_code remove_ec;
+        if (fs::remove(it->path(), remove_ec)) ++removed;
+        else if (remove_ec) log::debug("plugin cache: {} stays: {}", path_utf8(it->path()), remove_ec.message());
+    }
+    return removed;
+}
+
 // Takes a plugin out of the client: its ShutdownPlugin (when `shutdown`), everything it registered, then its library.
 void discard(NativePlugins::Impl& m, std::unique_ptr<Loaded> l, bool shutdown) {
     l->unload_pending = true; l->active = false;
@@ -3891,6 +4003,11 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
             return refuse(name + " is not loaded: you did not allow it on this server", false);
         }
     }
+    if (m.env.start_blocked) {
+        bool fresh = false;
+        if (std::string waits = m.env.start_blocked(name, fresh); !waits.empty())
+            return refuse(name + " waits: it " + waits, fresh || asker != Asker::Rules);
+    }
 
     // Load a copy of the bytes that were hashed. Never rewritten in place: another Hailstone (a box set's other
     // windows) may have this very file loaded, and changing its bytes under it crashes it. One with the right bytes
@@ -3916,6 +4033,8 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     std::string load_error;
     p.lib = platform::load_library(copy, &load_error);
     if (!p.lib) return refuse(std::format("{} did not load: {}", name, load_error));
+    if (const std::size_t removed = remove_other_copies(copy))
+        log::info("plugin {}: removed {} copies of its earlier builds from the plugin cache", name, removed);
     auto abi = sdk_symbol<std::uint32_t (*)()>(p.lib, "abi");
     auto set_host = sdk_symbol<void (*)(const PluginHostApi*)>(p.lib, "set_host");
     if (!abi || !set_host) {
@@ -3923,11 +4042,16 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         return refuse(name +
                       " is not a Hailstone plugin (no hailstone_plugin_abi / hailstone_plugin_set_host; use HAILSTONE_PLUGIN)");
     }
-    // Older ABIs load (the tables only grow at their end); a newer one needs a newer client.
+    // Upstream ABIs 1 through 4 keep their table offsets. The old local ABI 5 occupied the
+    // offsets upstream later added to ABI 4, so a rebuild is required.
     std::uint32_t got = 0;
     if (!guarded(p, "hailstone_plugin_abi", [&] { got = abi(); return true; })) {
         platform::unload_library(p.lib);
         return refuse(name + " failed while reporting its SDK ABI");
+    }
+    if (got == 5) {
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 6 SDK", name));
     }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
@@ -3945,6 +4069,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.remove_spawn = symbol<void (*)(std::uint32_t)>(p.lib, "OnRemoveSpawn");
     p.incoming_chat = symbol<int (*)(const char*, std::uint32_t)>(p.lib, "OnIncomingChat");
     p.filter_chat = symbol<int (*)(const char*, std::uint32_t)>(p.lib, "OnFilterChat");
+    p.plugin_script_chat = symbol<int (*)(const char*, std::uint32_t)>(p.lib, "OnIncomingPluginScriptChat");
     p.update_imgui = symbol<void (*)()>(p.lib, "OnUpdateImGui");
     if (p.update_imgui && !p.imgui_compatible())
         log::warn("plugin {}: built for plugin ABI {}, before Dear ImGui 1.92 (ABI 4); its OnUpdateImGui is not called",
@@ -4083,7 +4208,11 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.world_placement_get = main_only<h_world_placement_get>;
     p.table.world_placement_cancel = main_only<h_world_placement_cancel>;
     p.table.write_chat_group = main_only<h_write_chat_group>;
-    // ABI 5: this branch's own calls, appended after upstream's table so its layout never moves.
+    p.table.ui_icon = main_only<h_ui_icon>;
+    p.table.ui_font = main_only<h_ui_font>;
+    p.table.frame_section = main_only<h_frame_section>;
+    p.table.addon_version = main_only<h_addon_version>;
+    // ABI 6: this branch's own calls, appended after upstream's table so its layout never moves.
     p.table.get_loot_data_bulk = main_only<h_get_loot_data_bulk>;
     p.table.loot_corpse = main_only<h_loot_corpse>;
     p.table.loot_item = main_only<h_loot_item>;
@@ -4127,18 +4256,31 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
             p.denied("OnAddSpawn / OnRemoveSpawn", kCapRead);
         }
     }
-    if (p.incoming_chat || p.filter_chat) {
+    if (p.incoming_chat || p.filter_chat || p.plugin_script_chat) {
         if (p.can(kCapEvents)) {
             hooks.on_chat(p.owner, scoped([lp](ChatLine& line) {
-                // A line a script or plugin wrote is not incoming chat (MQ's own lines go to OnWriteChatColor, not
-                // here): a plugin that acts on "Bob tells you, ..." would act on whatever another add-on printed.
-                if (!lp->can(kCapEvents) || line.from_code) return Flow::Continue;
+                if (!lp->can(kCapEvents)) return Flow::Continue;
+                // A line a script or plugin wrote is not incoming chat: a plugin that acts on "Bob tells you, ..."
+                // would act on whatever another add-on printed. It goes to OnIncomingPluginScriptChat instead, as
+                // MQ's own lines go to OnWriteChatColor: the plugin's own lines too, as there, but not one it writes
+                // from inside that call. Its colour codes are kept; it cannot be hidden.
+                if (line.from_code) {
+                    if (lp->plugin_script_chat && !lp->in_plugin_script_chat) {
+                        lp->in_plugin_script_chat = true;
+                        struct Done {
+                            bool& flag;
+                            ~Done() { flag = false; }
+                        } done{lp->in_plugin_script_chat};
+                        lp->plugin_script_chat(line.text.c_str(), line.color);
+                    }
+                    return Flow::Continue;
+                }
                 if (lp->incoming_chat) lp->incoming_chat(line.text.c_str(), line.color);
                 if (lp->filter_chat && lp->filter_chat(line.text.c_str(), line.color)) return Flow::Drop;
                 return Flow::Continue;
             }));
         } else {
-            p.denied("OnIncomingChat", kCapEvents);
+            p.denied(p.incoming_chat || p.filter_chat ? "OnIncomingChat" : "OnIncomingPluginScriptChat", kCapEvents);
         }
     }
     if (p.packet) {
@@ -4219,6 +4361,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     }
     m.say(std::format("[Plugin] {} loaded ({})", name, caps_text(caps)), zone_policy, notice_subject(name));
     log::info("plugin {} loaded from {} (sha256 {}, caps {})", name, file->string(), to_hex(hash), caps_text(caps));
+    if (m.env.loaded) m.env.loaded(name);
     return true;
 }
 
@@ -4486,6 +4629,9 @@ void NativePlugins::imgui() {
     for (std::size_t i = 0; i < impl_->loaded.size(); ++i) {
         Loaded& l = *impl_->loaded[i];
         if (!l.update_imgui || !l.can(kCapUi) || !l.imgui_compatible()) continue;
+        if (!l.imgui_section)
+            l.imgui_section = core::frame_sections::named(core::frame_sections::kPluginPrefix, l.name, "imgui");
+        core::frame_sections::Timed timed(l.imgui_section);
         guarded(l, "OnUpdateImGui", [&] { l.update_imgui(); });
     }
 }

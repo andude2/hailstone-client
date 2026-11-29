@@ -243,6 +243,14 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             if (roots) return fail(error, where + " repeats " + std::string(f[0]));
             roots = parse_addon_tlo_list(rest_of(line, f[0]));
             if (!roots) return fail(error, where + " has a bad " + std::string(f[0]));
+        } else if (f[0] == "requires" || f[0] == "wants") {
+            auto dep = parse_addon_dependency(rest_of(line, f[0]), f[0] == "requires");
+            if (!dep) return fail(error, where + " has a bad " + std::string(f[0]));
+            for (const auto& d : m.dependencies)
+                if (iequals(d.name, dep->name)) return fail(error, where + " names " + dep->name + " again");
+            if (m.dependencies.size() >= kMaxAddonDependencies)
+                return fail(error, "the add-on's manifest names too many other add-ons");
+            m.dependencies.push_back(std::move(*dep));
         } else if (f[0] == "notes") {
             if (f.size() != 2 || !web_address(f[1])) return fail(error, where + " has a bad notes address");
             m.notes = std::string(f[1]);
@@ -291,6 +299,11 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
     if (m.kind == AddonKind::Upscaler && !m.caps.empty())
         return fail(error, "an upscaler asks for no capabilities (caps none)");
     if (m.kind == AddonKind::Ui && !m.caps.empty()) return fail(error, "a UI pack asks for no capabilities (caps none)");
+    if (!m.dependencies.empty() && m.kind != AddonKind::Script && m.kind != AddonKind::Plugin)
+        return fail(error, "only a script or a plugin names other add-ons (requires, wants)");
+    for (const auto& d : m.dependencies)
+        if (have_name && iequals(d.name, m.name)) return fail(error, "the add-on's manifest names itself in " +
+                                                                         std::string(d.required ? "requires" : "wants"));
     if (key && !signature) return fail(error, "the add-on's manifest has a key but no signature");
     if (signature && !key) return fail(error, "the add-on's manifest is signed but does not give its key");
     if (key) {

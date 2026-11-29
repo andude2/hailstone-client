@@ -484,7 +484,8 @@ void ClientApp::update_player(float dt) {
     }
     // The widening follows the ticks, but a value below 70 (a sudden reset too) drops it at once.
     if (!conn_ || game::drunkenness_fov_offset(conn_->drunkenness()) == 0.0f) drunk_fov_offset_ = 0.0f;
-    camera_.fov_offset_units = drunk_fov_offset_;
+    // Hailstone's Screen Effects (game/accessibility.h) tones the warp down; the first-person switch at 70 stays.
+    camera_.fov_offset_units = drunk_fov_offset_ * game::screen_effect_scale(accessibility_.screen_effects);
     // Behind the loading screen (zone_settle_) the keys and the pad do not reach the world.
     bool keys = !ui_.wants_keyboard() && !zone_settling();
     const auto& in = window_.input();
@@ -755,9 +756,12 @@ void ClientApp::update_player(float dt) {
             nf.now = nav_now;
             nf.can_move = !conn_->interface_locked() && !conn_->player_status().dead &&
                           (stand == net::kStandStanding || stand == net::kStandCrouching);
+            nf.sitting = !conn_->interface_locked() && !conn_->player_status().dead && stand == net::kStandSitting;
             nf.player_input = player_moved;
             nf.height = floor_offset_;
             nf.swimming = motion_body_wet_ >= 5;
+            if (const game::Spawn* me = conn_->world().player())
+                nf.levitating = me->local_fly_mode == 2 || me->local_fly_mode == 5; // (its own movement's mode)
             nf.head_under = assets::is_water_type(motion_head_wet_);
             nf.air = movement_.max_air_supply() > 0
                          ? std::clamp(static_cast<float>(movement_.air_supply()) / static_cast<float>(movement_.max_air_supply()),
@@ -893,6 +897,7 @@ void ClientApp::update_player(float dt) {
         // so the walk keeps the movement rules. The player's own turn, move or strafe keys end it, as they end /follow.
         if (nav_ && !conn_->eye_id()) {
             nav::SteerOutput steer = nav_->frame(nf);
+            if (steer.stand) conn_->sit_toggle(); // (only ever asked while sitting: it stands up)
             if (steer.active) {
                 yaw_ = steer.yaw;
                 mk.forward = steer.forward;
@@ -1064,7 +1069,7 @@ void ClientApp::update_player(float dt) {
             conn_->set_player_motion(body.feet + glm::vec3(0, 0, local_body_height_),
                                      game::yaw_to_heading(local_body_yaw_), body.velocity, body.moving);
             conn_->set_air_supply(local_body_movement_->air_supply());
-            conn_->set_player_body_wet(body.body_wet);
+            conn_->set_player_environment(body.feet_wet, body.body_wet, body.fly_mode);
             conn_->set_standing_on(local_body_movement_->standing_on());
             if (actor_renderer_)
                 actor_renderer_->set_player_motion({true, body.velocity, body.speed_run, body.feet_wet, body.body_wet,
@@ -1140,7 +1145,7 @@ void ClientApp::update_player(float dt) {
         if (frame.follow_off && conn_->follow_target() && (!follow_assist_strafed_ || player_moved) &&
             (!enhanced_profile || (enhanced_profile->flags & game::FollowCancelOnMove))) conn_->stop_follow(true);
         motion_body_wet_ = frame.body_wet;
-        if (!local_body_movement_) conn_->set_player_body_wet(frame.body_wet);
+        if (!local_body_movement_) conn_->set_player_environment(frame.feet_wet, frame.body_wet, frame.fly_mode);
         if (actor_renderer_ && !local_body_movement_)
             actor_renderer_->set_player_motion({true, frame.velocity, frame.speed_run, frame.feet_wet, frame.body_wet,
                                                 frame.speed_heading, conn_->auto_attack(),

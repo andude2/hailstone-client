@@ -177,6 +177,26 @@ TEST_CASE("hs.LoginSet and hs.LoginDo: the fields change, and the buttons ask th
     CHECK(v.host == "10.0.0.1"); // no blanks, as the client's field
     CHECK(v.port == 65535);
     CHECK(v.name == "Gamma");
+    // "host:port" typed or pasted in the address puts the port in its field; anything else stays as typed.
+    ui("hs.LoginSet('host', 'login.example.com:5999')");
+    CHECK(v.host == "login.example.com");
+    CHECK(v.port == 5999);
+    for (const char* kept : {"login.example.com:", "login.example.com:70000", "login.example.com:59a", "::1:5999",
+                             "login.example.com:123456"}) {
+        INFO(kept);
+        ui(std::string("hs.LoginSet('host', '") + kept + "')");
+        CHECK(v.host == kept);
+        CHECK(v.port == 5999);
+    }
+    ui("hs.LoginSet('host', '10.0.0.1') hs.LoginSet('port', 65535)");
+    // An error's kind reaches the script with its text (the screen offers the fix beside it); a line that is not an
+    // error has none.
+    v.status = {"No server answered.", true, "connect"};
+    CHECK(ui("local s = hs.LoginScreen().status return s.text .. '|' .. s.kind .. '|' .. tostring(s.error)") ==
+          "No server answered.|connect|true");
+    v.status = {"Connecting...", false, "connect"};
+    CHECK(ui("return '[' .. hs.LoginScreen().status.kind .. ']'") == "[]");
+    v.status = {};
     ui("hs.LoginSet('ui', 'modern') hs.LoginSet('ui', 'nonesuch')");
     CHECK(v.ui == "modern"); // only a pack the client has
     ui("hs.LoginSet('music', false)");
@@ -867,9 +887,13 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     offer.blocked = "needs Hailstone 9.0.0 or newer";
     offer.caps = {"read the game state"};
     offer.autoload = true;
+    offer.needs = {"Needs buffcore: installed.", "Can use mapmarks: offered after this one, from owner/mapmarks."};
+    offer.needed_by = "app";
     v.addons.offer = offer;
     CHECK(ui("return hs.LoginScreen().addons.offer.blocked") == "needs Hailstone 9.0.0 or newer");
     CHECK(ui("return hs.LoginScreen().addons.offer.autoload") == "true");
+    CHECK(ui("local o = hs.LoginScreen().addons.offer return #o.needs .. ' ' .. o.needs[1] .. ' ' .. o.neededBy") ==
+          "2 Needs buffcore: installed. app");
     CHECK(ui("return hs.LoginDo('addonInstall')") == "false");
     v.addons.offer->blocked.clear();
     CHECK(ui("return hs.LoginDo('addonInstall')") == "true");

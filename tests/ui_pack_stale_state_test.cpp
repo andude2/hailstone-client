@@ -314,6 +314,42 @@ TEST_CASE("UI packs (modern): a right click slid off a spell gem forgets nothing
     CHECK(r.no_errors());
 }
 
+TEST_CASE("UI packs: a spell gem hover shows its recast and updates until the gem is ready") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        PackRig r(pack);
+        lua_pushlightuserdata(r.L, &r);
+        lua_setglobal(r.L, "testSpellIcon");
+        r.run(R"lua(
+fake.shown.CastSpellWnd = true
+ui.SetSetting("hud.pos.CastSpellWnd", "700,200")
+fake.recast = 61001
+hs.GemInfo = function(_, id, info)
+  info.shown = id == 'CSPW_Spell0'
+  if info.shown then
+    info.tex, info.tooltip, info.left = testSpellIcon, 'Courage', fake.recast
+  end
+  return info
+end
+local setTooltip = ui.SetTooltip
+ui.SetTooltip = function(text)
+  if text:match('^Courage') then gemTooltip = text end
+  return setTooltip(text)
+end
+)lua");
+        r.s->frames(3);
+        r.mouse_to(r.centre(std::string_view(pack) == "modern" ? "##CSPW_Spell0" : "##gem"));
+        CHECK(r.truth("gemTooltip == 'Courage\\nRecast in 1m 02s'"));
+        r.run("fake.recast = 1");
+        r.s->frames(2);
+        CHECK(r.truth("gemTooltip == 'Courage\\nRecast in 1s'"));
+        r.run("fake.recast = 0");
+        r.s->frames(2);
+        CHECK(r.truth("gemTooltip == 'Courage'"));
+        CHECK(r.no_errors());
+    }
+}
+
 TEST_CASE("UI packs (modern): held spell gem display stays only when released over it") {
     PackRig r("modern");
     r.run(kGems);

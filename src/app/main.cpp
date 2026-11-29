@@ -18,6 +18,7 @@
 
 #include "app/client_app.h"
 #include "app/display_flags.h"
+#include "app/frame_bench.h"
 #include "app/frame_pace.h"
 #include "app/terrain_cache.h"
 #include "app/update_install.h"
@@ -76,12 +77,15 @@
 #include "core/ini_file.h"
 #include "ui/imgui_layer.h"
 #include "ui/item_windows.h"
+#include "ui/ui_textures.h"
 
 namespace {
 
 struct Options {
     bool validation = false;
     int frames = 0; // stop after this many frames; 0 runs until closed
+    int bench_frames = 0;       // --bench: frames timed once the scene settles, then logged (app/frame_bench.h)
+    double bench_settle = -1.0; // --bench-settle: seconds ready before timing (< 0: the viewer 2, the client 10)
     std::string game_dir;
     std::string classic_dir;
     std::string zone;
@@ -347,12 +351,16 @@ void usage() {
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
         "                     density and opacity\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
-        "                     client-chat or client-chat-expanded\n"
+        "                     client-chat, client-chat-expanded, or hotbar-manager\n"
         "  --ui-scale S       UI scale (default: the display's content scale)\n"
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
         "  --validation       enable the Vulkan validation layer\n"
         "  --frames N         exit after N frames; the log then gives the mean frame time\n"
-        "  --no-vsync         present without waiting for the display (measuring frame times)\n"
+        "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
+        "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
+        "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
+        "  --no-vsync         present without waiting for the display (measuring frame times; the client: for\n"
+        "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
         "                     that match from run to run: the wind, water and sky at the same moment)\n"
         "  --fly X Y Z        viewer: the camera flies X Y Z units a second (with --frame-dt, frame N of one run\n"
@@ -386,6 +394,12 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--frames")) {
             need(1);
             o.frames = std::atoi(argv[++i]);
+        } else if (arg("--bench")) {
+            need(1);
+            o.bench_frames = std::max(0, std::atoi(argv[++i]));
+        } else if (arg("--bench-settle")) {
+            need(1);
+            o.bench_settle = std::max(0.0, std::atof(argv[++i]));
         } else if (arg("--game-dir")) {
             need(1);
             o.game_dir = argv[++i];
@@ -793,7 +807,7 @@ int main(int argc, char** argv) {
     std::filesystem::path log_written;
     try {
         Options opts = parse_args(argc, argv);
-        error_dialog = opts.frames == 0 && opts.screenshot.empty();
+        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty();
         // The data folder (platform/paths.h) is the Hailstone folder itself. One that cannot hold the settings (a
         // read-only folder, an EverQuest folder) stops the start with a message: nothing is ever written elsewhere.
         if (std::string problem = platform::data_dir_problem(); !problem.empty()) {
@@ -865,7 +879,9 @@ int main(int argc, char** argv) {
             // (update_at_start_allowed); the next start without a ticket finishes what update_at_start would do.
             // A box set's other windows leave updates and add-ons to the first window, which waits for them to quit
             // before it installs (app/updater.h kBoxChildArg).
-            c.updates = opts.drive_file.empty() && app::run_has_updates(opts.frames, !opts.screenshot.empty(), opts.box_child);
+            c.updates =
+                opts.drive_file.empty() &&
+                app::run_has_updates(opts.frames + opts.bench_frames, !opts.screenshot.empty(), opts.box_child);
             c.box_child = opts.box_child;
             // While it runs, a player's run (a box set's window too) holds a claim on the folder: no other Hailstone
             // installs or rolls back an update under it (app/update_install.h claim_running).
@@ -888,6 +904,8 @@ int main(int argc, char** argv) {
             c.classic_dir = opts.classic_dir;
             c.validation = opts.validation;
             c.frames = opts.frames;
+            c.bench_frames = opts.bench_frames;
+            c.bench_settle = opts.bench_settle < 0.0 ? 10.0 : opts.bench_settle;
             c.screenshot = opts.screenshot;
             c.screenshot_generated = opts.screenshot_generated;
             c.ui_scale = opts.ui_scale;
@@ -959,7 +977,12 @@ int main(int argc, char** argv) {
                       zone->bounds_max.x, zone->bounds_max.y, zone->bounds_max.z);
         }
 
-        platform::Window window({});
+        platform::WindowDesc window_desc;
+        if (opts.ui_demo && opts.window_size_given) {
+            window_desc.width = opts.window_width;
+            window_desc.height = opts.window_height;
+        }
+        platform::Window window(window_desc);
         app::apply_window_icon(window);
         render::VkContext vk(window, opts.validation, render::load_upscaler_setting(opts.upscaler_name, platform::upscalers_dir(),
                                                                                  platform::cache_dir() / "upscalers"));
@@ -1185,10 +1208,15 @@ int main(int argc, char** argv) {
         // Item icons for the demo's items screen; destroyed before the ImGui layer.
         std::unique_ptr<GameDir> icon_game;
         std::unique_ptr<ui::ItemIconCache> item_icons;
+        std::unique_ptr<ui::UiTextures> hotbar_textures;
         if (ui_demo && !opts.game_dir.empty()) {
             icon_game = std::make_unique<GameDir>(open_game_dir(opts.game_dir, opts.classic_dir));
             item_icons = std::make_unique<ui::ItemIconCache>(vk, *icon_game);
             ui_demo->set_item_icons(item_icons.get());
+            if (ui_demo->hotbar_demo()) {
+                hotbar_textures = std::make_unique<ui::UiTextures>(vk, *icon_game);
+                ui_demo->set_hotbar_textures(hotbar_textures.get());
+            }
         }
 
         // The zone's ambient sounds and music at the camera (audio/), the viewer's --time as the time of day.
@@ -1216,6 +1244,7 @@ int main(int argc, char** argv) {
         // --gpu-timing: each pass's GPU time summed over the timed frames read back, in the order first seen.
         std::vector<std::pair<const char*, double>> gpu_totals;
         std::uint64_t gpu_serial = vk.gpu_sections_serial(), gpu_frames = 0;
+        app::FrameBench bench(opts.bench_frames, opts.bench_settle < 0.0 ? 2.0 : opts.bench_settle);
         for (int frame = 0; window.poll_events(); ++frame) {
             if (opts.frames && frame == timed_from) timed_start = std::chrono::steady_clock::now();
             if (opts.frames && frame >= opts.frames) {
@@ -1261,6 +1290,11 @@ int main(int argc, char** argv) {
             float dt = std::chrono::duration<float>(now - last).count();
             last = now;
             double t = std::chrono::duration<double>(now - start).count();
+            // The viewer's zone is loaded before the loop: ready from the first frame (whose time is the load's).
+            if (bench.add(frame > 0, t, dt * 1000.0f)) {
+                log::info("{}", app::bench_line(opts.zone, app::bench_stats(bench.times()), app::bench_memory(vk)));
+                break;
+            }
             if (opts.frame_dt > 0.0f) {
                 dt = opts.frame_dt;
                 t = frame * static_cast<double>(opts.frame_dt);
@@ -1268,14 +1302,15 @@ int main(int argc, char** argv) {
             // While the camera is being dragged the UI must not take the mouse.
             // A timed run (--frames: a test, a screenshot) takes no input: what the person at the computer types or
             // moves while the window has the focus would move the camera.
-            if (!opts.frames) update_camera(camera, window, dt, !ui_mouse || window.input().right_button, !ui_keys);
+            if (!opts.frames && !opts.bench_frames)
+                update_camera(camera, window, dt, !ui_mouse || window.input().right_button, !ui_keys);
             camera.position += opts.fly * dt;
             camera.yaw += glm::radians(opts.pan) * dt;
 
             if (ui_layer) {
                 ui_layer->new_frame();
                 ui_demo->draw({dt, opts.zone, camera.position.x, camera.position.y, camera.position.z,
-                               glm::degrees(camera.yaw)});
+                               glm::degrees(camera.yaw), &window.input()});
                 if (ui_demo->quit_requested()) break;
             }
 

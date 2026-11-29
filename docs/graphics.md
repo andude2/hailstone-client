@@ -99,7 +99,7 @@ submission/presentation and PNG readback (winding, blending, depth occlusion, li
 1. `begin_frame_commands` starts the frame; the shadow cascades are drawn (`begin_shadow_cascade` ..
    `end_shadow_cascade`, depth only); `begin_scene` begins the scene target. Colour is RGBA16F, multisampled when
    `display.msaa` > 1. Depth has the same sample count: D32_SFLOAT, else D32_SFLOAT_S8_UINT or D24_UNORM_S8_UINT
-   (`separateDepthStencilLayouts` is required). `begin_frame` is the two together, for callers without shadows.
+   (`separateDepthStencilLayouts` is required; "Forcing the GPU fallbacks" below). `begin_frame` is the two together, for callers without shadows.
 2. `begin_overlay` resolves the scene (colour, and depth's sample 0), then draws:
    - the ambient occlusion (`shaders/ao.frag`, R8) when the frame gave `set_ao_view`;
    - the bloom (`draw_bloom`): six half-size RGBA16F levels, 13-tap `shaders/bloom_down.frag` down (Karis-weighted on
@@ -109,6 +109,35 @@ submission/presentation and PNG readback (winding, blending, depth occlusion, li
 
    Rendering stays open on the swapchain image for the UI (`ui::ImGuiLayer::render`).
 3. `end_frame` presents (and calls `begin_overlay` if nothing did).
+
+#### The frame: forcing the GPU fallbacks
+
+Some paths run only on a GPU that lacks something: a depth format with stencil, host memory that is not coherent, no
+BC textures. `HAILSTONE_GPU_FALLBACKS` (a developer setting, unset for players; `render/gpu_fallbacks.h`) makes
+`VkContext` take them on any GPU. It changes only what the context reports or chooses, so the renderers run the code
+a weaker GPU would run. Its words, separated by commas or spaces:
+
+| Word | What is forced | What it cannot show |
+| --- | --- | --- |
+| `depth-stencil` | The depth format a GPU without a sampleable D32_SFLOAT attachment takes: D32_SFLOAT_S8_UINT, else D24_UNORM_S8_UINT. | |
+| `depth-d24` | D24_UNORM_S8_UINT alone. | AMD's desktop GPUs have none: the log says it cannot be forced, and the normal choice (or `depth-stencil`'s, when also given) stands. |
+| `non-coherent` | VMA is shown every memory type without HOST_COHERENT, so it aligns host-visible allocations to `nonCoherentAtomSize` and every `vmaFlushAllocation` and `vmaInvalidateAllocation` calls the driver. | The memory stays coherent: a missing flush draws no wrong pixel, and the validation layers check the flush calls, not whether one is missing. |
+| `shadow-d16` | Shadow maps in D16_UNORM, as on a GPU without linearly filtered D32_SFLOAT. | |
+| `no-bc` | `DeviceCaps::bc_textures` off: BC textures are decoded to RGBA8 on the CPU. | |
+| `no-mip-blit` | `DeviceCaps::srgb_mip_blit` off: colour mip chains are built on the CPU. | |
+| `no-update-after-bind` | `DeviceCaps::update_after_bind` off: the texture arrays' plain sets and their lower limits. | |
+| `no-independent-blend` | `DeviceCaps::independent_blend` off: no scene motion or reactive mask beside the colour. | |
+| `all` | Every word above but `depth-d24`. | |
+
+The log names what is forced (`GPU fallbacks forced: ...`) and the depth format taken. Draw them under the validation
+layers with the zone viewer, for example:
+
+```sh
+HAILSTONE_GPU_FALLBACKS=depth-stencil SDL_VIDEO_DRIVER=offscreen \
+  build/hailstone/hailstone --zone qeytoqrg --frames 300 --validation --game-dir "$EQ_GAME_DIR"
+```
+
+The nightly run does this for each word (docs/ci.md "Nightly GPU fallbacks").
 
 #### The frame: viewport rectangle
 
@@ -1343,7 +1372,8 @@ The modern lighting's `WeatherLook`:
   `render::set_weather`.
 - **Per zone:** entering another zone restarts the look dry with a clear sky; a storm does not follow the player.
 - **Lightning:** a strike (`render::lightning_flash`) flickers three times over a faint half-second afterglow, lighting
-  the sky, clouds, ambient and haze.
+  the sky, clouds, ambient and haze. Screen Effects (docs/dev-ui.md "Accessibility") scales the flash; 0 % leaves the
+  thunder and no light.
 - **Viewer:** `--weather rain|snow N` shows it already settled, the particles falling for the last 30 s.
 
 #### Weather: puddles
@@ -2487,7 +2517,7 @@ display options):
 
 | Option | Key | Default | What it does |
 |---|---|---|---|
-| `plate_font_face` | `display.plate_font_face` | empty | A system font family (as /fontface lists them); empty or not found: the UI's font. |
+| `plate_font_face` | `display.plate_font_face` | empty | A font family as /fontface lists them (the system's and Hailstone's own `fonts/`); empty or not found: the UI's font. |
 | `plate_font_size` | `display.plate_font_size` | 15 | Points at 100 % UI scale, 8 to 48. |
 | `plate_font_bold` | `display.plate_font_bold` | 0 | The face's bold file; a face with none is struck twice, a pixel apart. |
 | `plate_edge` | `display.plate_edge` | 0 | 0 drop shadow one pixel down and right, 1 dark outline all round, 2 none. |
@@ -2652,7 +2682,7 @@ labels.
 | `display.resolution` | WxH | the desktop's | fullscreen mode (the display's closest); in a window, the Options window's Resolution sets the window's size |
 | `display.vsync` | off, on, adaptive | on | present mode: immediate (else mailbox), FIFO, FIFO relaxed; FIFO when the surface lacks one |
 | `display.max_fps` | -1, 0, 10 .. 1000 | 0 | frame cap; 0 none, -1 Auto (note 3) |
-| `display.background_fps` | -1, 0, 1 .. 1000 | 0 | frame cap while another window has the focus (note 4) |
+| `display.background_fps` | -1, 0, 1 .. 1000 | 30 | frame cap while another window has the focus (note 4) |
 | `display.flora_distance` | units, 400 .. 1200 | 400 | how far flora is drawn (Radial flora) |
 | `display.grass_density` | percent, 25 .. 300 | 100 | how thick Hailstone's lawn grows (`render::lawn_lod_blades`) |
 | `display.zone_flora` | on, off | on | Hailstone's flora for zones with a rules file (Zone flora); zone load |
@@ -2686,12 +2716,14 @@ labels.
    - The wait is `platform::precise_sleep_until`: the system's sleep (on Windows a high-resolution waitable timer) to
      1 ms before the deadline (0.5 ms on POSIX; 16 ms on Windows without such timers, before 10 1803), then a spin
      that yields between looks at the clock.
-4. `display.background_fps`: 0 as `display.max_fps`; -1 nothing drawn (the Options window's "0"). Below 10 the loop
-   runs on at 10 a second (the game clock catches up at most 250 ms a frame) and draws only that many frames, or none
-   (`app/frame_pace.h`); a frame not drawn is run as a minimised window's is. A minimised window runs at 10 a second
-   whatever this and `display.max_fps` say.
+4. `display.background_fps`: 0 as `display.max_fps`; -1 nothing drawn (the Options window's "0"). Below 30 the loop
+   runs on at 30 a second (the game clock catches up at most 250 ms a frame) and draws only that many frames, or none
+   (`app/frame_pace.h`); a frame not drawn is run as a minimised window's is. A minimised window runs at 30 a second
+   whatever this and `display.max_fps` say. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
+   box set's background windows run theirs at least 30 times a second.
 5. `display.texture_folder`: indexed at start, its files read as each zone loads. Set by the Options window's
-   Textures section, the login screen's More options (both packs; from the next start) and Hailstone Texture Studio.
+   Textures section, the login screen's Settings (Modern) or More options (Gamepad; both from the next start) and
+   Hailstone Texture Studio.
 
 ## Roadmap
 

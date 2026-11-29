@@ -33,7 +33,7 @@ Work in progress and known gaps are tracked in the [plan](https://github.com/pro
 
 | | Minimum |
 |---|---|
-| **Operating system** | Linux x64 and arm64: Ubuntu 24.04 or a distribution of the same age or newer (the release is built against its glibc). Linux arm64 has only been tested on a Qualcomm Snapdragon 8 Elite (an AYN Odin 3 Max, Mesa's Turnip driver).<br>Windows x64: Windows 10 version 1903 or later.<br>macOS on Apple Silicon (arm64), 13.3 or later: test builds only (below).<br>Intel Macs and Windows on arm64: build from source (no release packages). |
+| **Operating system** | Linux x64 and arm64: Ubuntu 24.04 or a distribution of the same age or newer (the release is built against its glibc). Linux arm64 has only been tested on a Qualcomm Snapdragon 8 Elite (an AYN Odin 3 Max, Mesa's Turnip driver).<br>Windows x64: Windows 10 version 1903 or later, with Microsoft's Visual C++ 2015–2022 Redistributable (x64). If `hailstone.exe` closes at once without a window, repair or reinstall that redistributable.<br>macOS on Apple Silicon (arm64), 13.3 or later: test builds only (below).<br>Intel Macs and Windows on arm64: build from source (no release packages). |
 | **Graphics** | A GPU and driver with Vulkan 1.3 and the features listed below. On macOS, MoltenVK, which comes with Hailstone. |
 | **Game data** | Your own RoF2-compatible game folder: a RoF2 install or a current live one. Hailstone never writes to it. |
 | **Server** | An EQEmu server that accepts RoF2 clients. |

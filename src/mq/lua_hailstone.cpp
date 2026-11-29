@@ -552,6 +552,9 @@ public:
             lua_pop(l, 1);
             if (raw_field(l, "label") == LUA_TSTRING) m.label = lua_tostring(l, -1);
             lua_pop(l, 1);
+            // Hailstone: the label on zone-map hover with Labels off (the native HAILSTONE_MAP_SPAWN_HOVER_LABEL).
+            if (raw_field(l, "hover_label") == LUA_TBOOLEAN) m.hover_label = lua_toboolean(l, -1) != 0;
+            lua_pop(l, 1);
             out = std::move(m);
         } else if (lua_toboolean(l, -1)) {
             out = defaults;

@@ -36,6 +36,41 @@ std::string run(lua_State* L, const std::string& code) {
 
 } // namespace
 
+TEST_CASE("hs API: an open Spell Info window follows the extended spell data setting") {
+    mq_test::World world("hailstone_spell_info_test");
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.conn = world.conn.get();
+        host.game = world.game.get();
+        app::UiApi api(host);
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        api.begin_frame();
+        using O = game::ClientOption;
+        CHECK(run(L, "hs.UI.spells.Show(200); return hs.UI.spells.DisplayId(1)") == "200");
+        const auto window_details = [&] {
+            return run(L, "return (hs.UI.windows.Text('SpellDisplayWindow', 'SDW_SpellDescription'))");
+        };
+        const auto book_details = [&] { return run(L, "return select(2, hs.UI.spells.Details(200))"); };
+        const auto extended = window_details();
+        CHECK(extended.find("Range: 100<BR>") != std::string::npos);
+        CHECK(book_details() == extended);
+        world.conn->change_client_option(O::ShowExtendedSpellData, 0);
+        const auto compact = window_details();
+        CHECK(compact.find("Range:") == std::string::npos);
+        CHECK(book_details() == compact);
+        world.conn->change_client_option(O::ShowExtendedSpellData, 1);
+        CHECK(window_details() == extended);
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("hs API: number_to_int holds NaN, the infinities and values past int's range") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     CHECK(app::number_to_int(std::numeric_limits<double>::quiet_NaN()) == 0);
@@ -442,7 +477,7 @@ TEST_CASE("hs API: slots, indexes and combo choices past their range are refused
         CHECK(run(L, "hs.ListClick('LFGuildWnd', 'GSFP_SearchResultList', 4294967296, 'left', math.mininteger, "
                      "math.maxinteger) hs.PickUp('ActionsWindow', 'AMP_WhoButton', math.mininteger) "
                      "hs.CascadeClick(math.mininteger, math.maxinteger) return 'ok'") == "ok");
-        CHECK(run(L, "return hs.BagSlotItem('Bag1', 4294967296)") == "nil");
+        CHECK(run(L, "return hs.BagSlotItem('Pack1', 4294967296)") == "nil");
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

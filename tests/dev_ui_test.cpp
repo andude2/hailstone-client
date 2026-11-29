@@ -396,6 +396,7 @@ TEST_CASE("Login profiles: a fresh install starts on the server its eqhost.txt n
     CHECK(view.port == 5999);
     CHECK(cfg.get_string("login.profile") == view.profiles[0].id);
     CHECK(cfg.get_bool("login.eqhost_imported", false));
+    CHECK(view.first_start); // the login screen's setup: no login has gone through yet
     // Loaded again: nothing more is added.
     ui::LoginView again;
     CHECK_FALSE(ui::load_login_settings(again, cfg, servers.path, eqhost));
@@ -424,6 +425,33 @@ TEST_CASE("Login profiles: a fresh install starts on the server its eqhost.txt n
     ui::LoginView none;
     CHECK_FALSE(ui::load_login_settings(none, cfg2, other.path, eqhost));
     CHECK(none.profiles.empty());
+}
+
+TEST_CASE("Login profiles: the first-start setup until a login goes through, never with saved accounts") {
+    using namespace hailstone;
+    TempServers servers;
+    Config cfg;
+    ui::LoginView fresh;
+    ui::load_login_settings(fresh, cfg, servers.path);
+    CHECK(fresh.first_start);
+    // A login went through: done for good, written once.
+    CHECK(ui::finish_first_start(fresh, cfg));
+    CHECK_FALSE(fresh.first_start);
+    CHECK_FALSE(ui::finish_first_start(fresh, cfg));
+    ui::LoginView later;
+    ui::load_login_settings(later, cfg, servers.path);
+    CHECK_FALSE(later.first_start);
+    // A player whose saved server keeps an account (from before the setup existed): never.
+    ServerProfile mine;
+    mine.host = "mine.example.org";
+    mine.name = mine.host;
+    mine.id = make_profile_id(mine.name, servers.path);
+    mine.accounts = {{"first", "", "", {}, false, false}};
+    REQUIRE(save_profile(mine, servers.path));
+    Config cfg2;
+    ui::LoginView had;
+    ui::load_login_settings(had, cfg2, servers.path);
+    CHECK_FALSE(had.first_start);
 }
 
 TEST_CASE("Login profiles: each server keeps its own user interface") {

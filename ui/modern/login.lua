@@ -1,13 +1,24 @@
 -- Login: the client's login screen in this UI's look (hs.LoginScreen, app/lua_ui_pregame.cpp; a Hailstone screen, not
--- the original's). Built around what a player does most: pick a saved server, type or pick an account, Log in. The
--- server's details (name, address, port, its files) fold away under Edit once it is saved; the interface is picked
--- below the login controls; the game files and the texture pack sit under More options; the characters seen
--- on the server's accounts are a card of their own beside the login card (below it on a narrow screen), each played
--- with one click.
--- Add-ons (docs/addons.md) open beside the characters card when the row fits, or on their own, with the store
--- first; the box set opens as a card of its own on the login card's other side. The build, the
--- updater's word on it, What's new and Hailstone's page sit in a small card in the screen's top left corner.
--- Everything the client's own screen (ui/dev_screens.cpp login_screen) offers is here.
+-- the original's). Built so a player does one thing at a time:
+--   the top bar     Hailstone, the server played on (a list of the saved ones, Add a server, Manage servers), then
+--                   Box set, Add-ons (with what waits there), Settings, this build (the updater's word on it, What's
+--                   new) and Quit
+--   the card        one card in the middle of the screen, and only one:
+--                     Setup         the first start (view.firstStart: no login has gone through yet): the game
+--                                   files, the server (the one eqhost.txt named, when it did) and the account, a
+--                                   step each
+--                     Characters    the characters seen on the server's accounts, the one played last picked; Play
+--                                   logs in, picks its world and enters it (a password typed under the list when its
+--                                   account has none saved)
+--                     Account       username and password, the saved accounts as buttons above them, Remember me
+--                                   (then Save my password), Log in
+--                     Servers       the saved servers, each one's name, address, interface and files; Save, Delete
+--                     Settings      the music, the interface, the game files, the texture pack
+--                     Box set       the accounts that log in together, each in a window of its own, and what each
+--                                   plays
+--                     Add-ons       the store and the add-ons installed (docs/addons.md)
+-- An error says what to do about it beside it: a server that does not answer offers its settings, a refused password
+-- the field again (status.kind). Everything the client's own screen (ui/dev_screens.cpp login_screen) offers is here.
 local API = hs.UI
 local P = dofile("lib/pregame.lua")
 local T = P.T
@@ -15,28 +26,32 @@ local C = T.color
 
 local ENTER = ui.InputTextFlags.EnterReturnsTrue
 
-local editing = false   -- the saved server's details unfolded
-local editingFor = nil  -- the server they were unfolded for (picking another folds them)
+local st = {
+  frame = -10,        -- the frame the screen was last drawn (a gap: it appears again)
+  mode = nil,         -- the sign-in card: "characters" or "account" (nil: picked as the screen appears)
+  panel = nil,        -- nil (the sign-in card), "servers", "settings" or "boxset"
+  setup = nil,        -- the first start's steps: { step = 1..3 }, nil when not setting up
+  focusPass = false,  -- the password field takes the keyboard next frame
+  focusUser = false,  -- the username field does
+  notes = false,      -- What's new to open at the bar's level next frame
+  tested = nil,       -- test.login as last applied
+  notesTested = false,-- test.whatsnew applied
+  packAtStart = nil,  -- the texture pack as the screen first showed it (a change is read at the next start)
+}
 local port = { active = false, text = "" } -- the Port field's own text while it is typed in (it may be empty then)
 local forgetName = nil  -- the account the Forget question is about
-local more = false      -- More options unfolded
-local packAtStart = nil -- the texture pack as the screen first showed it (a change is read at the next start)
-local boxOpen = false   -- the box set card open
-local removeName = nil   -- the add-on the Remove question is about
-local removeAsk = false  -- a row's Remove was pressed: the question opens at the window's level
+local removeName = nil  -- the add-on the Remove question is about
+local removeAsk = false -- a row's Remove was pressed: the question opens at the window's level
 local addonTab = nil    -- the add-ons card's tab to select next frame ("store" or "mine"), nil: as it is
 local testedTab = nil   -- test.addontab as last applied
-local notesTested = false -- test.whatsnew applied
 local held = nil        -- the view drawn last frame: hs.LoginScreen gives true while it still holds (its revision)
 
 -- (built once: tables and long texts made each frame are garbage the collector works through)
-local EDIT, DONE, CLOSE, LOOK, ADDONS_QUIT = { "Edit" }, { "Done" }, { "Close" }, { "Look" }, { "Add-ons", "Quit" }
-local NO_KEYRING_TIP = "There is no system keyring Hailstone can use (libsecret, the Credential Manager or the "
-  .. "Keychain), so no password is saved."
-local KEYRING_TIP = "Kept in the system's keyring once the server takes it, never in Hailstone's folder.\n"
-  .. "Needed for an account in the box set."
-local BOX_LOGIN_TIP = "This window logs in the first account, and a new window starts for each of the others. Each "
-  .. "enters its character."
+local CLOSE, DONE, LOOK, FORGET = { "Close" }, { "Done" }, { "Look" }, { "Forget" }
+local NO_KEYRING_NOTE = "No system keyring was found (libsecret, the Credential Manager or the Keychain), so "
+  .. "passwords are not saved."
+local KEYRING_TIP = "Kept in your system's keyring once the server accepts it, never in Hailstone's folder. "
+  .. "The box set needs it."
 local PLUGIN_WARNING = "A plugin is a program: these permissions limit what it does through Hailstone, not what it "
   .. "can do on your computer. Install only plugins you trust."
 local TOOL_WARNING = "A tool is a program of its own: it runs on your computer with your rights, outside Hailstone, "
@@ -44,11 +59,10 @@ local TOOL_WARNING = "A tool is a program of its own: it runs on your computer w
 local UPSCALER_WARNING = "An upscaler runs inside Hailstone with your rights: it sees only the frames it upscales "
   .. "through Hailstone, but it is a program and can do anything on your computer. Install only upscalers you trust. "
   .. "Pick it under Options, Graphics, Upscaler; it starts the next time the game does."
-local UI_TIP_SAVED = "The look and layout of the game's windows on this server, kept with it. The screen changes to it now."
-local UI_TIP_NEW = "The look and layout of the game's windows on this server, kept with it once it is saved. The "
-  .. "screen changes to it now."
+local UI_TIP = "The look and layout of the game's windows on this server, kept with it. The screen changes to it now."
 local DELETE_NOTE = "Its folder (the server's files, maps and the characters' files) moves to servers/.deleted/, from "
   .. "where it can be brought back by hand."
+local ADDRESS_HINT = "login.example.com:5999"
 
 local function packName(view, id)
   for _, p in ipairs(view.uiPacks) do
@@ -57,9 +71,21 @@ local function packName(view, id)
   return id
 end
 
+local function serverName(view)
+  if view.transient then return "Test login" end
+  local sv = view.servers[view.selected]
+  return sv and sv.name or "New server"
+end
+
 -- servers/<id>/assets of the server's files folder (the whole path is the tooltip).
 local function shortPath(path)
   return path:match("([^/\\]+[/\\][^/\\]+[/\\][^/\\]+)[/\\]?$") or path
+end
+
+local function wrapped(text, col)
+  ui.PushTextWrapPos(0)
+  if col then ui.TextColored(col[1], col[2], col[3], 1, text) else ui.TextWrapped(text) end
+  ui.PopTextWrapPos()
 end
 
 -- A text field showing the view's `key`; an edit goes to the client at once. Returns whether Enter was pressed.
@@ -83,6 +109,22 @@ local function portField(view)
   return enter
 end
 
+-- The address and the port on one line ("host:port" typed in the address fills both: hs.LoginSet "host"). A name
+-- that is only the address follows it (emptied: the address shows and is saved in its place).
+local function addressFields(view, s)
+  local follow, before = view.name ~= "" and view.name == view.host, view.host
+  ui.SetNextItemWidth(ui.GetContentRegionAvail() - 78 * s)
+  local enter = field(view, "##host", "host", ADDRESS_HINT)
+  if follow and view.host ~= before then
+    API.pregame.LoginSet("name", "")
+    view.name = ""
+  end
+  P.Tip("The login server's address, as the server's website gives it. A port after a colon goes in Port.")
+  ui.SameLine()
+  ui.SetNextItemWidth(70 * s)
+  return portField(view) or enter
+end
+
 -- A muted label level with the text of the field beside it (ImGui's AlignTextToFramePadding is not bound: the
 -- card's frame padding is 5 * s).
 local function label(text, s)
@@ -91,7 +133,7 @@ local function label(text, s)
   P.Muted(text)
 end
 
--- A two-column row of the server's details: a muted label, then the control (the rest of the width).
+-- A two-column row: a muted label, then the control (the rest of the width).
 local function detail(text, s, draw)
   ui.TableNextRow()
   ui.TableNextColumn()
@@ -101,304 +143,138 @@ local function detail(text, s, draw)
   return draw()
 end
 
--- ---------------------------------------------------------------- the server
-local function serverDetails(view, s)
-  local submit = false
-  local picked = view.selected > 0
-  if ui.BeginTable("##server", 2, ui.TableFlags.SizingFixedFit) then
-    ui.TableSetupColumn("label", ui.TableColumnFlags.WidthFixed, 74 * s)
-    ui.TableSetupColumn("value", ui.TableColumnFlags.WidthStretch, 0)
-    if not view.transient then
-      detail("Name", s, function() field(view, "##name", "name", view.host ~= "" and view.host or "Server name") end)
-    end
-    detail("Address", s, function()
-      ui.SetNextItemWidth(ui.GetContentRegionAvail() - 78 * s)
-      submit = field(view, "##host", "host", "login.example.com") or submit
-      ui.SameLine()
-      ui.SetNextItemWidth(70 * s)
-      submit = portField(view) or submit
-    end)
-    if not view.transient then
-      detail("Files", s, function()
-        local x, y = ui.GetCursorPos()
-        ui.SetCursorPos(x, y + 5 * s) -- (level with the label)
-        if picked then
-          ui.PushTextWrapPos(0)
-          P.Faint(shortPath(view.assetsDir))
-          ui.PopTextWrapPos()
-          P.Tip(view.assetsDir .. "\nThe server's own client files, found before the game files.")
-          if ui.Button("Open folder") then API.pregame.LoginDo("openAssets") end
-        else
-          ui.PushTextWrapPos(0)
-          P.Faint("A folder for the server's own files is made when it is saved.")
-          ui.PopTextWrapPos()
-        end
-      end)
-    end
-    ui.EndTable()
-  end
-  if not view.transient then
-    ui.BeginDisabled(view.host == "")
-    if ui.Button(picked and "Save changes" or "Save server") then API.pregame.LoginDo("save") end
-    ui.EndDisabled()
-    P.Tip("Keep the server's name, address, port and interface.")
-    if picked then
-      ui.SameLine()
-      if P.Danger("Delete server", 0, 0, true) then ui.OpenPopup("##deleteserver") end
-    end
-  end
-  return submit
+local function beginDetails(id, s, labelW)
+  if not ui.BeginTable(id, 2, ui.TableFlags.SizingFixedFit) then return false end
+  ui.TableSetupColumn("label", ui.TableColumnFlags.WidthFixed, (labelW or 84) * s)
+  ui.TableSetupColumn("value", ui.TableColumnFlags.WidthStretch, 0)
+  return true
 end
 
-local function serverSection(view, s)
-  local submit = false
-  P.Heading("Server")
-  if view.transient then return serverDetails(view, s) end
-  if editingFor ~= view.selected then editing, editingFor = false, view.selected end
-  local picked = view.selected > 0
-  local editW = math.max(P.ButtonsWidth(EDIT, s), P.ButtonsWidth(DONE, s))
-  if picked then ui.SetNextItemWidth(ui.GetContentRegionAvail() - editW - 8 * s) else ui.SetNextItemWidth(-1) end
-  local preview = picked and view.servers[view.selected].name or "New server"
-  if ui.BeginCombo("##servers", preview, ui.ComboFlags.HeightLarge) then
-    for i, sv in ipairs(view.servers) do
-      ui.PushID(i)
-      if ui.Selectable(sv.name, i == view.selected) and i ~= view.selected then API.pregame.LoginDo("select", i) end
-      P.Tip(sv.host .. ":" .. sv.port)
-      ui.PopID()
-    end
-    if #view.servers > 0 then ui.Separator() end
-    if ui.Selectable("+ New server", not picked) and picked then API.pregame.LoginDo("new") end
-    ui.EndCombo()
-  end
-  if picked then
-    ui.SameLine()
-    if ui.Button(editing and "Done" or "Edit", editW, 0) then editing = not editing end
-    P.Tip(editing and "Fold the server's details away" or "The server's name, address, port and files")
-  end
-  if picked and not editing then
-    P.Faint(string.format("%s:%d", view.host, view.port))
-  else
-    ui.Dummy(0, 2 * s)
-    submit = serverDetails(view, s)
-  end
-  return submit
+-- Whether the box set can show: a saved server with saved accounts.
+local function canBox(view)
+  return not view.transient and view.selected > 0 and #view.accounts > 0
 end
 
--- ---------------------------------------------------------------- the account
-local function accountSection(view, s, appearing)
-  local submit = false
-  P.Heading("Account")
-  local accounts = not view.transient and #view.accounts > 0
-  local _, lh = ui.CalcTextSize("Ag")
-  local fh = lh + 10 * s -- a field's height (the card's frame padding)
-  if accounts then ui.SetNextItemWidth(ui.GetContentRegionAvail() - fh - 8 * s) else ui.SetNextItemWidth(-1) end
-  if appearing and view.username == "" then ui.SetKeyboardFocusHere() end
-  submit = field(view, "##user", "username", "Username") or submit
-  -- a saved account typed in full counts as picked (its saved password comes with it)
-  if ui.IsItemDeactivatedAfterEdit() and view.password == "" and view.username ~= "" then
-    API.pregame.LoginDo("account", view.username)
+local function openServers()
+  st.panel = "servers"
+  API.pregame.LoginSet("addonsOpen", false)
+end
+
+-- ---------------------------------------------------------------- the status line
+-- The status, and the fix for an error beside it (status.kind): the server's settings when no server answered, the
+-- password field again when the server refused it.
+local function statusLine(view, s)
+  P.Status(view.status, view.busy, s)
+  local status = view.status
+  if not status.error or view.busy then return end
+  if status.kind == "connect" and not view.transient then
+    if ui.Button(st.setup and "Check the address" or "Check the server's address") then
+      if st.setup then st.setup.step = 2 else openServers() end
+    end
+    P.Tip("No login server answered at " .. view.host .. ":" .. view.port)
+  elseif status.kind == "account" then
+    if ui.Button("Type the password again") then
+      if not st.setup then st.mode = "account" end
+      API.pregame.LoginSet("password", "")
+      st.focusPass = true
+    end
   end
-  if accounts then
-    ui.SameLine()
-    ui.SetNextItemWidth(fh) -- only the arrow: the server's saved accounts
-    if ui.BeginCombo("##accounts", "") then
+end
+
+local function sessionButton(view, bh)
+  if view.sessionTicketAvailable and not view.busy then
+    if ui.Button("Sign in with session", -1, bh) then API.pregame.LoginDo("resume_token") end
+    P.Tip("Use the session your launcher started, without a password")
+  end
+end
+
+-- ---------------------------------------------------------------- the account form
+-- The saved accounts as a row of buttons (the picked one in the accent colour); many of them: a list.
+local function savedAccounts(view, s)
+  if view.transient or #view.accounts == 0 then return end
+  P.Muted("Saved accounts")
+  if #view.accounts > 6 then
+    ui.SetNextItemWidth(-1)
+    if ui.BeginCombo("##accounts", view.username ~= "" and view.username or "Pick an account") then
       for _, a in ipairs(view.accounts) do
         ui.PushID(a.username)
-        local label = a.username .. (a.character ~= "" and ("  (" .. a.character .. ")") or "")
-        if ui.Selectable(label, a.username == view.username) then API.pregame.LoginDo("account", a.username) end
+        if ui.Selectable(a.username, a.username == view.username) then API.pregame.LoginDo("account", a.username) end
         P.Tip(a.passwordSaved and "Password saved" or "No password saved")
         ui.PopID()
       end
       ui.EndCombo()
     end
-    P.Tip("This server's saved accounts")
+    return
+  end
+  local avail = ui.GetContentRegionAvail()
+  local used = 0
+  for i, a in ipairs(view.accounts) do
+    local w = ui.CalcTextSize(a.username) + 16 * s
+    if i > 1 and used + 8 * s + w <= avail then
+      ui.SameLine(0, 8 * s)
+      used = used + 8 * s + w
+    else
+      used = w
+    end
+    ui.PushID(a.username)
+    local clicked
+    if a.username == view.username then clicked = P.Primary(a.username, 0, 0, true)
+    else clicked = ui.Button(a.username) end
+    if clicked then
+      API.pregame.LoginDo("account", a.username)
+      st.focusPass = not a.passwordSaved
+    end
+    P.Tip(a.passwordSaved and "Password saved: one click and Log in" or "No password saved")
+    ui.PopID()
+  end
+  ui.Dummy(0, 2 * s)
+end
+
+-- Remember me (the username in the server's accounts), then Save my password once it is ticked and there is a
+-- keyring: ticking Remember me ticks both.
+local function rememberRow(view, s)
+  if view.transient then return end
+  local v, changed = ui.Checkbox("Remember me", view.remember)
+  if changed then
+    if v then
+      API.pregame.LoginSet("remember", true)
+      if view.canSavePasswords then API.pregame.LoginSet("savePassword", true) end
+    else
+      API.pregame.LoginSet("savePassword", false)
+      API.pregame.LoginSet("remember", false)
+    end
+  end
+  P.Tip("Keep this account in the server's list, one click away next time.")
+  if not view.canSavePasswords then
+    wrapped(NO_KEYRING_NOTE, C.faint)
+  elseif view.remember then
+    ui.SameLine(0, 16 * s)
+    local sv, ch = ui.Checkbox("Save my password", view.savePassword)
+    if ch then API.pregame.LoginSet("savePassword", sv) end
+    P.Tip(KEYRING_TIP)
+  end
+end
+
+-- Username and password. Returns whether Enter was pressed in one of them.
+local function credentials(view, appearing)
+  local submit = false
+  if (appearing and view.username == "") or st.focusUser then
+    ui.SetKeyboardFocusHere()
+    st.focusUser = false
   end
   ui.SetNextItemWidth(-1)
-  if appearing and view.username ~= "" then ui.SetKeyboardFocusHere() end
+  submit = field(view, "##user", "username", "Username") or submit
+  -- a saved account typed in full counts as picked (its saved password comes with it)
+  if ui.IsItemDeactivatedAfterEdit() and view.password == "" and view.username ~= "" then
+    API.pregame.LoginDo("account", view.username)
+  end
+  if (appearing and view.username ~= "" and view.password == "") or st.focusPass then
+    ui.SetKeyboardFocusHere()
+    st.focusPass = false
+  end
+  ui.SetNextItemWidth(-1)
   submit = field(view, "##pass", "password", "Password", ui.InputTextFlags.Password) or submit
-  if not view.transient then
-    local v, changed = ui.Checkbox("Remember account", view.remember)
-    if changed then API.pregame.LoginSet("remember", v) end
-    P.Tip("Keep the username in this server's accounts.")
-    ui.SameLine(0, 16 * s)
-    local can = view.remember and view.canSavePasswords
-    ui.BeginDisabled(not can)
-    v, changed = ui.Checkbox("Save password", view.savePassword)
-    if changed then API.pregame.LoginSet("savePassword", v) end
-    ui.EndDisabled()
-    if not view.canSavePasswords then
-      P.Tip(NO_KEYRING_TIP)
-    elseif not view.remember then
-      P.Tip("Tick Remember account to save its password.")
-    else
-      P.Tip(KEYRING_TIP)
-    end
-  end
   return submit
-end
-
--- ---------------------------------------------------------------- more options
--- The texture pack (hs.Option "texture_pack", display.texture_folder; the Options window's Textures row too): Off,
--- then each folder of Hailstone's textures/, such as a pack Hailstone Texture Studio built. Read at the next start:
--- textures already loaded stay as they are.
-local function texturePack(s)
-  local pack = API.settings.Option("texture_pack")
-  if pack == nil then return end
-  packAtStart = packAtStart or pack
-  detail("Textures", s, function()
-    local choices = API.settings.OptionChoices("texture_pack")
-    if ui.BeginCombo("##texture_pack", choices[pack + 1] or "A folder of its own") then
-      for i, name in ipairs(choices) do
-        if ui.Selectable(name, i == pack + 1) and i ~= pack + 1 then API.settings.SetOption("texture_pack", i - 1) end
-      end
-      ui.EndCombo()
-    end
-    P.Tip(pack ~= packAtStart and "Hailstone uses it from its next start."
-      or "Replacement textures from a folder of Hailstone's textures folder, such as a pack Texture Studio built. "
-        .. "Off: the game's own. A change is used from the next start.")
-  end)
-  if pack ~= packAtStart then
-    ui.TableNextRow()
-    ui.TableNextColumn()
-    ui.TableNextColumn()
-    P.Muted("From the next start")
-  end
-end
-
-local function gameFiles(view, s)
-  if #view.gameFolders == 0 and API.settings.Option("texture_pack") == nil then return end
-  local current = view.gameFolders[1]
-  if not ui.BeginTable("##gamefiles", 2, ui.TableFlags.SizingFixedFit) then return end
-  ui.TableSetupColumn("label", ui.TableColumnFlags.WidthFixed, 74 * s)
-  ui.TableSetupColumn("value", ui.TableColumnFlags.WidthStretch, 0)
-  if current then detail("Game files", s, function()
-    if view.gameFolderFixed then
-      label(current.label, s)
-      P.Tip(current.path .. "\nSet by --game-dir or EQ_GAME_DIR.")
-      return
-    end
-    if ui.BeginCombo("##gamefiles", current.label) then
-      for i, f in ipairs(view.gameFolders) do
-        ui.PushID(i)
-        ui.BeginDisabled(not f.usable)
-        if ui.Selectable(f.label, i == 1) and i ~= 1 then API.pregame.LoginDo("gameFolder", i) end
-        ui.EndDisabled()
-        P.Tip(f.path .. (f.usable and "" or "\nNot usable now: see Browse."))
-        ui.PopID()
-      end
-      ui.Separator()
-      if ui.Selectable("Browse...") then API.pregame.LoginDo("browse") end
-      ui.EndCombo()
-    end
-    P.Tip("The EverQuest files to play with, RoF2 or live: " .. current.path .. "\nA server's own files go over them.")
-  end) end
-  texturePack(s)
-  ui.EndTable()
-end
-
--- Whether the box set card can show: a saved server with saved accounts.
-local function canBox(view)
-  return not view.transient and view.selected > 0 and #view.accounts > 0
-end
-
--- The box set card: the ticked accounts log in together, each in a window of its own.
-local function boxSetCard(view, s, bh)
-  P.Title("Box set", "Ticked accounts log in together, each in its own window", s)
-  ui.BeginDisabled(view.busy)
-  local flags = ui.TableFlags.RowBg | ui.TableFlags.SizingFixedFit
-  local forget = nil
-  if ui.BeginTable("##boxset", 5, flags) then
-    ui.TableSetupColumn("Box", ui.TableColumnFlags.WidthFixed, 0)
-    ui.TableSetupColumn("Account", ui.TableColumnFlags.WidthStretch, 0)
-    ui.TableSetupColumn("World", ui.TableColumnFlags.WidthFixed, 92 * s)
-    ui.TableSetupColumn("Character", ui.TableColumnFlags.WidthFixed, 92 * s)
-    ui.TableSetupColumn("##forget", ui.TableColumnFlags.WidthFixed, 0)
-    ui.TableHeadersRow()
-    for _, a in ipairs(view.accounts) do
-      ui.PushID(a.username)
-      ui.TableNextRow()
-      ui.TableNextColumn()
-      ui.BeginDisabled(not a.canBox)
-      local v, changed = ui.Checkbox("##box", a.box)
-      if changed then API.pregame.LoginDo("box", a.username, v) end
-      ui.EndDisabled()
-      P.Tip(a.canBox and "In the box set: Log in box set starts a window for it."
-        or "Log in with it once with Save password ticked to box it.")
-      ui.TableNextColumn()
-      local col = a.username == view.username and C.pet or C.text
-      local x, y = ui.GetCursorPos()
-      ui.SetCursorPos(x, y + 4 * s) -- (level with the combo boxes' text)
-      ui.TextColored(col[1], col[2], col[3], 1, a.username)
-      P.Tip(a.passwordSaved and "Password saved" or "No password saved")
-      -- the world a box login plays (the server select skipped), and its character there
-      ui.TableNextColumn()
-      ui.SetNextItemWidth(-1)
-      if ui.BeginCombo("##world", a.world == "" and "(last)" or a.world) then
-        if ui.Selectable("(last played)", a.world == "") and a.world ~= "" then API.pregame.LoginDo("world", a.username, "") end
-        for _, w in ipairs(view.worlds) do
-          if ui.Selectable(w, w == a.world) and w ~= a.world then API.pregame.LoginDo("world", a.username, w) end
-        end
-        ui.EndCombo()
-      end
-      P.Tip(#view.worlds == 0 and "The game servers show here once this server has listed them (log in once)."
-        or "The game server this account plays in a box login.")
-      ui.TableNextColumn()
-      ui.SetNextItemWidth(-1)
-      if ui.BeginCombo("##character", a.character == "" and "(choose)" or a.character) then
-        if ui.Selectable("(choose)", a.character == "") and a.character ~= "" then
-          API.pregame.LoginDo("character", a.username, "")
-        end
-        for j, c in ipairs(a.characters) do
-          if a.world == "" or c.world == a.world then
-            local label = c.name .. (c.level > 0 and string.format("  %d %s", c.level, c.classes) or "")
-            if a.world == "" then label = label .. "  (" .. c.world .. ")" end
-            ui.PushID(j)
-            if ui.Selectable(label, c.name == a.character) and c.name ~= a.character then
-              API.pregame.LoginDo("character", a.username, c.name)
-            end
-            ui.PopID()
-          end
-        end
-        ui.EndCombo()
-      end
-      P.Tip("The character a box login enters; (choose): pick it at character select.")
-      ui.TableNextColumn()
-      if ui.SmallButton("Forget") then forget = a.username end
-      P.Tip("Forget this account and its saved password")
-      ui.PopID()
-    end
-    ui.EndTable()
-  end
-  if forget then
-    forgetName = forget
-    ui.OpenPopup("##forgetaccount")
-  end
-  if view.boxCount > 0 then
-    ui.Dummy(0, 2 * s)
-    if P.Primary(string.format("Log in box set (%d)", view.boxCount), -1, bh, view.boxReady) then
-      API.pregame.LoginDo("loginBox")
-    end
-    P.Tip(BOX_LOGIN_TIP)
-    if view.headlessAvailable then
-      ui.Dummy(0, 2 * s)
-      ui.BeginDisabled(not view.boxReady)
-      if ui.Button(string.format("Log in box set headless (%d)", view.boxCount), -1, bh) then
-        API.pregame.LoginDo("loginBoxHeadless")
-      end
-      ui.EndDisabled()
-      P.Tip("Logs the selected (or first) account into this window and launches the rest headless with /crew control.")
-    end
-  end
-  ui.EndDisabled()
-  ui.Dummy(0, 2 * s)
-  P.AlignRight(P.ButtonsWidth(CLOSE, s))
-  if ui.Button("Close") then boxOpen = false end
-
-  -- (in this card: the question opens from its Forget buttons)
-  if P.Confirm("##forgetaccount", string.format("Forget %s on this server?", forgetName or ""),
-      "Its saved password leaves the system keyring.", "Forget", s) and forgetName then
-    API.pregame.LoginDo("forget", forgetName)
-  end
 end
 
 -- ---------------------------------------------------------------- the characters
@@ -409,58 +285,524 @@ local function characterLine(c)
   return who
 end
 
-local function quickCard(view, s, bh)
-  P.Title("Continue as", "A character seen on this server's accounts", s)
+local function characterList(view, s)
   local _, lh = ui.CalcTextSize("Ag")
-  local rowH = lh * 2 + 12 * s
+  local rowH = lh * 2 + 14 * s
   local shown = math.min(#view.characters, 6)
-  ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 3 * s)
-  ui.BeginChild("##quick", 0, shown * (rowH + 3 * s), false)
+  ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 4 * s)
+  ui.BeginChild("##quick", 0, shown * (rowH + 4 * s), false)
   for i, c in ipairs(view.characters) do
     ui.PushID(i)
     local clicked, double, x0, y0, x1 = P.Row("##row", view.quick == i, rowH, s)
-    if clicked then API.pregame.LoginSet("quick", i) end
-    if double then API.pregame.LoginDo("play", i) end
+    if clicked and view.quick ~= i then
+      API.pregame.LoginSet("quick", i)
+      -- its account in the fields: the password typed under the list is for it
+      if c.account ~= view.username then API.pregame.LoginDo("account", c.account) end
+      st.focusPass = not c.passwordSaved
+    end
+    if double and c.passwordSaved then API.pregame.LoginDo("play", i) end
     if ui.IsItemHovered() then
       ui.SetTooltip(string.format("%s on %s\nAccount %s%s", c.name, c.world, c.account,
-        c.passwordSaved and "" or "\nNo saved password: type it, then Play."))
+        c.passwordSaved and "\nDouble-click to play" or "\nNo saved password: type it below, then Play."))
     end
-    local tx = x0 + 12 * s
-    T.Text(tx, y0 + 5 * s, c.name, C.text)
-    T.Text(tx, y0 + 6 * s + lh, characterLine(c), C.muted, T.font.small)
-    local right = x1 - 8 * s
-    if c.last then
-      local pw = 0
+    local tx = x0 + 14 * s
+    T.Text(tx, y0 + 6 * s, c.name, C.text)
+    T.Text(tx, y0 + 7 * s + lh, characterLine(c), C.muted, T.font.small)
+    local right = x1 - 10 * s
+    local pill = not c.passwordSaved and "needs password" or c.last and "last played" or nil
+    if pill then
       ui.PushFont(T.font.tiny)
-      pw = ui.CalcTextSize("last played") + 12 * s
+      local pw = ui.CalcTextSize(pill) + 12 * s
       ui.PopFont()
-      P.Pill(right - pw, y0 + 6 * s, "last played", C.accent, s)
+      P.Pill(right - pw, y0 + 7 * s, pill, c.passwordSaved and C.accent or C.gold, s)
     end
-    T.Text(right, y0 + 6 * s + lh, c.account, c.passwordSaved and C.faint or C.danger, T.font.small, "right")
+    T.Text(right, y0 + 7 * s + lh, c.account, C.faint, T.font.small, "right")
     ui.PopID()
   end
   ui.EndChild()
   ui.PopStyleVar()
+end
+
+local function crewButtons(view, s, bh, canLogin, playing)
+  if not view.hasCrewIni then return end
   ui.Dummy(0, 2 * s)
-  -- The game files these characters play with: the server's own, and changeable here as on the server card.
-  gameFiles(view, s)
-  ui.Dummy(0, 2 * s)
+  local onlyW = ui.CalcTextSize("Crew only") + 18 * s
+  local gap = 6 * s
+  local loginW = math.max(80 * s, ui.GetContentRegionAvail() - onlyW - gap)
+  ui.BeginDisabled(not canLogin)
+  if ui.Button((playing and "Play" or "Log in") .. " + crew.ini", loginW, bh) then
+    API.pregame.LoginDo("loginWithCrew")
+  end
+  ui.EndDisabled()
+  ui.SameLine(0, gap)
+  if ui.Button("Crew only", onlyW, bh) then API.pregame.LoginDo("launchCrew") end
+  P.Tip("Launch the headless crew from:\n" .. (view.crewIni or "crew.ini"))
+end
+
+local function charactersCard(view, s, bh)
+  P.Title("Welcome back", serverName(view), s)
+  ui.BeginDisabled(view.busy)
+  characterList(view, s)
   local q = view.characters[view.quick]
-  if P.Primary(q and ("Play " .. q.name) or "Play", -1, bh, q ~= nil and not view.busy) then API.pregame.LoginDo("play") end
-  if view.hasCrewIni then
+  local submit = false
+  if q and not q.passwordSaved then
     ui.Dummy(0, 2 * s)
-    ui.BeginDisabled(q == nil or view.busy)
-    if ui.Button(q and ("Play " .. q.name .. " + crew.ini") or "Play + crew.ini", -1, bh) then
-      API.pregame.LoginDo("loginWithCrew")
+    P.Muted("Password for " .. q.account)
+    if st.focusPass then
+      ui.SetKeyboardFocusHere()
+      st.focusPass = false
+    end
+    ui.SetNextItemWidth(-1)
+    submit = field(view, "##pass", "password", "Password", ui.InputTextFlags.Password)
+  end
+  ui.Dummy(0, 4 * s)
+  local canPlay = q ~= nil and not view.busy and (q.passwordSaved or view.password ~= "")
+  if P.Primary(q and ("Play " .. q.name) or "Pick a character", -1, bh * 1.2, canPlay) then submit = true end
+  -- Enter plays the picked character (the arrows pick another) while nothing is typed in
+  local io = ui.GetIO()
+  if not io.typing and ui.IsWindowFocused() then
+    if ui.IsKeyPressed(ui.Key.Enter) then submit = true end
+    local n = #view.characters
+    if n > 0 and ui.IsKeyPressed(ui.Key.DownArrow) then API.pregame.LoginSet("quick", view.quick % n + 1) end
+    if n > 0 and ui.IsKeyPressed(ui.Key.UpArrow) then API.pregame.LoginSet("quick", (view.quick - 2) % n + 1) end
+  end
+  if submit and canPlay then API.pregame.LoginDo("play") end
+  crewButtons(view, s, bh, canPlay, true)
+  ui.EndDisabled()
+  statusLine(view, s)
+  sessionButton(view, bh)
+  ui.Dummy(0, 2 * s)
+  ui.BeginDisabled(view.busy)
+  if P.Link("Log in with another account") then
+    st.mode = "account"
+    st.focusUser = true
+  end
+  P.Tip("Type a username and password, then pick the world and the character")
+  ui.EndDisabled()
+end
+
+local function accountCard(view, s, bh, appearing)
+  P.Title("Log in", serverName(view), s)
+  local submit = false
+  ui.BeginDisabled(view.busy)
+  if view.transient then
+    P.Muted("Server")
+    submit = addressFields(view, s) or submit
+    ui.Dummy(0, 2 * s)
+  end
+  savedAccounts(view, s)
+  submit = credentials(view, appearing) or submit
+  rememberRow(view, s)
+  ui.Dummy(0, 4 * s)
+  if P.Primary("Log in", -1, bh * 1.2, view.ready) then submit = true end
+  if submit and view.ready then API.pregame.LoginDo("login") end
+  crewButtons(view, s, bh, view.ready, false)
+  ui.EndDisabled()
+  statusLine(view, s)
+  sessionButton(view, bh)
+  if #view.characters > 0 then
+    ui.Dummy(0, 2 * s)
+    ui.BeginDisabled(view.busy)
+    if P.Link("Back to your characters") then st.mode = "characters" end
+    ui.EndDisabled()
+  end
+end
+
+-- ---------------------------------------------------------------- the first start
+local STEPS = { "Game files", "Server", "Account" }
+
+-- "1 Game files   2 Server   3 Account": the steps done in green, this one in the accent colour.
+local function stepper(step, s)
+  for i, name in ipairs(STEPS) do
+    if i > 1 then ui.SameLine(0, 18 * s) end
+    local col = i < step and C.good or i == step and C.accent or C.faint
+    ui.TextColored(col[1], col[2], col[3], 1, string.format("%d  %s", i, name))
+  end
+  ui.Dummy(0, 4 * s)
+end
+
+local function gameFolderPicker(view)
+  local current = view.gameFolders[1]
+  if not current then
+    wrapped("No game files are picked yet.", C.danger)
+  else
+    ui.TextColored(C.text[1], C.text[2], C.text[3], 1, current.label)
+    ui.PushTextWrapPos(0)
+    P.Faint(current.path)
+    ui.PopTextWrapPos()
+  end
+  if view.gameFolderFixed then
+    P.Faint("Set by --game-dir or EQ_GAME_DIR.")
+    return
+  end
+  if #view.gameFolders > 1 then
+    ui.SetNextItemWidth(-1)
+    if ui.BeginCombo("##recentgame", "Use one used before") then
+      for i, f in ipairs(view.gameFolders) do
+        if i > 1 then
+          ui.PushID(i)
+          ui.BeginDisabled(not f.usable)
+          if ui.Selectable(f.label .. "  \194\183  " .. f.path, false) then API.pregame.LoginDo("gameFolder", i) end
+          ui.EndDisabled()
+          if not f.usable then P.Tip("Not usable now: it is gone or changed since") end
+          ui.PopID()
+        end
+      end
+      ui.EndCombo()
+    end
+  end
+  if ui.Button("Use another folder...") then API.pregame.LoginDo("browse") end
+end
+
+local function setupCard(view, s, bh, appearing)
+  local step = st.setup.step
+  P.Title("Welcome to Hailstone", "Three steps and you are in", s)
+  stepper(step, s)
+  ui.BeginDisabled(view.busy)
+  if step == 1 then
+    P.Heading("Your game files")
+    wrapped("Hailstone plays with your own EverQuest files, RoF2 or live. It never changes anything in that folder.")
+    ui.Dummy(0, 2 * s)
+    gameFolderPicker(view)
+    ui.Dummy(0, 6 * s)
+    if P.Primary("Next", -1, bh, view.gameFolders[1] ~= nil) then st.setup.step = 2 end
+  elseif step == 2 then
+    P.Heading("Your server")
+    wrapped(view.host ~= "" and ("This server is filled in already. Keep it, or type the login address your server "
+      .. "gives on its website, such as " .. ADDRESS_HINT .. ".")
+      or ("Type the login address your server gives on its website, such as " .. ADDRESS_HINT .. "."))
+    ui.Dummy(0, 2 * s)
+    local next = false
+    if beginDetails("##setupserver", s, 70) then
+      detail("Address", s, function() next = addressFields(view, s) or next end)
+      detail("Name", s, function()
+        field(view, "##name", "name", view.host ~= "" and view.host or "Optional: how the list shows it")
+      end)
+      ui.EndTable()
+    end
+    ui.Dummy(0, 6 * s)
+    if ui.Button("Back", 90 * s, bh) then st.setup.step = 1 end
+    ui.SameLine()
+    if P.Primary("Next", -1, bh, view.host ~= "") then next = true end
+    if next and view.host ~= "" then
+      API.pregame.LoginDo("save") -- (a folder for its own files is made with it)
+      st.setup.step = 3
+      st.focusUser = true
+    end
+  else
+    P.Heading("Your account")
+    wrapped("The username and password you made for " .. serverName(view) .. ".")
+    ui.Dummy(0, 2 * s)
+    local submit = credentials(view, appearing)
+    rememberRow(view, s)
+    ui.Dummy(0, 6 * s)
+    if ui.Button("Back", 90 * s, bh * 1.2) then st.setup.step = 2 end
+    ui.SameLine()
+    if P.Primary("Log in", -1, bh * 1.2, view.ready) then submit = true end
+    if submit and view.ready then API.pregame.LoginDo("login") end
+  end
+  ui.EndDisabled()
+  statusLine(view, s)
+  ui.Dummy(0, 2 * s)
+  ui.BeginDisabled(view.busy)
+  if P.Link("Skip setup") then
+    st.setup = nil
+    st.mode = "account"
+  end
+  P.Tip("Go to the usual login screen; Settings and the server list have everything set up here")
+  ui.EndDisabled()
+end
+
+-- ---------------------------------------------------------------- servers
+-- The UI pack the server is played with (hs.LoginSet "ui"): the screen changes to it at once, and a saved server
+-- keeps it at once.
+local function interfaceCombo(view)
+  if ui.BeginCombo("##ui", packName(view, view.ui)) then
+    for _, p in ipairs(view.uiPacks) do
+      ui.PushID(p.id)
+      local available = p.available ~= false
+      ui.BeginDisabled(not available)
+      if ui.Selectable(p.name, p.id == view.ui) and available and p.id ~= view.ui then API.pregame.LoginSet("ui", p.id) end
+      ui.EndDisabled()
+      P.Tip((p.description or "") .. "\nMade for: " .. p.input
+        .. (available and "" or "\nUnavailable: " .. (p.reason or "")))
+      ui.PopID()
+    end
+    ui.EndCombo()
+  end
+  P.Tip(UI_TIP)
+end
+
+local function serverDetails(view, s)
+  local picked = view.selected > 0
+  local sv = view.servers[view.selected]
+  local changed = not picked or sv.name ~= view.name or sv.host ~= view.host or sv.port ~= view.port
+  P.Heading(picked and view.name ~= "" and view.name or picked and view.host or "New server")
+  if beginDetails("##server", s, 74) then
+    detail("Name", s, function() field(view, "##name", "name", view.host ~= "" and view.host or "Server name") end)
+    detail("Address", s, function() addressFields(view, s) end)
+    detail("Interface", s, function() interfaceCombo(view) end)
+    detail("Files", s, function()
+      local x, y = ui.GetCursorPos()
+      ui.SetCursorPos(x, y + 5 * s) -- (level with the label)
+      if picked then
+        ui.PushTextWrapPos(0)
+        P.Faint(shortPath(view.assetsDir))
+        ui.PopTextWrapPos()
+        P.Tip(view.assetsDir .. "\nThe server's own client files, found before the game files.")
+        if ui.SmallButton("Open folder") then API.pregame.LoginDo("openAssets") end
+      else
+        wrapped("A folder for the server's own files is made when it is saved.", C.faint)
+      end
+    end)
+    ui.EndTable()
+  end
+  ui.Dummy(0, 2 * s)
+  local label = picked and "Save changes" or "Save server"
+  if P.Primary(label, 0, 0, view.host ~= "" and changed) then API.pregame.LoginDo("save") end
+  if picked then
+    ui.SameLine()
+    if P.Danger("Delete server", 0, 0, true) then ui.OpenPopup("##deleteserver") end
+    if changed then
+      ui.SameLine()
+      local x, y = ui.GetCursorPos()
+      ui.SetCursorPos(x, y + 5 * s)
+      P.Faint("Not saved yet")
+    end
+  end
+  if P.Confirm("##deleteserver", string.format("Delete \"%s\"?", serverName(view)), DELETE_NOTE, "Delete", s) then
+    API.pregame.LoginDo("delete")
+  end
+end
+
+local function serversCard(view, s, bh)
+  P.Title("Servers", "The servers you play on", s)
+  ui.BeginDisabled(view.busy)
+  if ui.BeginTable("##serverslayout", 2, ui.TableFlags.SizingFixedFit) then
+    ui.TableSetupColumn("list", ui.TableColumnFlags.WidthFixed, 170 * s)
+    ui.TableSetupColumn("details", ui.TableColumnFlags.WidthStretch, 0)
+    ui.TableNextRow()
+    ui.TableNextColumn()
+    for i, sv in ipairs(view.servers) do
+      ui.PushID(i)
+      if ui.Selectable(sv.name, i == view.selected) and i ~= view.selected then API.pregame.LoginDo("select", i) end
+      P.Tip(sv.host .. ":" .. sv.port)
+      ui.PopID()
+    end
+    if #view.servers > 0 then ui.Separator() end
+    if ui.Selectable("+ Add a server", view.selected <= 0) and view.selected > 0 then API.pregame.LoginDo("new") end
+    ui.TableNextColumn()
+    serverDetails(view, s)
+    ui.EndTable()
+  end
+  ui.EndDisabled()
+  P.Status(view.status, view.busy, s)
+  P.AlignRight(P.ButtonsWidth(DONE, s))
+  if ui.Button("Done") then st.panel = nil end
+end
+
+-- ---------------------------------------------------------------- settings
+-- The texture pack (hs.Option "texture_pack", display.texture_folder; the Options window's Textures row too): Off,
+-- then each folder of Hailstone's textures/, such as a pack Hailstone Texture Studio built. Read at the next start:
+-- textures already loaded stay as they are.
+local function texturePack(s)
+  local pack = API.settings.Option("texture_pack")
+  if pack == nil then return end
+  st.packAtStart = st.packAtStart or pack
+  detail("Textures", s, function()
+    local choices = API.settings.OptionChoices("texture_pack")
+    if ui.BeginCombo("##texture_pack", choices[pack + 1] or "A folder of its own") then
+      for i, name in ipairs(choices) do
+        if ui.Selectable(name, i == pack + 1) and i ~= pack + 1 then API.settings.SetOption("texture_pack", i - 1) end
+      end
+      ui.EndCombo()
+    end
+    P.Tip("Replacement textures from a folder of Hailstone's textures folder, such as a pack Texture Studio built. "
+      .. "Off: the game's own.")
+    if pack ~= st.packAtStart then P.Faint("Used from the next start") end
+  end)
+end
+
+local function settingsCard(view, s, bh)
+  P.Title("Settings", "This computer's, for every server", s)
+  ui.BeginDisabled(view.busy)
+  if beginDetails("##settings", s, 84) then
+    detail("Music", s, function()
+      local v, changed = ui.Checkbox("##music", view.music)
+      if changed then API.pregame.LoginSet("music", v) end
+      ui.SameLine()
+      P.Faint("On the login, server and character screens")
+    end)
+    if not view.transient then
+      detail("Interface", s, function()
+        interfaceCombo(view)
+        P.Faint("Kept with " .. serverName(view))
+      end)
+    end
+    if view.gameFolders[1] then
+      detail("Game files", s, function()
+        local current = view.gameFolders[1]
+        if view.gameFolderFixed then
+          label(current.label, s)
+          P.Tip(current.path .. "\nSet by --game-dir or EQ_GAME_DIR.")
+          return
+        end
+        if ui.BeginCombo("##gamefiles", current.label) then
+          for i, f in ipairs(view.gameFolders) do
+            ui.PushID(i)
+            ui.BeginDisabled(not f.usable)
+            if ui.Selectable(f.label, i == 1) and i ~= 1 then API.pregame.LoginDo("gameFolder", i) end
+            ui.EndDisabled()
+            P.Tip(f.path .. (f.usable and "" or "\nNot usable now: see Browse."))
+            ui.PopID()
+          end
+          ui.Separator()
+          if ui.Selectable("Browse...") then API.pregame.LoginDo("browse") end
+          ui.EndCombo()
+        end
+        P.Tip("The EverQuest files to play with, RoF2 or live: " .. current.path .. "\nA server's own files go over them.")
+      end)
+    end
+    texturePack(s)
+    ui.EndTable()
+  end
+  ui.EndDisabled()
+  P.Status(view.status, view.busy, s)
+  P.AlignRight(P.ButtonsWidth(DONE, s))
+  if ui.Button("Done") then st.panel = nil end
+end
+
+-- ---------------------------------------------------------------- the box set
+-- What an account plays in a box login: its character (and that one's world), else character select on a world.
+local function characterLabel(c)
+  local who = c.level > 0 and string.format("  \194\183  %d %s", c.level, c.classes) or ""
+  return c.name .. who .. "  \194\183  " .. c.world
+end
+
+local function boxPlays(a)
+  if a.character ~= "" then
+    for _, c in ipairs(a.characters) do
+      if c.name == a.character and (a.world == "" or c.world == a.world) then return characterLabel(c) end
+    end
+    return a.character
+  end
+  return a.world ~= "" and ("Character select on " .. a.world) or "Character select, the world played last"
+end
+
+local function boxPlaysPicker(view, a, width)
+  ui.SetNextItemWidth(width)
+  if ui.BeginCombo("##plays", boxPlays(a), ui.ComboFlags.HeightLarge) then
+    for j, c in ipairs(a.characters) do
+      ui.PushID(j)
+      if ui.Selectable(characterLabel(c), c.name == a.character and c.world == a.world) then
+        API.pregame.LoginDo("character", a.username, c.name)
+      end
+      ui.PopID()
+    end
+    if #a.characters > 0 then ui.Separator() end
+    ui.TextDisabled("Pick at character select:")
+    if ui.Selectable("  on the world played last", a.character == "" and a.world == "") then
+      API.pregame.LoginDo("world", a.username, "")
+      API.pregame.LoginDo("character", a.username, "")
+    end
+    for _, w in ipairs(view.worlds) do
+      ui.PushID(w)
+      if ui.Selectable("  on " .. w, a.character == "" and a.world == w) then
+        API.pregame.LoginDo("world", a.username, w)
+        API.pregame.LoginDo("character", a.username, "") -- (the world alone picks its character: none here)
+      end
+      ui.PopID()
+    end
+    if #view.worlds == 0 then ui.TextDisabled("  (the worlds show once this server has listed them)") end
+    ui.EndCombo()
+  end
+end
+
+local function boxSetCard(view, s, bh)
+  P.Title("Box set", "Several accounts at once, each in its own window", s)
+  wrapped("Tick the accounts to play. The first plays in this window; each other opens a Hailstone window of its own "
+    .. "and enters its character.", C.muted)
+  ui.Dummy(0, 4 * s)
+  ui.BeginDisabled(view.busy)
+  local first = nil -- the first ticked account: it plays in this window
+  for _, a in ipairs(view.accounts) do if a.box and not first then first = a.username end end
+  local forget = nil
+  for _, a in ipairs(view.accounts) do
+    ui.PushID(a.username)
+    local x0, y0 = ui.GetCursorScreenPos()
+    local w = ui.GetContentRegionAvail()
+    ui.Indent(10 * s)
+    ui.Dummy(0, 2 * s)
+    ui.BeginDisabled(not a.canBox)
+    local v, changed = ui.Checkbox("##box", a.box)
+    if changed then API.pregame.LoginDo("box", a.username, v) end
+    ui.EndDisabled()
+    ui.SameLine()
+    local x, y = ui.GetCursorPos()
+    ui.SetCursorPos(x, y + 2 * s)
+    ui.PushFont(T.font.large)
+    ui.TextColored(C.text[1], C.text[2], C.text[3], 1, a.username)
+    ui.PopFont()
+    -- what the tick does now, at the row's right
+    local _, py = ui.GetItemRect()
+    local pill, col
+    if not a.canBox then pill, col = "needs a saved password", C.gold
+    elseif a.box then pill, col = a.username == first and "this window" or "new window", C.accent end
+    if pill then
+      ui.PushFont(T.font.tiny)
+      local pw = ui.CalcTextSize(pill) + 12 * s
+      ui.PopFont()
+      P.Pill(x0 + w - pw - 10 * s, py + 3 * s, pill, col, s)
+    end
+    if a.canBox then
+      P.Muted("Plays")
+      ui.SameLine()
+      boxPlaysPicker(view, a, ui.GetContentRegionAvail() - P.ButtonsWidth(FORGET, s) - 18 * s)
+      P.Tip("The character this account enters; or pick it yourself at character select")
+    else
+      ui.PushTextWrapPos(x0 + w - 10 * s - ui.GetWindowPos())
+      P.Faint("Log in with it once with Remember me and Save my password ticked.")
+      ui.PopTextWrapPos()
+    end
+    ui.SameLine()
+    if ui.SmallButton("Forget") then forget = a.username end
+    P.Tip("Forget this account and its saved password")
+    ui.Unindent(10 * s)
+    ui.Dummy(0, 2 * s)
+    local _, y1 = ui.GetCursorScreenPos()
+    local B = a.box and C.accent or C.frameBorder
+    ui.DrawRect(x0, y0, x0 + w, y1 - 2 * s, B[1], B[2], B[3], a.box and 0.6 or 1, 6 * s, 1)
+    ui.Dummy(0, 4 * s)
+    ui.PopID()
+  end
+  ui.EndDisabled()
+  if forget then
+    forgetName = forget
+    ui.OpenPopup("##forgetaccount")
+  end
+  ui.Dummy(0, 2 * s)
+  local n = view.boxCount
+  local playLabel = n == 0 and "Tick the accounts to play" or n == 1 and "Play 1 account" or string.format("Play %d accounts", n)
+  if P.Primary(playLabel .. "###loginbox", -1, bh * 1.2, view.boxReady and not view.busy) then
+    API.pregame.LoginDo("loginBox")
+    st.panel = nil
+  end
+  if view.headlessAvailable then
+    ui.BeginDisabled(view.busy or not view.boxReady)
+    if ui.Button("Play box set headless", -1, bh) then
+      API.pregame.LoginDo("loginBoxHeadless")
+      st.panel = nil
     end
     ui.EndDisabled()
-    P.Tip("Enter directly as " .. (q and q.name or "the selected character") .. " and launch the headless crew from:\n" ..
-      (view.crewIni or "crew.ini"))
   end
-  if q and not q.passwordSaved then
-    ui.PushTextWrapPos(0)
-    P.Faint(string.format("%s has no saved password: type it in Password, then Play.", q.account))
-    ui.PopTextWrapPos()
+  P.Status(view.status, view.busy, s)
+  P.AlignRight(P.ButtonsWidth(CLOSE, s))
+  if ui.Button("Close") then st.panel = nil end
+
+  -- (in this card: the question opens from its Forget buttons)
+  if P.Confirm("##forgetaccount", string.format("Forget %s on this server?", forgetName or ""),
+      "Its saved password leaves the system keyring.", "Forget", s) and forgetName then
+    API.pregame.LoginDo("forget", forgetName)
   end
 end
 
@@ -480,9 +822,14 @@ local function offerCard(o, s, bh)
   if o.description ~= "" then ui.TextWrapped(o.description) end
   if o.autoload then ui.TextWrapped("Starts automatically when enabled. Manage it from My add-ons.") end
   if o.installedVersion ~= "" then P.Faint("Installed now: " .. o.installedVersion) end
+  if (o.neededBy or "") ~= "" then P.Faint(o.neededBy .. " names it: install it only if you want it too.") end
   if o.kind ~= "tool" and o.kind ~= "upscaler" and o.kind ~= "ui" then
     ui.Text("It asks to:")
     bullets(o.caps, s)
+  end
+  if o.needs and #o.needs > 0 then
+    ui.Text("Other add-ons:")
+    bullets(o.needs, s)
   end
   P.Faint(o.key ~= "" and ("Signed with key " .. o.key .. ": later versions must carry the same key.")
     or "Not signed: later versions come from whoever controls the repository.")
@@ -763,36 +1110,8 @@ local function addonsCard(view, s, bh, standalone)
   end
 end
 
--- ---------------------------------------------------------------- the interface
--- The UI pack the server is played with, on the card itself (not under Edit): the screen changes to it at once,
--- and a saved server keeps it at once (hs.LoginSet "ui").
-local function interfacePicker(view, width)
-  P.Muted("Interface") -- (level with Music's text: ImGui aligns a text on the line to its frames' baseline)
-  ui.SameLine()
-  local available = ui.GetContentRegionAvail()
-  ui.SetNextItemWidth(math.max(1, math.min(width, available)))
-  if ui.BeginCombo("##ui", packName(view, view.ui)) then
-    for _, p in ipairs(view.uiPacks) do
-      ui.PushID(p.id)
-      local available = p.available ~= false
-      ui.BeginDisabled(not available)
-      if ui.Selectable(p.name, p.id == view.ui) and available and p.id ~= view.ui then API.pregame.LoginSet("ui", p.id) end
-      ui.EndDisabled()
-      P.Tip((p.description or "") .. "\nMade for: " .. p.input
-        .. (available and "" or "\nUnavailable: " .. (p.reason or "")))
-      ui.PopID()
-    end
-    ui.EndCombo()
-  end
-  local note = view.selected > 0 and UI_TIP_SAVED or UI_TIP_NEW
-  for _, p in ipairs(view.uiPacks) do
-    if p.id == view.ui and p.available == false then note = note .. "\nUnavailable: " .. (p.reason or "") end
-  end
-  P.Tip(note)
-end
-
--- ---------------------------------------------------------------- the corner
--- The updater's news (view.update, docs/updater.md): its sentence and its buttons, in the corner card.
+-- ---------------------------------------------------------------- notices
+-- The updater's news (view.update, docs/updater.md): its sentence and its buttons, in the build's popup.
 local function updateNotice(view, s)
   local u = view.update
   if not u then return end
@@ -819,84 +1138,6 @@ local function updateNotice(view, s)
   ui.Dummy(0, 2 * s)
 end
 
--- The corner card (view.about, docs/updater.md "What the player sees"): this build, whether it is up to date (or the
--- updater's news with its buttons), What's new (this release's part of CHANGELOG.md) and Hailstone's GitHub page.
-local ABOUT_COLORS = { uptodate = "good", checking = "muted", newer = "gold", unknown = "faint", off = "faint",
-  behind = "bad" }
-local function aboutCard(view, s)
-  local a = view.about
-  ui.PushFont(T.font.large)
-  ui.TextColored(C.text[1], C.text[2], C.text[3], 1, "Hailstone " .. a.version)
-  ui.PopFont()
-  if a.build ~= "" then P.Tip("This build: " .. a.build) end
-  if view.update then
-    updateNotice(view, s)
-  else
-    local col = C[ABOUT_COLORS[a.status] or "faint"]
-    if a.status == "checking" then
-      local _, lh = ui.CalcTextSize("Ag")
-      P.Spinner(lh / 2, s)
-      ui.SameLine()
-    elseif a.status == "uptodate" then
-      -- a dot in the line's colour (the fonts have no check mark)
-      local _, lh = ui.CalcTextSize("Ag")
-      local x, y = ui.GetCursorScreenPos()
-      ui.DrawCircleFilled(x + lh * 0.3, y + lh * 0.55, lh * 0.22, col[1], col[2], col[3], 1)
-      ui.Dummy(lh * 0.6, lh)
-      ui.SameLine()
-    end
-    ui.PushTextWrapPos(0)
-    ui.TextColored(col[1], col[2], col[3], 1, a.text)
-    ui.PopTextWrapPos()
-  end
-  ui.BeginDisabled(#a.notes == 0)
-  if ui.Button("What's new") then ui.OpenPopup("##whatsnew") end
-  ui.EndDisabled()
-  -- testing: test.whatsnew = 1 in ui/settings/modern.txt opens What's new once, for screenshots and the tests
-  if not notesTested and #a.notes > 0 and T.Setting("test.whatsnew") == "1" then
-    notesTested = true
-    ui.OpenPopup("##whatsnew")
-  end
-  P.Tip(#a.notes == 0 and "The release notes are not in this Hailstone folder (CHANGELOG.md)."
-    or "What changed in this version")
-  if a.page ~= "" then
-    ui.SameLine()
-    if ui.Button("GitHub") then API.pregame.LoginDo("openProject") end
-    P.Tip("Hailstone's page, in your web browser:\n" .. a.page)
-  end
-
-  local io = ui.GetIO()
-  local w = math.min(640 * s, io.width - 40 * s)
-  ui.SetNextWindowSize(w, 0, ui.Cond.Always)
-  ui.PushStyleVar(ui.StyleVar.WindowPadding, 16 * s, 14 * s)
-  local open = ui.BeginPopup("##whatsnew")
-  ui.PopStyleVar()
-  if open then
-    P.Heading("What's new in Hailstone " .. a.version)
-    ui.BeginChild("##notes", 0, math.min(460 * s, io.height * 0.6), false)
-    ui.PushTextWrapPos(0)
-    for _, line in ipairs(a.notes) do
-      ui.TextColored(C.accent[1], C.accent[2], C.accent[3], 1, "\194\183")
-      ui.SameLine()
-      ui.Indent(14 * s)
-      ui.TextWrapped(line)
-      ui.Unindent(14 * s)
-      ui.Dummy(0, 1 * s)
-    end
-    ui.PopTextWrapPos()
-    ui.EndChild()
-    ui.Dummy(0, 2 * s)
-    if a.page ~= "" then
-      if ui.Button("Open GitHub") then API.pregame.LoginDo("openProject") end
-      ui.SameLine()
-    end
-    P.AlignRight(P.ButtonsWidth(CLOSE, s))
-    if ui.Button("Close") or ui.IsKeyPressed(ui.Key.Escape) then ui.CloseCurrentPopup() end
-    ui.EndPopup()
-  end
-end
-
--- ---------------------------------------------------------------- the screen
 -- The picked server's suggested add-ons (view.addons.suggestions, docs/addons.md "Suggested add-ons"): its sentence,
 -- then Look at it (the install card: nothing is installed yet), Not now and Don't ask again.
 local function suggestionNotice(view, s)
@@ -922,184 +1163,284 @@ local function suggestionNotice(view, s)
   end
 end
 
-local function loginCard(view, s, bh)
-  local appearing = ui.IsWindowAppearing()
-  local subtitle
-  if view.transient then subtitle = "Test login"
-  elseif view.selected > 0 then subtitle = view.servers[view.selected].name
-  else subtitle = "New server" end
-  P.Title("Hailstone", subtitle, s)
-  ui.BeginDisabled(view.busy)
-  local submit = serverSection(view, s)
-  ui.Dummy(0, 4 * s)
-  submit = accountSection(view, s, appearing) or submit
-  ui.Dummy(0, 6 * s)
-  if P.Primary("Log in", -1, bh * 1.2, view.ready) then submit = true end
-  if submit and view.ready then API.pregame.LoginDo("login") end
-  if view.hasCrewIni then
-    ui.Dummy(0, 2 * s)
-    local q = view.characters[view.quick]
-    local crewOnlyW = ui.CalcTextSize("Crew only") + 18 * s
-    local gap = 6 * s
-    local mainW = math.max(80 * s, ui.GetContentRegionAvail() - crewOnlyW - gap)
-    local canCrewLogin = view.ready or (q ~= nil and view.host ~= "")
-    ui.BeginDisabled(not canCrewLogin)
-    local crewLabel = q and ("Log in " .. q.name .. " + crew.ini") or "Log in + crew.ini"
-    if ui.Button(crewLabel, mainW, bh) then API.pregame.LoginDo("loginWithCrew") end
-    ui.EndDisabled()
-    P.Tip("Enter directly as " .. (q and q.name or "this account") .. " in this window and launch the headless crew from:\n" ..
-      (view.crewIni or "crew.ini"))
-    ui.SameLine(0, gap)
-    if ui.Button("Crew only", crewOnlyW, bh) then API.pregame.LoginDo("launchCrew") end
-    P.Tip("Launch the headless crew from:\n" .. (view.crewIni or "crew.ini"))
+-- ---------------------------------------------------------------- this build
+-- The build's popup (view.about, docs/updater.md "What the player sees"): whether it is up to date, or the updater's
+-- news with its buttons, What's new (this release's part of CHANGELOG.md) and Hailstone's GitHub page.
+local ABOUT_COLORS = { uptodate = "good", checking = "muted", newer = "gold", unknown = "faint", off = "faint",
+  behind = "bad" }
+
+local function aboutPopup(view, s)
+  local a = view.about
+  ui.PushStyleVar(ui.StyleVar.WindowPadding, 14 * s, 12 * s)
+  local open = ui.BeginPopup("##about")
+  ui.PopStyleVar()
+  if not open then return end
+  ui.PushTextWrapPos(ui.GetCursorPos() + 320 * s)
+  ui.PushFont(T.font.large)
+  ui.TextColored(C.text[1], C.text[2], C.text[3], 1, "Hailstone " .. a.version)
+  ui.PopFont()
+  if a.build ~= "" then P.Faint("This build: " .. a.build) end
+  if view.update then
+    updateNotice(view, s)
+  else
+    local col = C[ABOUT_COLORS[a.status] or "faint"]
+    ui.TextColored(col[1], col[2], col[3], 1, a.text)
   end
-  if view.sessionTicketAvailable and not view.busy then
-    if ui.Button("Sign in with session", -1, bh) then API.pregame.LoginDo("resume_token") end
-  end
+  ui.PopTextWrapPos()
   ui.Dummy(0, 2 * s)
-  -- (toggles of their own: ImGui's collapsing header reaches past the card's padding)
-  if #view.gameFolders > 0 or API.settings.Option("texture_pack") ~= nil then
-    if ui.Selectable(more and "-  Fewer options" or "+  More options", false) then more = not more end
-    P.Tip(more and "" or "The game files and the texture pack")
-    if more then gameFiles(view, s) end
+  ui.BeginDisabled(#a.notes == 0)
+  if ui.Button("What's new") then
+    st.notes = true
+    ui.CloseCurrentPopup()
   end
-  if canBox(view) then
-    local label = view.boxCount > 0 and string.format("Box set (%d)", view.boxCount) or "Box set"
-    if ui.Selectable((boxOpen and "-  " or "+  ") .. label, boxOpen) then boxOpen = not boxOpen end
-    P.Tip(boxOpen and "Close the box set" or "Log in several accounts at once, each in its own window")
+  ui.EndDisabled()
+  P.Tip(#a.notes == 0 and "The release notes are not in this Hailstone folder (CHANGELOG.md)."
+    or "What changed in this version")
+  if a.page ~= "" then
+    ui.SameLine()
+    if ui.Button("GitHub") then API.pregame.LoginDo("openProject") end
+    P.Tip("Hailstone's page, in your web browser:\n" .. a.page)
   end
+  ui.EndPopup()
+end
+
+local function notesPopup(view, s)
+  local a = view.about
+  local io = ui.GetIO()
+  local w = math.min(640 * s, io.width - 40 * s)
+  ui.SetNextWindowSize(w, 0, ui.Cond.Always)
+  ui.PushStyleVar(ui.StyleVar.WindowPadding, 16 * s, 14 * s)
+  local open = ui.BeginPopup("##whatsnew")
+  ui.PopStyleVar()
+  if not open then return end
+  P.Heading("What's new in Hailstone " .. a.version)
+  ui.BeginChild("##notes", 0, math.min(460 * s, io.height * 0.6), false)
+  ui.PushTextWrapPos(0)
+  for _, line in ipairs(a.notes) do
+    ui.TextColored(C.accent[1], C.accent[2], C.accent[3], 1, "\194\183")
+    ui.SameLine()
+    ui.Indent(14 * s)
+    ui.TextWrapped(line)
+    ui.Unindent(14 * s)
+    ui.Dummy(0, 1 * s)
+  end
+  ui.PopTextWrapPos()
+  ui.EndChild()
+  ui.Dummy(0, 2 * s)
+  if a.page ~= "" then
+    if ui.Button("Open GitHub") then API.pregame.LoginDo("openProject") end
+    ui.SameLine()
+  end
+  P.AlignRight(P.ButtonsWidth(CLOSE, s))
+  if ui.Button("Close") or ui.IsKeyPressed(ui.Key.Escape) then ui.CloseCurrentPopup() end
+  ui.EndPopup()
+end
+
+-- ---------------------------------------------------------------- the top bar
+-- What waits in the add-ons: the picked server's suggestions and the updates to approve or install.
+local function addonsWaiting(view)
+  local n = #(view.addons.suggestions or {})
+  for _, r in ipairs(view.addons.rows) do
+    if r.group == "installed" and r.canUpdate then n = n + 1 end
+  end
+  return n
+end
+
+-- The server played on: the saved ones, then Add a server and Manage servers.
+local function serverSwitcher(view, s)
+  if view.transient then
+    label("Test login  \194\183  " .. view.host .. ":" .. view.port, s)
+    return
+  end
+  if st.setup then return end
+  ui.SetNextItemWidth(math.max(80 * s, math.min(230 * s, (ui.GetContentRegionAvail()))))
+  if ui.BeginCombo("##servers", serverName(view), ui.ComboFlags.HeightLarge) then
+    for i, sv in ipairs(view.servers) do
+      ui.PushID(i)
+      if ui.Selectable(sv.name, i == view.selected) and i ~= view.selected then
+        API.pregame.LoginDo("select", i)
+        st.mode = nil -- (that server's characters, or its account form)
+      end
+      P.Tip(sv.host .. ":" .. sv.port)
+      ui.PopID()
+    end
+    if #view.servers > 0 then ui.Separator() end
+    if ui.Selectable("+ Add a server") then
+      API.pregame.LoginDo("new")
+      openServers()
+    end
+    if ui.Selectable("Manage servers...") then openServers() end
+    ui.EndCombo()
+  end
+  P.Tip(view.host ~= "" and ("The server you play on: " .. view.host .. ":" .. view.port) or "The server you play on")
+end
+
+local barButtons = {} -- (the right-hand buttons' labels, kept from frame to frame for their width)
+
+-- The next of the bar's buttons on this line, else on the next one (a narrow window).
+local function flow(text, s)
+  ui.SameLine()
+  if ui.GetContentRegionAvail() < P.ButtonsWidth({ text }, s) then ui.NewLine() end
+end
+
+local function topBar(view, s)
+  ui.BeginDisabled(view.busy)
+  ui.PushFont(T.font.large)
+  local x, y = ui.GetCursorPos()
+  ui.SetCursorPos(x, y + 3 * s)
+  ui.TextColored(C.text[1], C.text[2], C.text[3], 1, "Hailstone")
+  ui.PopFont()
+  ui.SameLine(0, 18 * s)
+  serverSwitcher(view, s)
   ui.EndDisabled()
 
-  ui.Dummy(0, 2 * s)
-  ui.Separator()
-  P.Status(view.status, view.busy, s)
+  -- the right-hand buttons
+  local box = canBox(view) and not st.setup
+  local waiting = addonsWaiting(view)
+  local about = view.about
+  for i = #barButtons, 1, -1 do barButtons[i] = nil end
+  local boxLabel = view.boxCount > 0 and string.format("Box set (%d)", view.boxCount) or "Box set"
+  local addonsLabel = waiting > 0 and string.format("Add-ons (%d)", waiting) or "Add-ons"
+  local aboutLabel = view.update and "Update available" or about.version
+  if box then barButtons[#barButtons + 1] = boxLabel end
+  barButtons[#barButtons + 1] = addonsLabel
+  barButtons[#barButtons + 1] = "Settings"
+  barButtons[#barButtons + 1] = aboutLabel
+  barButtons[#barButtons + 1] = "Quit"
+  local width = P.ButtonsWidth(barButtons, s)
+  ui.SameLine()
+  if ui.GetContentRegionAvail() < width then ui.NewLine() end
+  P.AlignRight(width)
   ui.BeginDisabled(view.busy)
-  local v, changed = ui.Checkbox("Music", view.music)
-  if changed then API.pregame.LoginSet("music", v) end
-  ui.EndDisabled()
-  P.Tip("The music of the login, server select and character select screens (not the game's).")
-  if not view.transient then
-    ui.SameLine(0, 16 * s)
-    local pickerW = 130 * s
-    if ui.GetContentRegionAvail() < ui.CalcTextSize("Interface") + 8 * s + pickerW then ui.NewLine() end
-    interfacePicker(view, pickerW)
+  if box then
+    if ui.Button(boxLabel .. "###box") then st.panel = st.panel ~= "boxset" and "boxset" or nil end
+    P.Tip("Log in several accounts at once, each in its own window")
+    flow(addonsLabel, s)
   end
-  ui.SameLine()
-  local actionsW = P.ButtonsWidth(ADDONS_QUIT, s)
-  if ui.GetContentRegionAvail() < actionsW then ui.NewLine() end
-  P.AlignRight(actionsW)
-  if ui.Button("Add-ons") then API.pregame.LoginSet("addonsOpen", not view.addons.open) end
-  P.Tip("Find and install extra windows and features, and keep them up to date")
-  ui.SameLine()
+  local waitingCol = waiting > 0 and C.accent or C.text
+  ui.PushStyleColor(ui.Col.Text, waitingCol[1], waitingCol[2], waitingCol[3], 1)
+  if ui.Button(addonsLabel .. "###addons") then
+    API.pregame.LoginSet("addonsOpen", not view.addons.open)
+    st.panel = nil
+  end
+  ui.PopStyleColor()
+  P.Tip(waiting > 0 and "Add-ons waiting for you: this server's suggestions and updates"
+    or "Find and install extra windows and features, and keep them up to date")
+  flow("Settings", s)
+  if ui.Button("Settings") then
+    st.panel = st.panel ~= "settings" and "settings" or nil
+    API.pregame.LoginSet("addonsOpen", false)
+  end
+  P.Tip("The music, the interface, the game files and the texture pack")
+  flow(aboutLabel, s)
+  ui.EndDisabled()
+  local clicked
+  if view.update then
+    clicked = P.Primary(aboutLabel .. "###about", 0, 0, true)
+  else
+    local col = C[ABOUT_COLORS[about.status] or "faint"]
+    ui.PushStyleColor(ui.Col.Text, col[1], col[2], col[3], 1)
+    clicked = ui.Button(aboutLabel .. "###about")
+    ui.PopStyleColor()
+  end
+  if clicked then ui.OpenPopup("##about") end
+  P.Tip(view.update and view.update.text or ("Hailstone " .. about.version .. ": " .. about.text))
+  flow("Quit", s)
   if ui.Button("Quit") then API.pregame.LoginDo("quit") end
-  -- Server notices can fill the card. Keep the Add-ons button above that list.
-  suggestionNotice(view, s)
+  aboutPopup(view, s)
+  -- testing: test.whatsnew = 1 in ui/settings/modern.txt opens What's new once, for screenshots and the tests
+  if not st.notesTested and #about.notes > 0 and T.Setting("test.whatsnew") == "1" then
+    st.notesTested = true
+    st.notes = true
+  end
+  if st.notes then
+    st.notes = false
+    ui.OpenPopup("##whatsnew")
+  end
+  notesPopup(view, s)
+end
 
-  -- the confirmations (outside the disabled block: they open from it)
-  if P.Confirm("##deleteserver", string.format("Delete \"%s\"?", subtitle), DELETE_NOTE, "Delete", s) then
-    API.pregame.LoginDo("delete")
+-- ---------------------------------------------------------------- the screen
+local function signInCard(view, s, bh)
+  local appearing = ui.IsWindowAppearing()
+  suggestionNotice(view, s)
+  if st.setup then
+    setupCard(view, s, bh, appearing)
+  elseif st.mode == "characters" and #view.characters > 0 then
+    charactersCard(view, s, bh)
+  else
+    accountCard(view, s, bh, appearing)
   end
 end
 
-local tested = false
--- the cards, kept from frame to frame (their sizes and places are set each frame)
-local BOX_CARD = { key = "login.boxset", draw = boxSetCard }
-local LOGIN_CARD = { key = "login", draw = loginCard }
-local ADDONS_CARD = { key = "login.addons", draw = addonsCard }
-local QUICK_CARD = { key = "login.quick", draw = quickCard }
-local ABOUT_CARD = { key = "login.about", draw = aboutCard }
-local cards = {}
-local function addCard(c, w, h)
-  c.w, c.h = w, h
-  cards[#cards + 1] = c
-end
+local BAR = { key = "login.bar", draw = topBar }
+local SIGN_IN = { key = "login", draw = signInCard, w = 440 }
+local CARDS = {
+  servers = { key = "login.servers", draw = serversCard, w = 620 },
+  settings = { key = "login.settings", draw = settingsCard, w = 480 },
+  boxset = { key = "login.boxset", draw = boxSetCard, w = 560 },
+  addons = { key = "login.addons", draw = addonsCard, w = 520 },
+}
+local BAR_OPTS = { padX = 12, padY = 8, alpha = 0.82 }
 
-local function drawCard(c, view, s, bh, maxHeight, standalone)
+local function drawCard(c, view, s, bh, x, y, w, maxHeight, opts)
   local ok, err = true
-  if P.Begin(c.key, c.x, c.y, c.w, s, maxHeight) then
-    ok, err = pcall(c.draw, view, s, bh, standalone)
+  if P.Begin(c.key, x, y, w, s, maxHeight, opts) then
+    ok, err = pcall(c.draw, view, s, bh, true)
   end
   P.End()
   if not ok then error(err, 0) end
 end
 
+-- As the screen appears: the setup on a first start, else the characters when there are any, else the account form.
+local function appear(view)
+  st.panel = nil
+  st.setup = view.firstStart and { step = 1 } or nil
+  st.mode = #view.characters > 0 and "characters" or "account"
+  -- testing: test.login = addons, boxset, servers, settings, account or setup (and setup2, setup3) in
+  -- ui/settings/modern.txt opens that card as the screen first appears, and again when the screen appears after the
+  -- setting changed, for screenshots and the tests
+  local test = ui.GetSetting("test.login") or ""
+  if test ~= st.tested then
+    st.tested = test
+    if test == "addons" then API.pregame.LoginSet("addonsOpen", true)
+    elseif test == "boxset" or test == "servers" or test == "settings" then st.panel = test
+    elseif test == "more" then st.panel = "settings" -- (the old More options' name, for older screenshot scripts)
+    elseif test == "account" then st.mode = "account"
+    elseif test:match("^setup") then st.setup = { step = tonumber(test:sub(6)) or 1 } end
+  end
+end
+
 ui.window("Login", function()
   local view = API.pregame.LoginScreen(held and held.revision)
   if view == true then view = held else held = view end
-  if not view then return end
-  -- testing: test.login = addons (or boxset, more) in ui/settings/modern.txt opens the add-ons (or box set) card (or
-  -- More options) as the screen first appears, for screenshots (as the gamepad pack's test.login)
-  if not tested then
-    tested = true
-    local test = ui.GetSetting("test.login")
-    if test == "addons" then API.pregame.LoginSet("addonsOpen", true) end
-    if test == "boxset" then boxOpen = true end
-    if test == "more" then more = true end
-  end
-  local s = P.Scale()
-  local io = ui.GetIO()
-  local _, lh = ui.CalcTextSize("Ag")
-  local bh = lh + 14 * s
-  local cardW, quickW, addonsW, boxW, aboutW = 430 * s, 330 * s, 480 * s, 500 * s, 270 * s
-  local gap, margin = 18 * s, 16 * s
-  local addonsOpen = view.addons.open
-  local quick = #view.characters > 0
-  local box = boxOpen and canBox(view)
-  local _, ch = P.Size("login", cardW, 520 * s)
-  local _, qh = P.Size("login.quick", quickW, 300 * s)
-  local _, ah = P.Size("login.addons", addonsW, 420 * s)
-  local _, bxh = P.Size("login.boxset", boxW, 260 * s)
-  local _, abh = P.Size("login.about", aboutW, 90 * s)
-  -- Centre the cards as a row when they fit. On narrow screens, Add-ons opens on its own so its contents
-  -- stay in reach even when the other cards would fill the viewport.
-  for i = #cards, 1, -1 do cards[i] = nil end
-  if box then addCard(BOX_CARD, boxW, bxh) end
-  addCard(LOGIN_CARD, cardW, ch)
-  if quick then addCard(QUICK_CARD, quickW, qh) end
-  if addonsOpen then addCard(ADDONS_CARD, addonsW, ah) end
-  local rowW, rowH, colH = gap * (#cards - 1), 0, gap * (#cards - 1)
-  for _, c in ipairs(cards) do
-    rowW, rowH, colH = rowW + c.w, math.max(rowH, c.h), colH + c.h
-  end
-  if addonsOpen and io.width < rowW + 2 * margin then
-    local c = ADDONS_CARD
-    c.w = math.max(1, math.min(addonsW, io.width - 2 * margin))
-    c.x, c.y = (io.width - c.w) / 2, math.max(margin, (io.height - c.h) / 2)
-    drawCard(c, view, s, bh, math.max(1, io.height - margin - c.y), true)
+  local frame = ui.GetFrameCount()
+  if not view then
+    st.frame = -10
     return
   end
-  -- the corner card's room: cards that would reach under it move right of it, else below it, when they fit there
-  local aboutRight, belowAbout = margin + aboutW + gap, margin + abh + gap
-  local function place(x, w, h)
-    local y = math.max(margin, (io.height - h) / 2)
-    if x < aboutRight and y < belowAbout then
-      if aboutRight + w <= io.width - margin then x = aboutRight
-      elseif belowAbout + h <= io.height - margin then y = belowAbout end
-    end
-    return x, y
-  end
-  if io.width >= rowW + 2 * margin then
-    local x, y = place((io.width - rowW) / 2, rowW, rowH)
-    for _, c in ipairs(cards) do
-      c.x, c.y = x, y
-      x = x + c.w + gap
-    end
-  else
-    -- the login card first, then the others
-    if box then table.insert(cards, 2, table.remove(cards, 1)) end
-    local width = math.max(1, math.min(cardW, io.width - 2 * margin))
-    local x, y = place((io.width - width) / 2, width, colH)
-    for _, c in ipairs(cards) do
-      c.w = width
-      c.x, c.y = x, y
-      y = y + c.h + gap
-    end
-  end
-  ABOUT_CARD.x, ABOUT_CARD.y, ABOUT_CARD.w = margin, margin, aboutW
-  cards[#cards + 1] = ABOUT_CARD
-  for _, c in ipairs(cards) do
-    local maxHeight
-    if c == LOGIN_CARD or c == ADDONS_CARD then maxHeight = math.max(1, io.height - margin - c.y) end
-    drawCard(c, view, s, bh, maxHeight)
-  end
+  if frame - st.frame > 1 then appear(view) end
+  st.frame = frame
+  if st.mode == nil then st.mode = #view.characters > 0 and "characters" or "account" end
+  if st.panel == "boxset" and not canBox(view) then st.panel = nil end
+  if (st.panel == "servers") and view.transient then st.panel = nil end
+  -- Escape closes the card on top (not while a field has the keyboard)
+  local io = ui.GetIO()
+  if st.panel and not io.typing and ui.IsKeyPressed(ui.Key.Escape) then st.panel = nil end
+
+  local s = P.Scale()
+  local _, lh = ui.CalcTextSize("Ag")
+  local bh = lh + 14 * s
+  local margin, gap = 16 * s, 18 * s
+  drawCard(BAR, view, s, bh, margin, margin, io.width - 2 * margin, nil, BAR_OPTS)
+  local _, barH = P.Size(BAR.key, 0, 48 * s)
+  local top = margin + barH + gap
+
+  -- one card: the add-ons, a panel, or the sign-in card
+  local c = view.addons.open and CARDS.addons or CARDS[st.panel] or SIGN_IN
+  local w = math.max(1, math.min(c.w * s, io.width - 2 * margin))
+  local _, h = P.Size(c.key, w, 420 * s)
+  local x = (io.width - w) / 2
+  local y = math.max(top, (io.height - h) / 2)
+  drawCard(c, view, s, bh, x, y, w, math.max(1, io.height - margin - y))
 end)

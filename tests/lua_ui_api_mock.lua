@@ -39,6 +39,7 @@ local descriptors = {
   {"CharacterStats", "character", "Stats", "function", 0, false},
   {"WhoResults", "character", "WhoResults", "function", 0, false},
   {"ChatActivate", "chat", "Activate", "function", 2, false},
+  {"ChatAddTextFilter", "chat", "AddTextFilter", "function", 2, false},
   {"ChatClear", "chat", "Clear", "function", 2, false},
   {"ChatCloseTab", "chat", "CloseTab", "function", 2, false},
   {"ChatCloseWindow", "chat", "CloseWindow", "function", 2, false},
@@ -47,6 +48,7 @@ local descriptors = {
   {"ChatDefaultChannels", "chat", "DefaultChannels", "function", 0, false},
   {"ChatFilterGroups", "chat", "FilterGroups", "function", 0, false},
   {"ChatFilters", "chat", "Filters", "function", 0, false},
+  {"ChatFontFace", "chat", "FontFace", "function", 0, false},
   {"ChatHistory", "chat", "History", "function", 0, false},
   {"ChatHitModes", "chat", "HitModes", "function", 0, false},
   {"ChatInfo", "chat", "Info", "function", 0, false},
@@ -56,17 +58,21 @@ local descriptors = {
   {"ChatNewTab", "chat", "NewTab", "function", 2, false},
   {"ChatNewWindow", "chat", "NewWindow", "function", 2, false},
   {"ChatPage", "chat", "Page", "function", 0, false},
+  {"ChatRemoveTextFilter", "chat", "RemoveTextFilter", "function", 2, false},
   {"ChatReorderTab", "chat", "ReorderTab", "function", 2, false},
   {"ChatSelectTab", "chat", "SelectTab", "function", 2, false},
   {"ChatSetAlwaysHere", "chat", "SetAlwaysHere", "function", 2, false},
   {"ChatSetDefault", "chat", "SetDefault", "function", 2, false},
   {"ChatSetFilter", "chat", "SetFilter", "function", 2, false},
   {"ChatSetFont", "chat", "SetFont", "function", 2, false},
+  {"ChatSetFontFace", "chat", "SetFontFace", "function", 2, false},
   {"ChatSetHitMode", "chat", "SetHitMode", "function", 2, false},
   {"ChatSetTabFlash", "chat", "SetTabFlash", "function", 2, false},
   {"ChatSetTabFlashColor", "chat", "SetTabFlashColor", "function", 2, false},
   {"ChatSetTabScrollbar", "chat", "SetTabScrollbar", "function", 2, false},
   {"ChatSetTellWindows", "chat", "SetTellWindows", "function", 2, false},
+  {"ChatSetTextFiltersOn", "chat", "SetTextFiltersOn", "function", 2, false},
+  {"ChatSetTimestamps", "chat", "SetTimestamps", "function", 2, false},
   {"ChatSetTitle", "chat", "SetTitle", "function", 2, false},
   {"ChatSetWindowTitle", "chat", "SetWindowTitle", "function", 2, false},
   {"ChatSplitTab", "chat", "SplitTab", "function", 2, false},
@@ -74,6 +80,8 @@ local descriptors = {
   {"ChatTakeFocus", "chat", "TakeFocus", "function", 0, false},
   {"ChatTellWindows", "chat", "TellWindows", "function", 0, false},
   {"ChatText", "chat", "Text", "function", 0, false},
+  {"ChatTextFilters", "chat", "TextFilters", "function", 0, false},
+  {"ChatTimestamps", "chat", "Timestamps", "function", 0, false},
   {"ChatWindows", "chat", "Windows", "function", 0, false},
   {"CompareBagSlotItem", "compare", "BagSlotItem", "function", 0, false},
   {"CompareItem", "compare", "Item", "function", 0, false},
@@ -133,16 +141,27 @@ local descriptors = {
   {"UiHookList", "hooks", "List", "function", 0, false},
   {"UiHookRegister", "hooks", "Register", "function", 641, false},
   {"UiHookRemove", "hooks", "Remove", "function", 0, false},
+  {"HotBarActionSpec", "hotbars", "ActionSpec", "function", 0, false},
+  {"HotbarBindings", "hotbars", "Bindings", "function", 2, false},
   {"HotButton", "hotbars", "Button", "function", 0, false},
+  {"HotBarCheckRange", "hotbars", "CheckRange", "function", 0, false},
   {"HotButtonChecked", "hotbars", "Checked", "function", 0, false},
   {"ClickHotButton", "hotbars", "Click", "function", 8, false},
+  {"HotBarContext", "hotbars", "Context", "function", 0, false},
   {"HotButtonFace", "hotbars", "Face", "function", 0, false},
+  {"HotBarFlushLayout", "hotbars", "FlushLayout", "function", 2, false},
   {"IconSelectionIcon", "hotbars", "IconSelectionIcon", "function", 0, false},
   {"IconSelectionIcons", "hotbars", "IconSelectionIcons", "function", 0, false},
   {"HotButtonInfo", "hotbars", "Info", "function", 0, false},
   {"HotBarMenu", "hotbars", "Menu", "function", 0, false},
+  {"HotButtonPageInfo", "hotbars", "PageInfo", "function", 0, false},
+  {"HotBarPaging", "hotbars", "Paging", "function", 0, false},
+  {"HotBarSetPaging", "hotbars", "SetPaging", "function", 2, false},
+  {"HotBarSetSetting", "hotbars", "SetSetting", "function", 2, false},
   {"HotBarSetting", "hotbars", "Setting", "function", 2, false},
+  {"HotBarSettingsRevision", "hotbars", "SettingsRevision", "function", 0, false},
   {"HotButtonState", "hotbars", "State", "function", 0, false},
+  {"HotBarSwapActions", "hotbars", "SwapActions", "function", 8, false},
   {"InterfaceList", "interfaces", "List", "function", 0, false},
   {"InterfaceLoadBase", "interfaces", "LoadBase", "function", 0, false},
   {"InterfaceLoadData", "interfaces", "LoadData", "function", 0, false},
@@ -381,7 +400,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=12}}, {}
+  local API, modules = {version={major=1,minor=13}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -422,7 +441,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=12},modules={}}
+    local names,result={}, {version={major=1,minor=13},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

@@ -228,7 +228,7 @@ own-corpse and leadership checks and the next zone's entry use it.
 | Packet | Dir | Opcode | Layout |
 |---|---|---|---|
 | TargetMouse | C→Z | 0x075d | 4 B: u32 new target (0 = none). Sent on every target change |
-| TargetCommand | both | 0x58e2 | 4 B: u32 target. The server echoes it when it accepts a target (and sends it for pets); refused targets get "You cannot see your target" |
+| TargetCommand | both | 0x58e2 | 4 B: u32 target. Clicking the target's target HP gauge requests this ID. The server echoes an accepted ID (and can send one for pets). The client selects a known spawn and sends TargetMouse when the selection changes; an ID of 0 or an unknown one leaves the selection alone (CEverQuest::HandleWorldMessage sets it only when GetSpawnByID finds the spawn). The server reports "You cannot see your target" on refusal and the selection stays in place. |
 | AutoAttack / AutoAttack2 | C→Z | 0x109d / 0x3526 | 4 B each: u32 1 on / 0 off; both sent when the attack flag changes. EQEmu reads byte 0 of AutoAttack and ignores AutoAttack2 |
 | Consider | both | 0x742b | 20 B: u32 player, u32 target, u32 faction, u32 level, u8 pvp, 3 B. See note 1 |
 | ConsiderCorpse | C→Z | 0x5204 | Same 20 B layout as Consider, with the player and corpse IDs and the remaining fields zero |
@@ -397,7 +397,7 @@ Only OP_ShopPlayerBuy/Sell (field copies) and OP_CancelTrade have a RoF2 transla
 
 1. ShopRequest stock: item packets type 0x64 (header slot type 9, slot = instance id = merchant slot, price = per-unit copper, merchant_slot = stock, -1 unlimited).
 2. ShopPlayerBuy reply: the item arrives first as an item packet type 0x67. There is **no** OP_MoneyUpdate: the client takes the price itself (smallest coins first; the split may differ from the server's, the total agrees) and prints 1437 "You give%1 to %2." in the Merchants colour 0x114. Wave 0x8a (the cash register) plays only when the purse could pay; otherwise the coin is zeroed silently (FinishBuyingItem @0x6ef220, also a trader purchase, TraderShop 10 method 0).
-3. TradeRequest C→Z is sent on a left click on a spawn while holding an item or coin (within AvatarHeight + 20, 12294). Banker-type classes 40/63/64/66/74 refuse (8505). Z→C (a player asks): the client opens its trade window and replies with the Ack if it can trade.
+3. TradeRequest C→Z is sent on a left click on a spawn while holding an item or coin (within AvatarHeight + 20, 12294). Hailstone measures reach to the lower body of a grounded NPC for hand-ins (docs/mechanics.md, "Trades out of reach"). Banker-type classes 40/63/64/66/74 refuse (8505). Z→C (a player asks): the client opens its trade window and replies with the Ack if it can trade.
 4. TradeRequestAck: for an NPC the server answers itself ({me, NPC}). After the Ack for a pending request, the client opens the window and moves the held item (OP_MoveItem cursor → {3, slot}) or coin (OP_MoveCoin cursor → trade) into the offer. Clicking an NPC with a held item puts it in the first free Give slot. Clicking an empty Give slot uses that slot. Both moves send count 0 to offer the whole cursor item. NPCs get four slots. Player trades have eight slots and merge matching stacks first, sending the quantity moved when merging. A click on an empty player trade slot also goes through that first-free/merge path in Hailstone, unlike the original, whose CInvSlot::HandleLButtonUp @0x695670 (trade branch at @0x6963d2) moves the cursor item into the clicked empty slot for player trades too (docs/todo.md).
 5. CancelTrade: the client prints 1448/1450 and sends its own cancel back while a partner is set. Refunds come as item packets and OP_MoneyUpdate, then OP_FinishWindow/2 (empty).
 6. Say links: EQEmu say links are item links to item 0xF423F with the phrase id in augment 1 (augment 2 for silent links).
@@ -1589,7 +1589,8 @@ OP_CameraEffect (0x127f, zone → client; 8 bytes): u32 duration in ms, f32 inte
 camera effect (`game/camera_shake.h`): a stronger intensity replaces the current one (an equal one too, and only a
 longer duration moves the end), a weaker one or a NaN is ignored. Each frame adds a random offset of up to half the
 intensity each way to the drawn camera's position; the duration runs out, the clock going backwards wipes it, and a
-zone-in resets it (the original's zone-in path @0x4939b0). The player itself never moves.
+zone-in resets it (the original's zone-in path @0x4939b0). The player itself never moves. Hailstone's Screen
+Effects option scales the offset (docs/dev-ui.md "Accessibility"; 100 % as the original).
 
 The original adds the offset in the per-frame camera driver @0x796dd0 and hands the shaken position to its render
 camera; when that camera refuses the position (its vtable slot 0x38 returns nonzero) it falls back to the unshaken one.

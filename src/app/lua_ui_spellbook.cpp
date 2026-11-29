@@ -19,7 +19,8 @@
 //                                   (an empty gem only: StartSpellMemorization with bReplace 0)
 //   hs.ShowSpell(id [, temporary])   -- the spell's display window (CSpellDisplayManager::ShowSpell)
 //   title, stml = hs.SpellDetails(id) -- the spell display window's text (game/spell_display.h: duration, level,
-//                                   skill, mana, cast time, timers, the effect description), STML lines
+//                                   skill, mana, cast time, timers, the effect description), STML lines.
+//                                   Includes the extended data when the character's option is enabled.
 //   sets = hs.SpellSets()        -- 10 of { name, inUse, spells = { id or -1 x12 } }
 //   hs.SaveSpellSet(name)        -- the gems as a set (SaveLoadout)
 //   n = hs.SaveSpellSet(name, spells) -- (Hailstone's set editor) `spells` (gem 1..12: id, or -1 / nil for none) as
@@ -37,6 +38,7 @@
 
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "app/spell_ui.h"
 #include "ui/lua/lua_host.h"
 #include "game/spell_display.h"
 #include "net/game_connection.h"
@@ -229,13 +231,7 @@ int SpellDetails(lua_State* L) {
     // The display in a box the state owns across the pushes (plugin/lua_keep.h).
     game::SpellDisplay& d = plugin::lua_keep<game::SpellDisplay>(L);
     plugin::cxx_guard(L, [&] {
-        game::SpellDisplayContext ctx;
-        ctx.strings = &c.strings();
-        ctx.character = h.character;
-        ctx.player_level = c.player_status().level;
-        ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
-        ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
-        d = game::build_spell_display(*s, ctx);
+        d = spell_display(*s, c, h.character, c.client_option(game::ClientOption::ShowExtendedSpellData));
     });
     lua_pushlstring(L, d.title.data(), d.title.size());
     lua_pushlstring(L, d.description.data(), d.description.size());

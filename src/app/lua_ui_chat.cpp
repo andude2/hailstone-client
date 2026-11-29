@@ -29,6 +29,7 @@
 #include "app/lua_ui.h"
 #include "app/lua_ui_record.h"
 #include "app/ui_input.h"
+#include "core/ascii_case.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -40,6 +41,7 @@
 #include "game/item_links.h"
 #include "game/mq_colors.h"
 #include "game/spells.h"
+#include "mq/chat_text_filter.h"
 #include "net/game_connection.h"
 #include "plugin/lua_keep.h"
 #include "platform/local_time.h"
@@ -303,6 +305,12 @@ TimestampFormat timestamp_format(std::string_view value) {
     return TimestampFormat::Off;
 }
 
+std::string_view timestamp_value(TimestampFormat format) {
+    for (const auto& option : kTimestampOptions)
+        if (option.format == format) return option.value;
+    return "off";
+}
+
 // Hailstone: the local arrival time in grey before a line, nothing for a line of unknown time.
 // hs.ChatText formats every line of a window again each time a line comes, and each local time read the time zone
 // again (glibc stats /etc/localtime every call): the stamps were most of a chat window's frame in a fight. Time zones
@@ -496,6 +504,11 @@ struct ChatWnd {
     std::string tell_target;    // +0x234 (a tell window's player; the chat channel's name /channel gave)
     bool scrollbar = true;      // the output's WindowStyle bit 0
     int font = 3;               // CChatWindow::SetChatFont's index
+    // Hailstone: the tab's timestamp format (a kTimestampOptions value, _Timestamps). Empty: none of its own yet, so
+    // the UI pack's old shared setting (chat.timestamps), which kept one format for every tab.
+    std::string timestamps;
+    // Hailstone: the tab's own font face, a family of the UI font list (_FontFace). Empty: the UI's face.
+    std::string face;
     int language = 0;           // +0x274
     bool tell = false;          // bIsTellWnd
     int group = 0;              // visible frame slot (1-based)
@@ -598,6 +611,13 @@ bool iequal(std::string_view a, std::string_view b) {
            });
 }
 
+// The tab's timestamp format: its own, else the UI pack's old shared one (chat.timestamps), else none.
+TimestampFormat tab_timestamps(int w) {
+    if (!wnd(w).timestamps.empty()) return timestamp_format(wnd(w).timestamps);
+    const UiHost* h = chat_host();
+    return h && h->layout_setting ? timestamp_format(h->layout_setting(kTimestampSetting)) : TimestampFormat::Off;
+}
+
 // The window's settings under ChatWindow<n>_ (CChatWindow_SaveSettings @0x655d10) and the tabs' keys.
 void save_window(ui::UiIni& ini, int w) {
     const ChatWnd& c = wnd(w);
@@ -616,6 +636,10 @@ void save_window(ui::UiIni& ini, int w) {
     put("Highlight", c.flash ? "1" : "0");
     if (c.flash_color) put("HighlightColor", std::to_string(*c.flash_color));
     else ini.erase("ChatManager", k + "HighlightColor");
+    if (!c.timestamps.empty()) put("Timestamps", c.timestamps);
+    else ini.erase("ChatManager", k + "Timestamps");
+    if (!c.face.empty()) put("FontFace", c.face);
+    else ini.erase("ChatManager", k + "FontFace");
 }
 
 // CChatWindowManager::SaveChatSettings @0x64fe40. The original counts NumWindows less its tell windows, which then
@@ -640,6 +664,8 @@ void save_manager(ui::UiIni& ini) {
         ini.erase("ChatManager", std::format("ChatWindow{}_TabOrder", w));
         ini.erase("ChatManager", std::format("ChatWindow{}_Highlight", w));
         ini.erase("ChatManager", std::format("ChatWindow{}_HighlightColor", w));
+        ini.erase("ChatManager", std::format("ChatWindow{}_Timestamps", w));
+        ini.erase("ChatManager", std::format("ChatWindow{}_FontFace", w));
     }
     for (int g = 1; g <= kMaxChatWindows; ++g) {
         const auto& group = group_at(g);
@@ -669,9 +695,39 @@ void save_manager() {
     if (auto* ini = manager().ini) save_manager(*ini);
 }
 
+// The faces the tabs use, each once, to the client when they differ from the last told (UiHost::chat_font_faces).
+void sync_font_faces(bool always = false) {
+    static std::vector<std::string> told;
+    std::vector<std::string> faces;
+    for (int w = 0; w < kMaxChatWindows; ++w) {
+        const ChatWnd& c = wnd(w);
+        if (!c.used || c.face.empty()) continue;
+        if (std::find_if(faces.begin(), faces.end(), [&c](const std::string& f) { return iequals(f, c.face); }) ==
+            faces.end())
+            faces.push_back(c.face);
+    }
+    if (!always && faces == told) return;
+    told = faces;
+    if (UiHost* h = chat_host(); h && h->chat_font_faces) h->chat_font_faces(faces);
+}
+
 void changed() {
     ++manager().serial;
     save_manager();
+    sync_font_faces();
+}
+
+// A face name as hs.ChatSetFontFace and the ini take it: at most 128 bytes, no control characters; else none.
+std::string font_face_name(std::string_view face) {
+    if (face.size() > 128) return {};
+    for (char ch : face)
+        if (static_cast<unsigned char>(ch) < 32) return {};
+    return std::string(face);
+}
+
+void set_tab_timestamps(int w, TimestampFormat format) {
+    wnd(w).timestamps = std::string(timestamp_value(format));
+    changed();
 }
 
 // The categories ReportHit_* reads (the first six native modes) and the separate spell modes go to the connection.
@@ -737,8 +793,16 @@ std::uint32_t color_of(const ui::ChatLine& l) {
 }
 
 int routed_window(const ui::ChatLine& line) {
-    const auto channel = game::chat_channel_of_color(static_cast<std::int32_t>(color_of(line)));
-    const int window = manager().channel_map[static_cast<std::size_t>(channel)];
+    // Hailstone: a plugin's or script's own line goes by its own channel, whatever colour it was written in.
+    // Hailstone: a line with a route of its own (a stock server's DoT ticks, game::chat_channel_of_message) by that.
+    // While the player has left that channel on the main window (where every channel starts), the line goes where
+    // its colour's channel goes, so a stock server's DoT ticks stay with Other Messages until their own channels are
+    // moved (docs/mechanics.md "Extended chat routing").
+    const auto& map = manager().channel_map;
+    const auto by_color = game::chat_channel_of_color(static_cast<std::int32_t>(color_of(line)));
+    const auto channel = line.from_code ? game::kChatChannelCode : line.route >= 0 ? line.route : by_color;
+    int window = map[static_cast<std::size_t>(channel)];
+    if (!line.from_code && line.route >= 0 && window == 0) window = map[static_cast<std::size_t>(by_color)];
     return used(window) ? window : 0;
 }
 
@@ -1219,9 +1283,13 @@ std::vector<Row> filter_menu(int w, game::ChatFilterMenu menu) {
                 rows.push_back(submenu(group.menu, group.menu != game::ChatFilterMenu::ChatChannel || !joined.empty()));
     };
     if (menu == game::ChatFilterMenu::Filters) {
-        add_items([](const game::ChatFilterItem& it) { return it.channel <= 8 || it.channel == 49; });
+        // (Hailstone's Plugins and Scripts item after System Messages, before the submenus)
+        auto first = [](const game::ChatFilterItem& it) {
+            return it.channel <= 8 || it.channel == 49 || it.channel == game::kChatChannelCode;
+        };
+        add_items(first);
         add_submenus(menu); // Chat Channel, Melee, Spells
-        add_items([](const game::ChatFilterItem& it) { return it.channel > 8 && it.channel != 49; });
+        add_items([first](const game::ChatFilterItem& it) { return !first(it); });
     } else {
         add_submenus(menu); // (Hailstone's extended submenus)
         add_items([](const game::ChatFilterItem&) { return true; });
@@ -1551,18 +1619,35 @@ std::vector<Row> chat_menu(int w) {
         }
         return out;
     });
+    // Hailstone: the tab's own font face (the menu's tab), from the UI font list; "Same as UI" its face.
+    sub("Font", [](int win) {
+        std::vector<Row> out;
+        out.push_back(action("Same as UI", on_window(win, [](int page) {
+            wnd(page).face.clear();
+            changed();
+        }), true, wnd(win).face.empty()));
+        const UiHost* ui_host = chat_host();
+        std::vector<std::string> families = ui_host && ui_host->option_choices ? ui_host->option_choices("font_face")
+                                                                               : std::vector<std::string>{};
+        if (!families.empty()) families.erase(families.begin()); // ("Default", the UI's: Same as UI)
+        for (const std::string& family : families) {
+            out.push_back(action(family, on_window(win, [family](int page) {
+                wnd(page).face = family;
+                changed();
+            }), true, iequals(wnd(win).face, family)));
+        }
+        return out;
+    });
     rows.push_back(action("Use Tell Windows", [] { set_tell_windows(!tell_windows_on()); }, true, tell_windows_on()));
     const bool can_set_timestamps = h && h->layout_setting && h->set_layout_setting;
-    sub("Timestamps", [](int) {
+    // Hailstone: the tab's own format (the menu's tab); the other tabs keep theirs.
+    sub("Timestamps", [](int win) {
         std::vector<Row> out;
-        UiHost* hh = chat_host();
-        if (!hh || !hh->layout_setting || !hh->set_layout_setting) return out;
-        const auto selected = timestamp_format(hh->layout_setting(kTimestampSetting));
+        const auto selected = tab_timestamps(win);
         for (const auto& option : kTimestampOptions) {
-            out.push_back(action(option.example, [value = option.value] {
-                if (UiHost* current = chat_host(); current && current->set_layout_setting)
-                    current->set_layout_setting(kTimestampSetting, value);
-            }, true, option.format == selected));
+            out.push_back(action(option.example, on_window(win, [format = option.format](int page) {
+                set_tab_timestamps(page, format);
+            }), true, option.format == selected));
         }
         return out;
     }, can_set_timestamps);
@@ -2149,6 +2234,96 @@ int ChatSetFont(lua_State* L) {
     return 0;
 }
 
+// face = hs.ChatFontFace(slot)   -- Hailstone: the font face of the tab that is up, a family of the UI font list;
+// "" for the UI's own face
+int ChatFontFace(lua_State* L) {
+    int w = up_window(L, 1);
+    if (w < 0) return 0;
+    lua_pushlstring(L, wnd(w).face.data(), wnd(w).face.size());
+    return 1;
+}
+
+// hs.ChatSetFontFace(slot, face)   -- Hailstone: the font face of the tab that is up ("" or nil: the UI's), kept with
+// the tab; drawn once the client has loaded it (from the next frame), else in the UI's face
+int ChatSetFontFace(lua_State* L) {
+    int w = up_window(L, 1);
+    if (w < 0) return 0;
+    std::size_t length = 0;
+    const char* face = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &length) : "";
+    wnd(w).face = font_face_name(std::string_view(face, length));
+    changed();
+    return 0;
+}
+
+// on, texts = hs.ChatTextFilters()   -- Hailstone: MacroQuest's /filter name (mq/chat_text_filter.h): whether it is
+// on, and its texts in the order added ('*' first: anywhere in a line; otherwise how a line starts, case ignored).
+// Nothing without the client's automation.
+int ChatTextFilters(lua_State* L) {
+    UiHost* h = state().host;
+    if (!h || !h->chat_text_filters) return 0;
+    lua_pushboolean(L, h->chat_text_filters->enabled());
+    const auto& names = h->chat_text_filters->names();
+    lua_createtable(L, static_cast<int>(names.size()), 0);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        lua_pushlstring(L, names[i].data(), names[i].size());
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 2;
+}
+
+// hs.ChatSetTextFiltersOn(on)   -- Hailstone: /filter name on|off
+int ChatSetTextFiltersOn(lua_State* L) {
+    UiHost* h = state().host;
+    if (h && h->chat_text_filters) h->chat_text_filters->set_enabled(lua_toboolean(L, 1) != 0);
+    return 0;
+}
+
+// added = hs.ChatAddTextFilter(text)   -- Hailstone: /filter name add; false for an empty text, "*" alone or one listed already
+int ChatAddTextFilter(lua_State* L) {
+    UiHost* h = state().host;
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(L, 1, &length);
+    lua_pushboolean(L, h && h->chat_text_filters && h->chat_text_filters->add(std::string_view(text, length)));
+    return 1;
+}
+
+// removed = hs.ChatRemoveTextFilter(text)   -- Hailstone: /filter name remove (case ignored); false when not listed
+int ChatRemoveTextFilter(lua_State* L) {
+    UiHost* h = state().host;
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(L, 1, &length);
+    lua_pushboolean(L, h && h->chat_text_filters && h->chat_text_filters->remove(std::string_view(text, length)));
+    return 1;
+}
+
+// format = hs.ChatTimestamps(slot)   -- Hailstone: the timestamp format of the tab that is up ("off",
+// "12h-seconds", "24h-minutes" or "24h-seconds"), for hs.ChatText's stamps; a tab with none of its own yet has the
+// UI pack's old shared chat.timestamps
+int ChatTimestamps(lua_State* L) {
+    int w = up_window(L, 1);
+    if (w < 0) return 0;
+    const auto value = timestamp_value(tab_timestamps(w));
+    lua_pushlstring(L, value.data(), value.size());
+    return 1;
+}
+
+// hs.ChatSetTimestamps(slot, format)   -- Hailstone: the timestamp format of the tab that is up, as hs.ChatTimestamps
+// names them (true and "1" are "24h-seconds"; anything else off); kept with the tab
+int ChatSetTimestamps(lua_State* L) {
+    int w = up_window(L, 1);
+    if (w < 0) return 0;
+    auto format = TimestampFormat::Off;
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        std::size_t length = 0;
+        const char* value = lua_tolstring(L, 2, &length);
+        format = timestamp_format(std::string_view(value, length));
+    } else if (lua_toboolean(L, 2)) {
+        format = TimestampFormat::Hours24Seconds;
+    }
+    set_tab_timestamps(w, format);
+    return 0;
+}
+
 // names = hs.ChatDefaultChannels()   -- the Channel menu's items (hs.ChatSetDefault's order, 0-based)
 int ChatDefaultChannels(lua_State* L) {
     const auto items = game::chat_default_items();
@@ -2578,7 +2753,16 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
         ui::ChatLine l;
         l.channel = static_cast<ui::ChatChannel>(std::atoi(std::string(f[0]).c_str()));
         l.rgb = static_cast<std::uint32_t>(std::strtoul(std::string(f[1]).c_str(), nullptr, 16));
-        l.color = static_cast<std::uint32_t>(std::strtoul(std::string(f[2]).c_str(), nullptr, 10));
+        {
+            // The colour, and a route of its own after a colon ("325:77"; an older client reads the colour alone).
+            const std::string color(f[2]);
+            char* end = nullptr;
+            l.color = static_cast<std::uint32_t>(std::strtoul(color.c_str(), &end, 10));
+            if (end && *end == ':') {
+                const long route = std::strtol(end + 1, nullptr, 10);
+                if (route >= 0 && route < game::kChatChannelCount) l.route = static_cast<int>(route);
+            }
+        }
         if (timed) l.time = std::strtoll(std::string(f[3]).c_str(), nullptr, 10);
         l.peer = history_unescape(f[timed ? 4 : 3]);
         l.text = history_unescape(std::string_view(line).substr(at));
@@ -2626,6 +2810,11 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
 
 void chat_open_tell(const std::string& name) { open_tell(name); }
 
+void UiApi::reload_chat_colors() {
+    state().colors_loaded = false;
+    ++state().colors;
+}
+
 void save_chat_history(bool ending) {
     ChatState& s = state();
     UiHost* h = s.host;
@@ -2642,8 +2831,9 @@ void save_chat_history(bool ending) {
             const ui::ChatLine& l = lines[i];
             if (l.restored && l.text == kHistoryMark && l.group_messages.empty()) continue;
             const auto write = [&](std::string_view text) {
-                out << static_cast<int>(l.channel) << '\t' << std::format("{:x}", l.rgb) << '\t' << l.color << '\t'
-                    << l.time << '\t' << history_escape(l.peer) << '\t' << history_escape(text) << '\n';
+                out << static_cast<int>(l.channel) << '\t' << std::format("{:x}", l.rgb) << '\t' << l.color;
+                if (l.route >= 0) out << ':' << l.route;
+                out << '\t' << l.time << '\t' << history_escape(l.peer) << '\t' << history_escape(text) << '\n';
             };
             if (l.group_messages.empty()) {
                 write(l.text);
@@ -2768,6 +2958,9 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
         tab_order[static_cast<std::size_t>(w)] = num(key + "TabOrder", w);
         auto& c = wnd(w);
         c.flash = num(key + "Highlight", 1) != 0;
+        if (auto stamps = ini.get("ChatManager", key + "Timestamps"); stamps && !stamps->empty())
+            c.timestamps = std::string(timestamp_value(timestamp_format(*stamps)));
+        if (auto face = ini.get("ChatManager", key + "FontFace")) c.face = font_face_name(*face);
         if (auto rgb = ini.get("ChatManager", key + "HighlightColor")) {
             std::uint32_t value = 0;
             const char* end = rgb->data() + rgb->size();
@@ -2823,6 +3016,7 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
     }
     push_hit_modes();
     ++m.serial;
+    sync_font_faces(true); // (a new character: the client loads its tabs' faces)
 }
 
 void request_chat_link_all(std::vector<std::string> tags) {
@@ -2990,6 +3184,10 @@ void register_chat_api(lua_State* L, UiHost& h) {
                                    {"ChatSetTitle", ChatSetTitle}, {"ChatFilters", ChatFilters},
                                    {"ChatFilterGroups", ChatFilterGroups},
                                    {"ChatSetFilter", ChatSetFilter}, {"ChatSetFont", ChatSetFont},
+                                   {"ChatTimestamps", ChatTimestamps}, {"ChatSetTimestamps", ChatSetTimestamps},
+                                   {"ChatFontFace", ChatFontFace}, {"ChatSetFontFace", ChatSetFontFace},
+                                   {"ChatTextFilters", ChatTextFilters}, {"ChatSetTextFiltersOn", ChatSetTextFiltersOn},
+                                   {"ChatAddTextFilter", ChatAddTextFilter}, {"ChatRemoveTextFilter", ChatRemoveTextFilter},
                                    {"ChatDefaultChannels", ChatDefaultChannels}, {"ChatSetDefault", ChatSetDefault},
                                    {"ChatClear", ChatClear}, {"ChatNewTab", ChatNewTab},
                                    {"ChatCloseTab", ChatCloseTab}, {"ChatSelectTab", ChatSelectTab},

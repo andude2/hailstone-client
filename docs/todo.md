@@ -52,10 +52,14 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [ ] **Write the checklist.**
   - Its own doc, played on the stock PEQ test server, both packs, a physical controller.
   - What a GM character can script goes in `tests/live/*.quest`, run by `tools/live_smoke.sh` (docs/ci.md "Live smoke
-    tests"), which the nightly run plays: zoning, items and NPCs so far. Loot All, merchants, trades with players and
-    the UCS reconnect need new `tools/quest_probe.h` steps first.
+    tests"), which the nightly run plays: zoning, items, NPCs, combat and spells so far (spells with
+    `HAILSTONE_LIVE_CASTER` set). Loot All, merchants, trades with players and the UCS reconnect need new
+    `tools/quest_probe.h` steps first.
   - Built from the live items of "Combat and spells", "Movement", "Items and commerce", "Social and friends", "Navigation", "Item comparison", "Isometric camera" and "Check live".
 - [ ] Play it and fix what it finds.
+- [x] Live smoke scripts for combat and casting: spawn a mob, melee it, loot it; memorize, cast, buff and fade
+  (`tests/live/combat.quest`, `spells.quest`; the `melee`, `memorize`, `cast`, `expect-buff`, `fade` and `click-off`
+  steps of `tools/quest_probe.h`).
 - [ ] Shadow step (SPA 379): the zone collision `land_spell` needs ("Combat and spells").
 - [ ] The collision radius, too wide for doorways ("Movement").
 - [ ] Verify leave and follow-up requests in live play ("Adventures").
@@ -78,6 +82,10 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [ ] Session-long caches evicting ("Code health"); freed appearances' texture slots are freed already ("Check live").
 - [ ] An hour in a busy hub with zoning, and several clients on the shared asset cache.
 - [ ] Golden-image tests for a few zones (docs/plan.md section 5).
+- [x] Nightly performance scenes: a Release client's `--bench` in four zones in the viewer and logged in, each night's
+  frame times and memory compared with the last seven (`tools/perf_track.py`, docs/ci.md "Nightly performance").
+  - Open: a busy scene for the logged-in client (a hub with many spawns; it is timed wherever the character stands),
+    and the history read once a few weeks of nights have built up, to tune the thresholds.
 
 ### 1.0 RC
 
@@ -324,6 +332,10 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] The 0x2C loader in EQGraphicsDX9.dll: the fields read past and the polygon flags word (unknowns.md, World rendering).
 
 ### Items and commerce
+- [x] **No OP_MoveItem from an inventory or bag slot while casting** (EQEmu kicks for it; docs/mechanics.md "Item moves while casting"). Tests: `tests/bag_windows_test.cpp`.
+- [x] **The original's item moves while casting, read**: RoF2's slot click does nothing, silently, during a cast that is not a bard song (CInvSlot::HandleLButtonUp @0x695670). Hailstone refuses only a pickup, with a line of its own: a deliberate difference (docs/mechanics.md "Item moves while casting").
+- [x] **A window per bag slot (Pack<n>, BankPack<n>, SharedBankPack<n>); a swapped bag closes its window** (docs/dev-ui.md "Pack1..10"). Tests: `tests/bag_windows_test.cpp`, `tests/inventory_bags_key_test.cpp`.
+- [ ] **Check the original's tradeskill window when its bag leaves its slot** (docs/unknowns.md "A tradeskill window whose bag left its slot").
 - [ ] **Autosplit across installations.** Read an authoritative server value when the server can distinguish it from the stock RoF2 placeholder (docs/unknowns.md).
 - [ ] **A bag sub-slot past the bag's own BagSlots.** Settle what the original does with an item placed there (docs/unknowns.md "Items, inventory and commerce"); `game::Inventory` keeps it for now.
 - [x] Evolving-item Final Result inspection: native action-4 request, ordinary read-only item reply, received progress updates and a focusable gamepad action.
@@ -413,6 +425,14 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The player's own rename: the character name change (0x4d5a10). The connection's character name and the profile's take the new name, so every reader follows it.
 - [ ] OP_LevelAppearance's flag-on emitter takes the actor's turn (vf126 @0x1003a950; unknowns.md). It takes the world's axes.
 
+- [x] A login right after camping out: not a camp problem. Ten back-to-back `--bench` logins of one GM character on the
+  stock PEQ test server (2026-11-27, 0-2 s apart) all camped out and zoned in cleanly. The closed zone-ins of
+  2026-11-26 were the zone kicking a session in play ("Dropped by world CLE subsystem") when the same account logged
+  in again from a second process: EQEmu's world drops an account's older session on each EnterWorld
+  (`ServerOP_ZoneIncClient` / `ServerOP_DropClient`). The client then did what RoF2 does after a link death (3 s, 16 s,
+  character select; connection-and-network notes §6.4). `tools/perf_track.py` no longer waits between runs.
+  Only a GM's instant camp was run back to back; a player's 30 s camp (OP_Logout) was not.
+
 ### Real estate (player housing, guild halls)
 - [x] The packets, the manager (catalog, records, access, item rows, owned lists, areas, placed objects, occupancy), result messages, upkeep time left.
 - [x] Buy / sell / transfer checks, the offer dialog, escrow deposit from and withdrawal to the cursor, /realestate, /leaverealestate, the windows' keys.
@@ -493,7 +513,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Upscaling: a render scale** (`display.render_scale`, 50 .. 100 %) with AMD FSR 1 (EASU + RCAS, `display.sharpness`). Not seen in game or with /viewport.
 - [x] **Hailstone Texture Studio: HD texture packs built from the player's files on their GPU** (ncnn Vulkan, the PBRify models).
   - A tool add-on in its own repository (projecthailstone/hailstone-texstudio), built on `src/texpack`; the add-on manager's tool kind (docs/addons.md "Tools") installs and starts it.
-  - Options and the login screen's More options pick the pack (from the next start); Options starts the studio.
+  - Options and the login screen's Settings (Modern) or More options (Gamepad) pick the pack (from the next start); Options starts the studio.
   - Open: an install from the real GitHub on Windows; measuring an integrated GPU (Intel Iris Xe), NVIDIA and Windows' drivers; the 17 live textures the decoder cannot read; a pack's settings changing without a new pack; a pack applied without a restart.
 - [x] **Photo materials in built packs** (docs/graphics.md "Photo materials"). A classic zone's ground tiles rebuilt from Poly Haven's CC0 photo textures by the studio's rules, keeping the original's layout and colour; a zone file may set a material's colour in its art. The 34 classic outdoor zones built.
   - Open: the expansions' zones; the photos' repeat on large flat areas; a material tile preview in the studio; the studio's size estimate ignores the material tiles.
@@ -562,6 +582,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 ### Updates (docs/updater.md)
 - [x] **The updater:** the signed manifest from the release feed; core, browser and installed plugins downloaded as their own packages, an unchanged one skipped; install at quit with Restart now; rollback of a cut-off install or a version that does not start; the notice in both packs' login screens and the client's own. Run for real on Linux against a local HTTP server (`hailstone_sign try`, packages from `make_update.py`).
 - [x] **The login screen's corner:** this build, whether it is up to date, What's new (this version's part of the shipped CHANGELOG.md) and the GitHub page, in both packs and the client's own. Open: seen with a real update check.
+- [x] **The login screen laid out again** (both packs): characters first, the account form a click away, a top bar (Modern) or pages (Gamepad) for the servers, settings, box set and add-ons, a first-start setup (`login.first_login_done`), and each error's fix beside it (`status.kind`). Unit and UI pack tests, screenshots in the dev client. Open: a live login and box set against the test server with the new screens; a first start from a truly fresh install; the client's own ImGui screen (`ui/dev_screens.cpp`) keeps its old layout.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
 - [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
@@ -569,6 +590,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [ ] A lock between Hailstone windows the client did not start (two copies opened by hand): each still has its own updater and add-on manager on the same `download/` and `addons/` files.
 - [ ] A release job in CI (packages, manifest, signature, upload).
+- [x] **Crash reports of release builds name functions:** release and nightly builds keep their debug information aside (`HAILSTONE_SEPARATE_SYMBOLS`, `release-symbols/<version>/<platform>/`), Linux reports carry the build ID, and `tools/symbolize_crash.py` names their frames (docs/hardening.md "Crash reports from release builds").
+- [ ] Crash symbols, open: a Windows minidump is read by hand in a debugger (nothing automates it); macOS keeps no symbols; a plugin's or SDL's frames are not named by the tool.
 - [x] **Release images pinned by digest.** `linux.Dockerfile` is pinned by digest with an apt snapshot date; MSVC 17.14 and SDK 10.0.26100 in `msvc_setup.sh` (docs/updater.md "Making a release").
 - [x] **macOS arm64 releases:** a plain folder like Linux's with MoltenVK beside the binary; built, tested and signed ad hoc by the macOS workflow (docs/ci.md "macOS arm64"), packed and signed into the manifest locally. No Developer ID or notarization, by choice: players clear the quarantine (README.md).
 - [ ] **macOS on a Mac.** Only the build and headless tests have run.
@@ -612,7 +635,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **MQ's `Math` TLO (its Calculate arithmetic), `If` and `Range`,** and the rest of MQ's int, float and string members with MQ's edge cases (`mq/calc.h`).
 - [x] The TLO members E3 reads on `Me`, items, spells, `Target`, spawns and `Group` (aggro, AAs, disciplines, gem and cast timers, augments, item links, the client's own stacking rules for `StacksWith` / `WillLand`). Unit tests only; not tried with E3.
 - [x] MQ's `FindItemBank`, `FindItemBankCount` (the bank and shared bank, bags included, by name or id) and the top-level `AltAbility` (any AA the table holds; a name's rank: docs/unknowns.md). Unit tests only.
-- [ ] `Spell.StacksWithDiscs` (its spell column is not decoded) and other MQ plugins' TLOs (`DanNet`, `NetBots`, `MoveUtils.Stuck`) and `Defined`, which E3 also reads. (`MoveUtils.GM` is not needed.)
+- [x] `MoveUtils.Stuck` (MQ2MoveUtils' TLO), from the walk's own stall test. Unit tests only.
+- [ ] `Spell.StacksWithDiscs` (its spell column is not decoded) and other MQ plugins' TLOs (`DanNet`, `NetBots`) and `Defined`, which E3 also reads.
 - [x] `Window[name].Open` from the connection's state for the windows that mirror it (casting, spell book, loot, merchant, bank, trade, give, dialogs, `pack1`..`pack10`), with no UI needed. Unit tests only.
 - [x] **E3's /notify, UI-independent.** `/notify` (leftmouseup, rightmouseup, listselect, tabselect, newvalue) with MQ's child names (game/window_notify.h). What E3 presses runs from the client's state, UI or none, and the stock windows read the same state: the confirmation's question (`answer_confirmation_question`), the task offer and respawn option picked (`TaskOffers::selected`, `respawn_selected_option`), the merchant's item and Show All (`MerchantSession::considered`, `merchant_show_all`), the Alt. Currency pick and Display Missing, the quantity dialog's slider and box (`UiHost::quantity_entry`). Unit tests only; not tried with E3 or in game.
 - [x] **E3's window reads, UI-independent.** `Window.Child[name]` (`Text`, `Enabled`, `Value`, `List`, `Open`, `Name`) from the stock windows' own state (`UiApi::window_child`: the answers they draw with, nothing drawn needed), the methods `DoOpen`, `DoClose`, `LeftMouseUp` and `RightMouseUp` acting as they are read (a click as `/notify` sends it), and `/invoke`. Unit tests with no ImGui context or Lua; not tried with E3 or in game.
@@ -643,8 +667,31 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Add-ons against the real GitHub: a public repository's release and branch, through GitHub's redirects to its asset hosts (unit tests and an in-memory GitHub only).
 - [ ] Add-ons on Windows (the WinHTTP final-address check compiles; not run) and a plugin add-on on macOS.
 - [x] **A `core` package does not write over an add-on's plugin folder:** its files in such a folder are left out of the install (5df5960; docs/addons.md).
+- [x] **Dependencies between add-ons** (`requires` / `wants`): each offered on its own card after the add-on (the index first, else the record's source), an add-on that waits until what it requires runs and stops with it, `mq.addon` and the host's `addon_version`, the rows' notes (docs/addons.md "Dependencies"). Unit tests, test hosts and an in-memory GitHub.
+  - Open: a dependency's card from the real add-on index; an add-on with `requires` released and installed from GitHub; a plugin that requires a script, live.
 
 ## 3. UI
+
+- [ ] The C++ spell windows' icons (`ui/spell_windows.cpp` `SpellIconCache`) read stock RoF2's 7 `spells01..07.tga`
+  from `uifiles/default` only; the Lua packs' (`UiTextures::spell_icon`) take as many sheets as the UI's
+  `A_SpellIcons` lists, so a server UI with more sheets shows its later icons in the packs only.
+- [ ] Map legacy window placement to matching pack-specific windows where the Modern and Gamepad layouts can use it.
+- [x] **Accessibility** (presentation, so Hailstone's own, not a RoF2 rule; docs/dev-ui.md "Accessibility").
+  - [x] Colour Vision (deuteranopia, protanopia, tritanopia): the con colours everywhere `game::con_rgb` reaches, and
+    the packs' health, good and bad colours. Con Labels for the target.
+  - [x] A minimum text size: the UI and plate fonts, the Lua bridge's font calls and `ui.DrawText`.
+  - [x] Screen Effects: the lightning flash, OP_CameraEffect's shake, the drunken field-of-view warp.
+  - [ ] The map's labels under the minimum text size (`app/lua_ui_map.cpp` draws them at a zoom-scaled size).
+  - [ ] Chat channel colours: they are the player's user colours (Options > Colors); a colour-blind-safe preset for
+    them, and the target ring's con colours (its own colour pickers).
+  - [ ] Con Labels on the name plates and the extended target rows, not only the target windows.
+  - [ ] The drunkenness first-person switch and the knockout overhead view under Screen Effects (left as the game has
+    them: camera changes, not flashes).
+  - [ ] Seen with a colour-blind player, and in a live session (checked with unit tests and login-screen screenshots
+    of the minimum text size in both packs only).
+  - [ ] The extended consider chat colours a server may send (user colours 390..396) keep the default con set until
+    the chat colours load again after a Colour Vision change.
+  - [ ] Later: text-to-speech for chosen chat channels, behind a `platform/` interface.
 
 - [x] Trace and fix the upstream gamepad all-pack smoke test's cursor-extent assertion with ImGui debug checks enabled (docs/unknowns.md "UI").
 
@@ -781,6 +828,9 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] Shift-click / Ctrl-click quantity flags (checked live).
 - [x] Modern quantity dialog: opened again for another request while its box has the keyboard, the box shows the new amount.
 - [x] Equip slot availability (the profile's slot mask) and auto-inventory's use check, ported.
+- [x] Auto-inventory topping up the stacks in the general slots and bags, read (PcZoneClient_AutoInventoryOrDropItem
+  @0x586710). Hailstone does it before an empty worn slot, RoF2 after: a deliberate difference (docs/mechanics.md
+  "Auto-inventory").
 - [x] **Guilds tried live with a GM-made guild** (2026-10-29): invites across zones, chat, MOTD, ranks and permissions, notes, alts, leader change, the guild bank.
   - Open: a second member's view of the guild bank; /guildwar and /guildpeace are only logged by EQEmu.
 - [x] **The guild window's Tribute page:** each member's tribute and trophy states, donations, last donation; the opt-out buttons (`guild_tribute_opt_out`, `guild_tribute_opt`). Seen live 2026-10-31 (playprobe `--tribute-opt-out`, `--tribute-cycle`).
@@ -816,6 +866,10 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] **Untested GPU paths** (neither run on such hardware).
   - A GPU without a sampleable D32_SFLOAT depth attachment (the D32_SFLOAT_S8_UINT / D24_UNORM_S8_UINT fallback, with `separateDepthStencilLayouts`) under the validation layers.
   - ObjectRenderer's instance flush on a driver with non-coherent host memory.
+  - Forced on any GPU by `HAILSTONE_GPU_FALLBACKS` (docs/graphics.md "Forcing the GPU fallbacks"), drawn each night
+    under the validation layers (docs/ci.md "Nightly GPU fallbacks"). Open: a GPU that really has them. On AMD the
+    memory stays coherent under `non-coherent`, so a missing flush shows nothing there, and `depth-d24` cannot be
+    forced.
 
 - [ ] **The 60 Hz game clock in a live session.** Checked live 2026-11-18: jumps, falls and fall damage the same at 30, 60, 144 and uncapped; turning; a stalled zone load. Open: /follow and camera smoothness at each rate, strafing feel.
 - [ ] **The cameras 1..5 in a live session** (docs/mechanics.md "Cameras"). Each one's place, the wall sweep and sitting (the tether's bone 0) checked live 2026-11-18. Open: mouse look and the camera keys in each, doors, riding.

@@ -40,6 +40,7 @@ struct MapSpawnMark {
     std::uint32_t rgb = 0xffffff;
     int layer = 0;     // the map's layer 0..3
     std::string label; // "" the dot alone
+    bool hover_label = false;
 };
 
 enum MapPolicyFlags : std::uint32_t {

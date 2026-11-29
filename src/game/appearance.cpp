@@ -60,10 +60,12 @@ namespace hailstone::game {
 			for (std::uint8_t bits : kinds) sig = (sig << 1) | ((f & bits) != 0 ? 1u : 0u);
 			return sig;
 		};
+		for (int i = 0; i < kHeroForgeArmorFilterCount; ++i)
+			if (kHeroForgeArmorFilters[static_cast<std::size_t>(i)] == filter) return i;
 		const std::uint32_t want = signature(filter);
 		for (int i = 0; i < kHeroForgeArmorFilterCount; ++i)
 			if (signature(kHeroForgeArmorFilters[static_cast<std::size_t>(i)]) == want) return i;
-		return -1;
+		return kHeroForgeArmorFilterCount - 1;
 	}
 
 	bool is_pc_model_race(std::uint32_t race) {
@@ -112,10 +114,23 @@ namespace hailstone::game {
 		return a.material[s];
 	}
 
-	int luclin_armor_slot(const Appearance& a, std::uint32_t race, int slot) {
-		if (!is_robe(a.material[kSlotChest])) return slot;
-		if (slot == kSlotArms || slot == kSlotWrists || (slot == kSlotLegs && race == 330)) return kSlotChest;
-		return slot;
+	LuclinSlotDress luclin_slot_dress(const Appearance& a, std::uint32_t race, int slot, bool filtered,
+	                                  std::int32_t chest_drawn, std::uint32_t chest_tint) {
+		LuclinSlotDress d;
+		if (slot < kSlotChest || slot > kSlotFeet) return d;
+		const bool sleeve = slot == kSlotArms || slot == kSlotWrists || (slot == kSlotLegs && race == 330);
+		if (sleeve && chest_drawn >= 0 && is_robe(static_cast<std::uint32_t>(chest_drawn))) {
+			d.material = static_cast<std::uint32_t>(chest_drawn);
+			d.tint = chest_tint;
+			d.no_tint = a.hero_forge[kSlotChest] != 0 && !filtered;
+			d.from_chest = true;
+			return d;
+		}
+		const auto s = static_cast<std::size_t>(slot);
+		d.no_tint = a.hero_forge[s] != 0 && !filtered;
+		d.material = d.no_tint ? a.new_armor_type[s] : a.material[s];
+		d.tint = a.tint[s];
+		return d;
 	}
 
 	namespace {

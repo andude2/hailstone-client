@@ -467,9 +467,15 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
         if (!o.description.empty()) ImGui::TextWrapped("%s", o.description.c_str());
         if (o.autoload) ImGui::TextWrapped("Starts automatically when enabled. Manage it from My add-ons.");
         if (!o.installed_version.empty()) ImGui::Text("Installed now: %s", o.installed_version.c_str());
+        if (!o.needed_by.empty())
+            ImGui::TextDisabled("%s names it: install it only if you want it too.", o.needed_by.c_str());
         if (o.kind != "tool" && o.kind != "upscaler" && o.kind != "ui") {
             ImGui::TextUnformatted("It asks to:");
             list(o.caps);
+        }
+        if (!o.needs.empty()) {
+            ImGui::TextUnformatted("Other add-ons:");
+            list(o.needs);
         }
         ImGui::TextWrapped("%s", o.key.empty() ? "Not signed: later versions are taken from whoever controls the "
                                                  "repository."
@@ -1421,12 +1427,23 @@ bool load_login_settings(LoginView& view, Config& config, const std::filesystem:
             }
         }
     }
+    // (a player with saved accounts from before the setup existed never sees it)
+    view.first_start = !config.get_bool("login.first_login_done", false) &&
+                       std::none_of(view.profiles.begin(), view.profiles.end(),
+                                    [](const ServerProfile& p) { return !p.accounts.empty(); });
     int index = view.profiles.empty() ? -1 : 0;
     if (auto id = config.get("login.profile"))
         if (const ServerProfile* p = find_profile(view.profiles, *id))
             index = static_cast<int>(p - view.profiles.data());
     select_profile(view, index);
     return changed;
+}
+
+bool finish_first_start(LoginView& view, Config& config) {
+    view.first_start = false;
+    if (config.get_bool("login.first_login_done", false)) return false;
+    config.set_bool("login.first_login_done", true);
+    return true;
 }
 
 std::optional<ServerProfile> store_login_settings(LoginView& view, Config& config) {
@@ -2105,17 +2122,18 @@ std::string ChatLine::group_label() const {
     return std::format("{} {} [{}]", group_expanded ? '-' : '+', text, group_messages.size());
 }
 
-void ChatView::add(ChatChannel channel, std::string text, std::uint32_t rgb, std::uint32_t color, std::string peer) {
+void ChatView::add(ChatChannel channel, std::string text, std::uint32_t rgb, std::uint32_t color, std::string peer,
+                   bool from_code, int route) {
     lines.push_back({channel, std::move(text), rgb, color, std::move(peer), 0, false,
-                     static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false});
+                     static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false, from_code, route});
     while (lines.size() > max_lines) lines.pop_front();
     scroll_to_bottom = true;
 }
 
-void ChatView::add_chat_group(std::string title, std::vector<std::string> messages) {
+void ChatView::add_chat_group(std::string title, std::vector<std::string> messages, bool from_code) {
     if (title.empty() || title.find_first_of("\r\n\0", 0, 3) != std::string::npos || messages.empty() || max_lines == 0)
         return;
-    add(ChatChannel::System, std::move(title));
+    add(ChatChannel::System, std::move(title), 0, 0, {}, from_code);
     lines.back().group_messages = std::move(messages);
 }
 
@@ -2381,6 +2399,10 @@ void target_window(const TargetView& view, bool attacking, InGameActions& action
     } else {
         ImGui::TextColored(rgb_color(view.con_rgb), "%s", view.name.c_str());
         ImGui::SameLine();
+        if (!view.con_label.empty()) {
+            ImGui::TextColored(rgb_color(view.con_rgb), "(%s)", view.con_label.c_str());
+            ImGui::SameLine();
+        }
         ImGui::TextColored(kDimColor, "L%d  %.0f away", view.level, view.distance);
         points_bar("HP", static_cast<float>(view.hp_percent) / 100.0f, ImVec4(0.80f, 0.18f, 0.18f, 1.0f),
                    std::format("{}%", view.hp_percent));

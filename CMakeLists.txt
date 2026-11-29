@@ -91,6 +91,11 @@ option(HAILSTONE_BROWSER "Build the in-game browser's helper on CEF" ${HAILSTONE
 # The clang-cl build did not crash there; it takes the same flag.
 if(MSVC)
   string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  # Toolset 14.40 (VS 17.10) made std::mutex's constructor constexpr, and code built that way crashes in _Mtx_lock
+  # (0xc0000005 in MSVCP140.dll, before any window or log) when the system's msvcp140.dll is older than 14.40, even
+  # with a newer redistributable listed as installed (issue #250). Microsoft's switch keeps the old constructor. It is
+  # set before the dependencies so SDL3 and the rest, which share the one msvcp140.dll, are built the same way.
+  add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
   # The Visual Studio generator hands cl.exe a project's files in one call; /MP compiles them in parallel. Ninja and
   # clang-cl compile one file per call, so it changes nothing there.
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -99,6 +104,7 @@ if(MSVC)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+include(SeparateSymbols) # before the dependencies: its compile options apply to them too
 include(Dependencies)
 include(Shaders)
 
@@ -123,6 +129,7 @@ add_library(hailstone_engine STATIC
   src/core/version.cpp
   src/core/ed25519.cpp
   src/core/update_manifest.cpp
+  src/core/addon_dependency.cpp
   src/core/addon_manifest.cpp
   src/core/addon_index.cpp
   src/core/changelog.cpp
@@ -147,6 +154,7 @@ add_library(hailstone_engine STATIC
   src/mq/tlo.cpp
   src/mq/tlo_game.cpp
   src/mq/spawn_search.cpp
+  src/mq/chat_text_filter.cpp
   src/mq/map_filter.cpp
   src/mq/parse.cpp
   src/mq/commands.cpp
@@ -316,6 +324,7 @@ add_library(hailstone_engine STATIC
   src/core/server_profile.cpp
   src/core/character_files.cpp
   src/core/character_import_source.cpp
+  src/core/character_import_transaction.cpp
   src/core/atomic_file.cpp
   src/core/config.cpp
   src/core/ini_file.cpp
@@ -352,6 +361,7 @@ add_library(hailstone_engine STATIC
   src/app/login_token_session.cpp
   src/app/updater.cpp
   src/app/update_install.cpp
+  src/app/addon_dependency_gate.cpp
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_suggest.cpp
@@ -362,8 +372,11 @@ add_library(hailstone_engine STATIC
   src/app/item_preview_view.cpp
   src/app/item_ui.cpp
   src/app/perf_ui.cpp
+  src/app/shared_memory_options.cpp
+  src/app/frame_bench.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
+  src/app/actions_ui_hotbar_bindings.cpp
   src/app/actions_ui_sets.cpp
   src/app/actions_ui_import.cpp
   src/app/character_import_ui.cpp
@@ -429,6 +442,7 @@ add_library(hailstone_engine STATIC
   src/app/spawn_pick.cpp
   src/game/nameplate_canvas.cpp
   src/ui/lua/lua_nameplate_canvas.cpp
+  src/render/gpu_fallbacks.cpp
   src/render/gpu_requirements.cpp
   src/render/graphics_tier.cpp
   src/render/gpu_cache_protocol.cpp
@@ -578,6 +592,7 @@ add_library(hailstone_engine STATIC
   src/game/item_options.cpp
   src/game/nameplate_overlap.cpp
   src/game/nameplate_style.cpp
+  src/game/accessibility.cpp
   src/game/option_commands.cpp
   src/game/output_file.cpp
   src/ui/lua/lua_host.cpp
@@ -585,6 +600,7 @@ add_library(hailstone_engine STATIC
   src/ui/lua/lua_imgui.cpp
   src/ui/lua/lua_code_editor.cpp
   src/ui/code_syntax.cpp
+  src/ui/clipped_rows.cpp
   src/ui/ui_textures.cpp
   src/ui/ui_packs.cpp
   src/ui/ui_ini.cpp
@@ -595,6 +611,7 @@ add_library(hailstone_engine STATIC
   src/app/drive_control.cpp
   src/app/drive_observe.cpp
   src/app/headless_app.cpp
+  src/app/autoexec.cpp
   src/app/navigator.cpp
   src/app/guide_path.cpp
   src/app/lua_ui_values.cpp
@@ -973,6 +990,7 @@ if(WIN32)
 endif()
 
 set_target_properties(hailstone PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}$<0:>)
+hailstone_separate_symbols(hailstone)
 # Shaders are looked up next to the executable.
 add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${HAILSTONE_SHADER_OUT} $<TARGET_FILE_DIR:hailstone>/shaders)
@@ -991,6 +1009,7 @@ add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:hailstone>/icons
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/pictures $<TARGET_FILE_DIR:hailstone>/pictures
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/flora $<TARGET_FILE_DIR:hailstone>/flora
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/fonts $<TARGET_FILE_DIR:hailstone>/fonts
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md $<TARGET_FILE_DIR:hailstone>)
 if(HAILSTONE_MOLTENVK_DYLIB)
   add_custom_command(TARGET hailstone POST_BUILD
@@ -1013,6 +1032,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ui/ DESTINATION ui)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/icons/ DESTINATION icons)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/pictures/ DESTINATION pictures)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/flora/ DESTINATION flora)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fonts/ DESTINATION fonts) # with their OFL licences (THIRD_PARTY.md)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the login screen's What's new
 # The licence (GPL-2.0-or-later, NOTICE.md) and the third-party notices travel with the binary.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
@@ -1028,6 +1048,13 @@ elseif(TARGET SDL3-shared)
   get_target_property(hailstone_sdl_imported SDL3-shared IMPORTED)
   if(NOT hailstone_sdl_imported)
     install(TARGETS SDL3-shared LIBRARY DESTINATION . NAMELINK_SKIP)
+  endif()
+endif()
+
+if(TARGET SDL3-shared)
+  get_target_property(hailstone_sdl_imported SDL3-shared IMPORTED)
+  if(NOT hailstone_sdl_imported)
+    hailstone_separate_symbols_at_install(SDL3-shared .) # fetched, built with the client's flags: debug information too
   endif()
 endif()
 install(TARGETS MQ2Example LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
@@ -1134,6 +1161,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/gpu_asset_view_probe_test.cpp
     tests/shared_file_test.cpp
     tests/shared_cache_test.cpp
+    tests/shared_memory_options_test.cpp
     tests/shared_cache_store_test.cpp
     tests/shared_character_models_test.cpp
     tests/test_main.cpp
@@ -1148,6 +1176,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/visual_surface_patch_test.cpp
     tests/bag_move_test.cpp
     tests/bard_song_animation_test.cpp
+    tests/build_settings_test.cpp
     tests/byte_io_test.cpp
     tests/env_test.cpp
     tests/sdk_old_names_test.cpp
@@ -1164,9 +1193,11 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zip_read_test.cpp
     tests/http_get_test.cpp
     tests/updater_test.cpp
+    tests/addon_dependency_test.cpp
     tests/addon_manifest_test.cpp
     tests/addon_index_test.cpp
     tests/changelog_test.cpp
+    tests/addon_dependency_gate_test.cpp
     tests/addon_install_test.cpp
     tests/addon_requirements_test.cpp
     tests/connection_frontend_test.cpp
@@ -1177,6 +1208,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/startup_error_test.cpp
     tests/login_launch_test.cpp
     tests/login_token_session_test.cpp
+    tests/gpu_fallbacks_test.cpp
     tests/gpu_requirements_test.cpp
     tests/graphics_tier_test.cpp
     tests/gpu_ipc_test.cpp
@@ -1195,6 +1227,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/mq_combat_test.cpp
     tests/automation_test.cpp
     tests/headless_app_test.cpp
+    tests/autoexec_test.cpp
+    tests/box_refocus_test.cpp
     tests/mq_lua_test.cpp
     tests/mq_script_path_test.cpp
     tests/mq_event_pattern_test.cpp
@@ -1242,8 +1276,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/settings_files_test.cpp
     tests/character_files_test.cpp
     tests/character_import_source_test.cpp
+    tests/character_import_transaction_test.cpp
     tests/character_import_test.cpp
     tests/character_import_ui_test.cpp
+    tests/clipped_rows_test.cpp
     tests/actions_ui_import_test.cpp
     tests/client_options_test.cpp
     tests/buff_overlays_test.cpp
@@ -1253,8 +1289,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/client_flags_test.cpp
     tests/close_camp_test.cpp
     tests/font_faces_test.cpp
+    tests/imgui_ini_test.cpp
     tests/process_test.cpp
-    tests/child_processes_test.cpp
     tests/flora_test.cpp
     tests/flora_growth_test.cpp
     tests/ground_refine_test.cpp
@@ -1321,6 +1357,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/collision_test.cpp
     tests/nav_test.cpp
     tests/map_data_test.cpp
+    tests/chat_text_filter_test.cpp
     tests/map_filter_test.cpp
     tests/map_files_test.cpp
     tests/player_path_test.cpp
@@ -1342,16 +1379,19 @@ if(HAILSTONE_BUILD_TESTS)
     tests/mail_windows_test.cpp
     tests/marketplace_test.cpp
     tests/chat_windows_test.cpp
+    tests/child_processes_test.cpp
     tests/chat_filter_routes_test.cpp
     tests/chat_filter_menu_test.cpp
     tests/chat_stock_colors_test.cpp
     tests/hot_button_drag_test.cpp
     tests/ui_keyboard_capture_test.cpp
     tests/inventory_hot_button_test.cpp
+    tests/bag_windows_test.cpp
     tests/pet_hot_buttons_test.cpp
     tests/lua_slot_info_test.cpp
     tests/social_editor_test.cpp
     tests/app_frame_work_test.cpp
+    tests/frame_bench_test.cpp
     tests/frame_pace_test.cpp
     tests/alt_currency_ui_test.cpp
     tests/useful_npcs_test.cpp
@@ -1406,6 +1446,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plate_test_test.cpp
     tests/nameplate_overlap_test.cpp
     tests/nameplate_style_test.cpp
+    tests/accessibility_test.cpp
     tests/nameplate_canvas_api_test.cpp
     tests/lua_nameplate_lifetime_test.cpp
     tests/nameplate_canvas_painter_test.cpp
@@ -1458,6 +1499,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/player_commands_test.cpp
     tests/item_notify_test.cpp
     tests/remove_buff_test.cpp
+    tests/use_item_test.cpp
+    tests/cast_line_test.cpp
     tests/window_notify_test.cpp
     tests/window_child_test.cpp
     tests/imgui_frame_test.cpp
@@ -1699,6 +1742,7 @@ if(HAILSTONE_BUILD_TESTS)
     HAILSTONE_EXTEND_PLUGIN_NEW="$<TARGET_FILE:ExtendTestNew>"
     HAILSTONE_TEST_UPSCALERS_DIR="${HAILSTONE_TEST_UPSCALERS_DIR}"
     HAILSTONE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data" HAILSTONE_CLIENT_UI_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ui"
+    HAILSTONE_CLIENT_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts"
     # The recorded vectors are looked for beside the source tree (tests/vector_files.h), whatever the run's directory.
     HAILSTONE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     HAILSTONE_MOCK_WEB_HELPER="$<TARGET_FILE:hailstone_mock_web_helper>"

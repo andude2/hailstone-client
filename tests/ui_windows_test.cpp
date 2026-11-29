@@ -23,10 +23,12 @@
 
 #include "lua_ui_api_mock.h"
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_hotbar.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
+#include "core/config.h"
 #include "core/ini_file.h"
 #include "core/process_serial.h"
 #include "game/bazaar.h"
@@ -2465,6 +2467,92 @@ TEST_CASE("Hot bar: Lock layout is separate from frame locks") {
     CHECK(find_row("Lock layout") == nullptr);
 }
 
+TEST_CASE("Hotbar Manager locks: native menu settings, protected actions and temporary drag overrides") {
+    test::ScratchDir scratch("hotbar_independent_locks");
+    std::ofstream(scratch.path() / "eqstr_us.txt")
+        << "EQST0002\n7661 Activate\n7662 Clear\n7664 Assign Icon\n8028 Clear current hotbuttons\n";
+    GameDir game(scratch.path());
+    Harness t(game);
+    game::HotButtonStore store;
+    t.host.hot_buttons = &store;
+    t.host.set_hot_button = [&](int bar, int slot, const game::HotButton& button) { store.current(bar, slot) = button; };
+    std::map<std::string, std::string, std::less<>> settings;
+    t.host.layout_setting = [&](std::string_view key) {
+        auto it = settings.find(key);
+        return it == settings.end() ? std::string() : it->second;
+    };
+    t.host.set_layout_setting = [&](std::string_view key, std::string_view value) {
+        settings[std::string(key)] = std::string(value);
+    };
+    auto menu_row = [&](std::string_view label) -> const app::UiHost::MenuRow* {
+        if (t.host.menus.empty()) return nullptr;
+        const auto& rows = t.host.menus[0].rows;
+        auto found = std::ranges::find_if(rows, [=](const auto& row) { return row.text == label; });
+        return found == rows.end() ? nullptr : &*found;
+    };
+    for (const auto& [label, saved] : {std::pair{"Lock bar position", "hud.lock.HotButtonWnd2"},
+                                      std::pair{"Lock bar buttons", "hud.hotbar.2.buttonsLocked"},
+                                      std::pair{"Lock all positions", "hud.hotbar.global.positionsLocked"},
+                                      std::pair{"Lock all buttons", "hud.hotbar.global.buttonsLocked"}}) {
+        CAPTURE(label);
+        REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+        const auto* row = menu_row(label);
+        REQUIRE(row);
+        CHECK_FALSE(row->check);
+        CHECK(t.api->menu_click(0, static_cast<int>(row - t.host.menus[0].rows.data())));
+        CHECK(settings[saved] == "1");
+        REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+        REQUIRE(menu_row(label));
+        CHECK(menu_row(label)->check);
+    }
+    settings["hud.hotbar.global.buttonsLocked"] = "0";
+    CHECK_FALSE(app::hot_bar_buttons_locked(t.host, 0));
+    CHECK(app::hot_bar_buttons_locked(t.host, 1));
+
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    REQUIRE(lua);
+    lua_newtable(lua.get());
+    t.api->register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    auto pickup = [&] {
+        REQUIRE(luaL_dostring(lua.get(), "return hs.PickUp('HotButtonWnd2', 'HB_Button1')") == LUA_OK);
+        const bool picked = lua_toboolean(lua.get(), -1) != 0;
+        lua_pop(lua.get(), 1);
+        return picked;
+    };
+    auto& io = ImGui::GetIO();
+    game::HotButton action;
+    action.type = game::HotButtonType::MenuButton;
+    action.label = "Move this action";
+    store.current(1, 0) = action;
+    io.KeyShift = true;
+    CHECK_FALSE(pickup()); // no default override
+
+    for (std::string_view modifier : {"Shift", "Ctrl", "Alt"}) {
+        CAPTURE(modifier);
+        settings["hud.hotbar.global.buttonLockOverride"] = modifier;
+        store.current(1, 0) = action;
+        store.current(1, 1) = {};
+        io.KeyShift = io.KeyCtrl = io.KeyAlt = false;
+        CHECK_FALSE(pickup());
+        io.KeyShift = modifier == "Shift";
+        io.KeyCtrl = modifier == "Ctrl";
+        io.KeyAlt = modifier == "Alt";
+        REQUIRE(pickup());
+        CHECK(store.current(1, 0).empty());
+        REQUIRE(t.api->click_hot_button("HotButtonWnd2", "HB_Button2", "left"));
+        CHECK(store.current(1, 1).label == action.label);
+        CHECK_FALSE(t.host.cursor_button);
+    }
+
+    REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+    REQUIRE(menu_row("Clear current hotbuttons"));
+    CHECK_FALSE(menu_row("Clear current hotbuttons")->enabled);
+    settings["hud.lockLayout.HotButtonWnd2"] = "1";
+    store.current(1, 0) = action;
+    CHECK_FALSE(pickup()); // Alt is still held, but a hard layout lock always wins.
+}
+
 TEST_CASE("Hot bar: the modern UI only drags buttons when its layout is unlocked") {
     game::HotButtonStore store;
     store.current(0, 0).type = game::HotButtonType::MenuButton;
@@ -2518,10 +2606,398 @@ TEST_CASE("Hot bar: the modern UI only drags buttons when its layout is unlocked
     CHECK_FALSE(r.t.host.cursor_button);
 
     REQUIRE(r.lua->set_setting("hud.lockLayout.HotButtonWnd", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonsLocked", "1"));
+    drag();
+    CHECK(store.current(0, 0).type == game::HotButtonType::MenuButton);
+    CHECK(store.current(0, 1).empty());
+    CHECK_FALSE(r.t.host.cursor_button);
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonsLocked", "0"));
     drag();
     CHECK(store.current(0, 0).empty());
     CHECK(store.current(0, 1).type == game::HotButtonType::MenuButton);
     CHECK_FALSE(r.t.host.cursor_button);
+
+    // The Alt drag belongs to the button on a locked bar, even if its position is unlocked.
+    store.current(0, 0) = store.current(0, 1);
+    store.current(0, 1) = {};
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.buttonsLocked", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonLockOverride", "Alt"));
+    const auto original_position = r.lua->setting("hud.pos.HotButtonWnd");
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    r.frames(2);
+    drag();
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    r.frames(2);
+    CHECK(store.current(0, 0).empty());
+    CHECK(store.current(0, 1).type == game::HotButtonType::MenuButton);
+    CHECK_FALSE(r.t.host.cursor_button);
+    CHECK(r.lua->setting("hud.pos.HotButtonWnd") == original_position);
+}
+
+TEST_CASE("Hotbar Manager: an overlapping handle finds and moves the selected hidden bar in a draft") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    r.t.host.hot_buttons = &store;
+    r.t.api->show("HotButtonWnd", true);
+    r.t.api->show("HotButtonWnd6", false);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "260,680"));
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd6", "260,710"));
+    r.frames(3);
+    REQUIRE(r.run(R"lua(
+      H = dofile("lib/hotbar_manager_state.lua")
+      H.begin()
+      H.selected = 6
+      H.beginPlacement()
+      H.setGlobal("positionsLocked", true)
+      H.setGlobal("snap", false)
+      return true
+    )lua") == "true");
+    r.frames(3);
+    ImGuiWindow* handle = ImGui::FindWindowByName("###hotbar_placement_6");
+    REQUIRE(handle);
+    REQUIRE(handle->Active);
+    const auto pos = handle->Pos;
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(pos.x + handle->Size.x / 2, pos.y + handle->Size.y / 2);
+    r.frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    r.frames(1);
+    io.AddMousePosEvent(io.MousePos.x + 48, io.MousePos.y + 32);
+    r.frames(3);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    r.frames(2);
+    CHECK(handle->Pos.x == doctest::Approx(pos.x + 48));
+    CHECK(handle->Pos.y == doctest::Approx(pos.y + 32));
+    CHECK(r.run("local b = H.bar(6); return H.selected == 6 and b.anchor == 1 and not b.enabled") == "true");
+    CHECK(r.lua->setting("hud.pos.HotButtonWnd6") == "260,710");
+    REQUIRE(r.run("H.endPlacement(false); return H.bar(6).anchor") == "0");
+    r.frames(2);
+    CHECK_FALSE(handle->Active);
+
+    store.current(5, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Test"};
+    REQUIRE(r.run(R"lua(
+      H.open(6)
+      H.update(6, 'enabled', true)
+      H.update(6, 'opacity', 35)
+      local draw = ui.DrawText
+      ui.DrawText = function(x, y, r, g, b, a, text, ...)
+        if text == 'Hotbar 6' then labelAlpha = ui.GetStyleAlpha() end
+        if text == 'Test' then tileAlpha = ui.GetStyleAlpha() end
+        return draw(x, y, r, g, b, a, text, ...)
+      end
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run("return labelAlpha == 1 and math.abs(tileAlpha - .35) < .001") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: server combat, target and pet state drive visibility and tooltip policy") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    store.current(0, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+    r.t.host.hot_buttons = &store;
+    int presses = 0;
+    r.t.host.press_hot_button = [&](int bar, int button, bool mouse) {
+        CHECK(bar == 0);
+        CHECK(button == 0);
+        CHECK(mouse);
+        ++presses;
+    };
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    auto& world = conn.world_for_test();
+    world.player_id = 10;
+    world.spawns[world.player_id].id = world.player_id;
+    r.t.api->show("HotButtonWnd", true);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "100,100"));
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+      local tooltip, hit = ui.SetTooltip, ui.InvisibleButton
+      seenTooltip = ''
+      ui.SetTooltip = function(label, ...)
+        seenTooltip = label
+        return tooltip(label, ...)
+      end
+      ui.InvisibleButton = function(id, ...)
+        local clicked = hit(id, ...)
+        if id == '##HB_Button1' then
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          slotCenter = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        return clicked
+      end
+      return true
+    )lua") == "true");
+    r.frames(2);
+    auto shown = [&] {
+        const auto* window = ImGui::FindWindowByName("Hotbuttons###modern.HotButtonWnd");
+        return window && window->Active;
+    };
+    const auto rest_state = [&](bool combat) {
+        ByteWriter packet;
+        packet.le<std::uint8_t>(combat ? 1 : 0);
+        if (!combat) packet.le<std::uint32_t>(30);
+        conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::RestState), packet.take()));
+        REQUIRE(conn.in_combat() == combat);
+    };
+    auto& io = ImGui::GetIO();
+    REQUIRE(luaL_dostring(r.lua->state(), "return slotCenter[1], slotCenter[2]") == LUA_OK);
+    const ImVec2 center(static_cast<float>(lua_tonumber(r.lua->state(), -2)), static_cast<float>(lua_tonumber(r.lua->state(), -1)));
+    lua_pop(r.lua->state(), 2);
+    const auto hover = [&] {
+        REQUIRE(r.run("seenTooltip = ''; return true") == "true");
+        io.AddMousePosEvent(center.x, center.y);
+        r.frames(3);
+        return r.run("return seenTooltip");
+    };
+    const auto click = [&] {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(2);
+    };
+
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.tooltipPolicy", "Out of combat"));
+    CHECK(hover() == "Sit");
+    CHECK(io.WantCaptureMouse);
+    click();
+    CHECK(presses == 1);
+    rest_state(true);
+    CHECK(hover().empty());
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.tooltipPolicy", "Always"));
+    CHECK(hover() == "Sit");
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.tooltip", "0"));
+    CHECK(hover().empty());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.tooltip", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.clickThrough", "1"));
+    CHECK(hover().empty());
+    CHECK_FALSE(io.WantCaptureMouse);
+    click();
+    CHECK(presses == 1);
+
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "In combat"));
+    r.frames(2);
+    CHECK(shown());
+    rest_state(false);
+    r.frames(2);
+    CHECK_FALSE(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "Out of combat"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.targetRule", "Has target"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    world.target_id = 77;
+    r.frames(2);
+    CHECK_FALSE(shown()); // an id without a known spawn is not a usable target
+    world.spawns[world.target_id].id = world.target_id;
+    r.frames(2);
+    CHECK(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.targetRule", "No target"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    world.target_id = 0;
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "Pet present"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    net::Spawn pet;
+    pet.spawn_id = 22;
+    pet.name = "TestPet";
+    pet.npc = 1;
+    pet.is_pet = true;
+    pet.pet_owner_id = world.player_id;
+    pet.hp_percent = 90;
+    conn.receive_zone_packet_for_test(net::encode(pet));
+    REQUIRE(conn.pets().focused == pet.spawn_id);
+    r.frames(2);
+    CHECK(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "No pet"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    conn.receive_zone_packet_for_test(net::encode_delete_spawn(pet.spawn_id));
+    r.frames(2);
+    CHECK(shown());
+    r.t.api->show("HotButtonWnd", false);
+    r.frames(2);
+    CHECK_FALSE(shown());
+}
+
+TEST_CASE("Hotbar Manager HUD: native tile presentation, paging and idle fade follow saved controls") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    Config config;
+    app::ActionsUi actions(config, r.scratch.path() / "hailstone.ini");
+    auto& store = actions.hot_buttons();
+    r.t.host.actions = &actions;
+    r.t.host.hot_buttons = &store;
+    REQUIRE(actions.keymap().bind(static_cast<int>(game::KeyCommand::HOT1_1), 0, {0x10})); // Q
+    net::Item arrows;
+    arrows.id = 8005;
+    arrows.name = "Arrow";
+    arrows.slot = net::ItemSlot::possessions(25);
+    arrows.max_stack = 200;
+    arrows.stack_count = 37;
+    r.t.conn.receive_zone_packet_for_test(net::encode_char_inventory({arrows}));
+    store.current(0, 0) = {game::HotButtonType::InventorySlot, 25, -1, -1, "0000000000000000", 0, "Arrow"};
+    store.current(0, 1) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+    r.t.api->show("HotButtonWnd", true);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "100,100"));
+    const auto bar_setting = [&](std::string_view name, std::string_view value) {
+        REQUIRE(r.lua->set_setting("hud.hotbar.1." + std::string(name), value));
+    };
+    bar_setting("count", "4");
+    bar_setting("rows", "2");
+    bar_setting("actionText", "1");
+    bar_setting("text.1.textSize", "13");
+    bar_setting("text.1.textColor", "#ff0000");
+    bar_setting("text.1.textAnchor", "Top left");
+    bar_setting("text.1.outline", "0");
+    bar_setting("text.2.textSize", "12");
+    bar_setting("text.2.textColor", "#00ff00");
+    bar_setting("text.2.textAnchor", "Bottom left");
+    bar_setting("text.3.textSize", "15");
+    bar_setting("text.3.textColor", "#0000ff");
+    bar_setting("text.3.textAnchor", "Top right");
+    r.frames(2);
+    // The native slot still supplies all content and the real stack count. Give it a synthetic texture handle so
+    // the headless fixture can inspect UVs and the real textured-action label path without loading GPU assets.
+    int fixture_texture = 0;
+    lua_State* lua = r.lua->state();
+    lua_pushlightuserdata(lua, &fixture_texture);
+    lua_setglobal(lua, "hotbarFixtureTexture");
+    REQUIRE(r.run(R"lua(
+local info = hs.HotButtonInfo
+hs.HotButtonInfo = function(w, id, ...)
+  local v = info(w, id, ...)
+  if v.kind == 'item' then
+    v.tex, v.u0, v.v0, v.u1, v.v1 = hotbarFixtureTexture, .1, .2, .3, .4
+  end
+  return v
+end
+local frame = -1
+local function observation()
+  local now = ui.GetFrameCount()
+  if now ~= frame then
+    rendered = { text = {}, filled = {}, borders = {}, hits = {}, triangles = 0 }
+    frame = now
+  end
+  return rendered
+end
+local text, filled, border = ui.DrawText, ui.DrawRectFilled, ui.DrawRect
+local hit, image, triangle = ui.InvisibleButton, ui.DrawImage, ui.DrawTriangleFilled
+ui.DrawText = function(x, y, r, g, b, a, word, size)
+  local t = observation().text
+  t[word] = t[word] or {}
+  table.insert(t[word], {x=x, y=y, r=r, g=g, b=b, a=a, size=size, opacity=ui.GetStyleAlpha()})
+  return text(x, y, r, g, b, a, word, size)
+end
+ui.DrawRectFilled = function(x0, y0, x1, y1, ...)
+  table.insert(observation().filled, {x0, y0, x1, y1})
+  return filled(x0, y0, x1, y1, ...)
+end
+ui.DrawRect = function(x0, y0, x1, y1, ...)
+  table.insert(observation().borders, {x0, y0, x1, y1})
+  return border(x0, y0, x1, y1, ...)
+end
+ui.InvisibleButton = function(id, ...)
+  local clicked = hit(id, ...)
+  observation().hits[id] = {ui.GetItemRect()}
+  return clicked
+end
+ui.DrawImage = function(tex, x0, y0, x1, y1, u0, v0, u1, v1, ...)
+  observation().uv = {u0, v0, u1, v1}
+  return image(tex, x0, y0, x1, y1, u0, v0, u1, v1, ...)
+end
+ui.DrawTriangleFilled = function(...)
+  local probe = observation()
+  probe.triangles = probe.triangles + 1
+  return triangle(...)
+end
+function bounds(slot) return rendered.hits['##HB_Button' .. slot] end
+function exact(rect, list)
+  for _, draw in ipairs(list) do
+    if math.abs(draw[1]-rect[1]) < .1 and math.abs(draw[2]-rect[2]) < .1 and
+        math.abs(draw[3]-rect[3]) < .1 and math.abs(draw[4]-rect[4]) < .1 then return true end
+  end
+  return false
+end
+return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+local t, a = rendered.text, bounds(1)
+local key, name, count = t.Q[1], t.Arrow[2], t['37'][2]
+local midX, midY = (a[1]+a[3])/2, (a[2]+a[4])/2
+return #t.Q == 1 and key.size == 13 and key.r == 1 and key.x < midX and key.y < midY and
+  #t.Arrow == 2 and t.Arrow[1].g == 0 and name.g == 1 and name.size == 12 and name.x < midX and name.y > midY and
+  #t['37'] == 2 and count.b == 1 and count.size == 15 and count.x > midX and count.y < midY
+    )lua") == "true");
+    CHECK(r.run(R"lua(
+local a, empty = bounds(1), bounds(3)
+local rim = {a[1]+.5, a[2]+.5, a[3]-.5, a[4]-.5}
+savedBox, baseUV = a, rendered.uv
+return exact(empty, rendered.filled) and exact(rim, rendered.borders) and rendered.triangles == 2 and not bounds(5)
+    )lua") == "true");
+    REQUIRE(luaL_dostring(lua, "local b=rendered.hits['##hb_page_next']; return (b[1]+b[3])/2, (b[2]+b[4])/2") == LUA_OK);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(static_cast<float>(lua_tonumber(lua, -2)), static_cast<float>(lua_tonumber(lua, -1)));
+    lua_pop(lua, 2);
+    r.frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    r.frames(1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    r.frames(2);
+    CHECK(store.base_page(0) == 1);
+    store.set_page(0, 0);
+    io.AddMousePosEvent(-100, -100);
+
+    bar_setting("zoom", "1");
+    bar_setting("borders", "0");
+    bar_setting("grid", "0");
+    bar_setting("frame", "0");
+    REQUIRE(r.run(R"lua(
+assert(hs.UI.hotbars.SetSetting(1, 'ShowSpinner', false))
+assert(hs.UI.hotbars.SetSetting(1, 'ShowKeyMap', false))
+return true
+    )lua") == "true");
+    bar_setting("actionText", "0");
+    bar_setting("counts", "0");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+local a, empty = bounds(1), bounds(3)
+local rim = {a[1]+.5, a[2]+.5, a[3]-.5, a[4]-.5}
+local uv, text = rendered.uv, rendered.text
+return not exact(empty, rendered.filled) and not exact(rim, rendered.borders) and #rendered.borders == 0 and
+  uv[1] > baseUV[1] and uv[2] > baseUV[2] and uv[3] < baseUV[3] and uv[4] < baseUV[4] and
+  rendered.triangles == 0 and not text.Q and not text.Arrow and not text['37'] and text.Sit ~= nil
+    )lua") == "true");
+
+    bar_setting("flipSlots", "1");
+    bar_setting("flipRows", "1");
+    bar_setting("gap", "12");
+    REQUIRE(r.run("return hs.UI.hotbars.SetSetting(1, 'PercentSize', 125)") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+local a, b, c = bounds(1), bounds(2), bounds(3)
+return a[1] > b[1] and a[2] < c[2] and a[3] - a[1] > savedBox[3] - savedBox[1] and a[1] - b[3] == 12
+    )lua") == "true");
+
+    bar_setting("opacity", "80");
+    bar_setting("fade", "1");
+    bar_setting("fadeOpacity", "25");
+    bar_setting("fadeDelay", "350");
+    REQUIRE(luaL_dostring(lua, "local a=bounds(2); return (a[1]+a[3])/2, (a[2]+a[4])/2") == LUA_OK);
+    const ImVec2 center(static_cast<float>(lua_tonumber(lua, -2)), static_cast<float>(lua_tonumber(lua, -1)));
+    lua_pop(lua, 2);
+    io.AddMousePosEvent(center.x, center.y);
+    r.frames(40);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
+    io.AddMousePosEvent(-100, -100);
+    r.frames(10);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
+    r.frames(50);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .25) < .01") == "true");
+    io.AddMousePosEvent(center.x, center.y);
+    r.frames(40);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
 }
 
 TEST_CASE("hs.PlaySoundTest: asks the host to play an Individual Sounds option and reports whether it knew it") {

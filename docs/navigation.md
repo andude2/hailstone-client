@@ -22,7 +22,17 @@ heading is set at once, as `/follow`'s FollowPlayerAI sets it (`game/follow.h`).
 
 - The player's own forward, back, turn or strafe keys end a walk, as they end `/follow`.
 - Starting a walk ends `/follow`.
-- Nothing moves while the player cannot. A temporary pause (sitting, frozen, `/safelock`) carries on when they can.
+- Nothing moves while the player cannot. A temporary pause (frozen, `/safelock`) carries on when they can.
+- Levitating (fly mode 2 or 5, not in water), a corner or the end up to 20 below the feet is reached across alone,
+  and the walk's progress toward it is measured across. Deeper than that it keeps its height: a lower floor is not
+  reached by floating over it. A levitating body drifts down slower than a path down a hill drops,
+  so it floats over the path; held to the corners' height (8), a walk downhill circled them, never arrived, and took
+  the slow descent for a stall, with its strafes and jumps. A point above the feet still needs its height.
+- A sitting player is stood up (the sit key's toggle) when a walk, `/stick` or `/afollow` needs to move them, as
+  MQ2Nav and MQ2MoveUtils do by pressing forward with Allow Auto Stand on; asked again at most once a second while
+  they still sit (a mesmerized player cannot stand). A `/nav` or `/moveto` walk always moves, so it always stands
+  them; `/stick` and `/afollow` only when out of their distance, so a player who sits beside the one they follow
+  (to meditate) stays sitting. Paused, none of them stands anyone.
 
 Spawn walks and `/stick` are tied to the actor they were given: its despawn, the reuse of its ID, zoning or the
 player's death ends them, even paused. A new command can select the new actor.
@@ -229,7 +239,8 @@ Recast's mesh has every level of a building, so a goal's height matters:
 - A corner, or the end, counts as reached within 2 across (the end: the walk's distance) and within 8 in height. The
   server's path (`/find`'s) is at its own mesh's heights and is reached by distance across alone.
 - A walk that still ends more than 8 over or under the goal says "Stopped 12 below ...: the mesh has no way up there"
-  (a lift, a jump or a drop it does not know).
+  (a lift, a jump or a drop it does not know). For a spawn that flies or levitates (fly mode 1, 2 or 5) it is 15, its
+  arrival height; one standing on a floor the mesh has no way to keeps 8.
 
 ## Zone lines on the way
 
@@ -289,10 +300,11 @@ jumps) when the floor 4 to either side is more than 5 under the feet, so it neve
 
 | Command | |
 |---|---|
-| `/nav id <#>` / `target` / `spawn <search>` | to a spawn (MQ's search words, `docs/plugins.md`), following it as it moves; done within 5 |
+| `/nav id <#>` / `target` / `spawn <search>` | to a spawn (MQ's search words, `docs/plugins.md`), following it as it moves; done within 5 across, and up to 15 under or over the spawn (a levitating one floats above the floor its path ends on; a walk to a point keeps 8) |
 | `/nav loc <y> <x> <z>` (`locyxz`) / `locxyz <x> <y> <z>` / `locyx <y> <x>` | to a point (`/loc` order, or x y z); done within 2 |
 | `/nav door <name> [click]` / `door id <#> [click]` | to the nearest door whose name contains the text; `click` uses it on arrival |
-| `distance=<n>` (`dist=<n>`) | anywhere on the line: stop this close |
+| `distance=<n>` (`dist=<n>`) | anywhere on the line: stop this close, across (x and y; MQ2Nav measures in 3D), with the end within the walk's height allowance (8, a spawn's 15, or the distance when that is more) |
+| `log=<level>` | anywhere on the line: MQ2Nav's level for this command's own lines, `trace`, `debug`, `info` (the default, and any word it does not know), `warning`, `error`, `critical` or `off`. Above `info` the walk's "Navigating to ...", "Stopped." and "Paused." lines are not shown; above `error` neither are its errors ("No such spawn."). It is no part of a spawn's or door's name (MQ2Nav leaves it in the line) |
 | `/nav help` (also `/nav` alone) | the commands |
 | `/nav stop` / `pause` | stop; pause or go on |
 | `/nav status` | the mesh's tiles and the walk |
@@ -330,6 +342,15 @@ Not yet: `/nav item`, waypoints (`/nav waypoint`, `/nav recordwaypoint`).
 `.Stopped` (the last `/moveto` arrived; the next `/moveto` clears it, `/moveto off` and the movement keys do not set
 it), `.ArrivalDist` (the distance above), `.Broken` (always FALSE: MQ2MoveUtils' walk ended by aggro or a hit, which
 Hailstone's never is). Not yet: `.UseWalk`, `.ArrivalDistY`, `.ArrivalDistX`, `.CampStopped`.
+
+`${MoveUtils}` (MQ2MoveUtils' TLO): `.Stuck` is TRUE while a `/moveto`'s or `/stick`'s walk has stalled: it made no
+progress toward its next corner for a second and is jumping and strafing, or asking for a new path. It is FALSE
+again once the walk gains ground (half a unit nearer the corner, or the corner reached), a door it waited on opens,
+or the walk ends. E3's follow reads it to fall back on `/nav`. Hailstone's test is its walk's own, not MQ2MoveUtils'
+(which counts a tenth of a unit moved per pulse), so it turns TRUE about a second into a stall where MQ2MoveUtils'
+would sooner. `.Command` and the text: the command walking, `STICK`, `MOVETO` or `NONE` (MQ2MoveUtils' `CIRCLE` and
+`MAKECAMP` are not in Hailstone). Not yet: its settings (`StuckLogic`, `PulseCheck`, `DistStuck` and the rest),
+`.Summoned`, `.Aggro`, `.MovePause`, `.GM`.
 
 **/stick** (MQ2MoveUtils' words; Hailstone's own walk, `NavControl::stick`) keeps to the target until `/stick off`, the
 player's own movement keys, or the spawn dying or leaving. Near enough it holds still and faces the spawn. Further, it
@@ -404,7 +425,8 @@ gap to the spawn), `.Monitor` (the spawn followed); `.Playing` and `.Recording` 
 `.PathLength[<dest>]` (-1 without a path). Hailstone's own: `.MeshComplete`, `.TilesBuilt`, `.TilesTotal`,
 `.Destination`, `.Remaining`.
 
-A destination is `id <#>`, `target`, `loc <y> <x> <z>` (`locyxz`), `locxyz <x> <y> <z>` or a spawn search. Lua reads
+A destination is `id <#>`, `target`, `spawn <search>` (as `/nav spawn`; a `|` and what follows it is left out),
+`loc <y> <x> <z>` (`locyxz`), `locxyz <x> <y> <z>` or a spawn search. Lua reads
 it as `mq.TLO.Navigation.Active()`; plugins with the SDK's `parse` and run `/nav` with `do_command`.
 
 ## Find
@@ -427,7 +449,13 @@ request unanswered after 10 s is dropped.
 - One unanswered after 10 s (our own number) is dropped and the next refresh goes out; the list shown stays.
 - A reply with nothing asked, or to a request whose window was closed or whose server policy changed since, is not
   shown.
-- Only a server extension's tracking rule or map policy keeps Tracking closed (docs/plugins.md).
+- If the window was reopened while a retired request was pending, it asks for a new list after that reply arrives
+  or the request times out, even with Auto Update off.
+- Eligible players can use Tracking in the zone through the camp countdown, as in RoF2: `Send_OP_Camp`
+  (@0x5317a0) sits, saves, sends OP_Camp and starts the camp timer without touching any window;
+  `CharacterZoneClient::UseSkill` (@0x45b2d0, case 0x35) refuses Tracking only while feigned (StandState 'f'); the
+  window goes at `CDisplay::DeactivateMainUI` (@0x4891b0) after OP_Logout. Server extensions can restrict access
+  through their tracking rule (docs/plugins.md).
 - The player's own death empties the list, as it ends every Find and walk (docs/unknowns.md).
 
 ### The Find window

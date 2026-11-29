@@ -199,6 +199,22 @@ WindowGeometry Window::geometry() const {
     return g;
 }
 
+void Window::set_geometry(const WindowGeometry& g) {
+    SDL_RestoreWindow(window_);
+    if (g.width > 0 && g.height > 0) {
+        SDL_SetWindowSize(window_, g.width, g.height);
+        normal_.width = g.width;
+        normal_.height = g.height;
+    }
+    if (on_a_display(g.x, g.y)) {
+        SDL_SetWindowPosition(window_, g.x, g.y);
+        normal_.x = g.x;
+        normal_.y = g.y;
+    }
+    if (g.maximized) SDL_MaximizeWindow(window_);
+    SDL_SyncWindow(window_);
+}
+
 Window::~Window() {
     close_gamepad();
     if (window_) SDL_DestroyWindow(window_);
@@ -230,6 +246,7 @@ bool Window::poll_events() {
     input_.pad.released.fill(false);
     pointer_.wheel = 0.0f;
     bool activity = false;
+    bool focus_lost = false;
     auto key_event = [this](std::uint8_t code, bool down, bool repeat) {
         input_.key_events.push_back({code, down, repeat});
         if (down && !repeat && !input_.key_down[code]) input_.key_pressed[code] = true;
@@ -351,6 +368,7 @@ bool Window::poll_events() {
                 key_event(code, ev.type == SDL_EVENT_KEY_DOWN, ev.key.repeat);
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
+            focus_lost = true;
             // Keys released while unfocused never report: let them all go.
             for (std::size_t c = 0; c < kKeyCodes; ++c)
                 if (input_.key_down[c]) {
@@ -365,6 +383,7 @@ bool Window::poll_events() {
     }
     pushed_text_.clear(); // the queue is empty: every pushed text event has been read (and copied by its reader)
 
+    input_.focused = !focus_lost && focused();
     const bool* keys = SDL_GetKeyboardState(nullptr);
     for (std::size_t i = 0; i < input_.down.size(); ++i) {
         input_.down[i] = keys[kScancodes[i]];
@@ -736,37 +755,33 @@ void Window::set_text_input(bool on) {
 
 bool Window::focused() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0; }
 
-void Window::raise() {
+void Window::raise_focused() {
 #ifdef _WIN32
-    // SDL's forced raise restores the window with ShowWindow(SW_RESTORE),
-    // which also un-maximizes a maximized client. Do the foreground dance
-    // here instead and leave the window's size and maximized state alone.
-    SDL_PropertiesID props = SDL_GetWindowProperties(window_);
-    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-    if (!hwnd) return;
-    WINDOWPLACEMENT placement{}; placement.length = sizeof placement;
-    if (::GetWindowPlacement(hwnd, &placement) && placement.showCmd == SW_SHOWMINIMIZED) {
-        // A minimized window keeps its pre-minimize restore state; do not
-        // turn a maximized client into its smaller normal size.
-        const bool restore_maximized = (placement.flags & WPF_RESTORETOMAXIMIZED) != 0;
-        ::ShowWindow(hwnd, restore_maximized ? SW_SHOWMAXIMIZED : SW_RESTORE);
+    // Not SDL's forced raise (SDL_HINT_FORCE_RAISEWINDOW): it restores the window first (ShowWindow SW_RESTORE),
+    // which took a maximized window back to its smaller normal size. The same way past Windows' rule against a
+    // background program taking the foreground, without that: this thread's input attached to the foreground
+    // window's for the call. Only a minimized window is restored (to how it was: maximized stays maximized).
+    if (HWND hwnd = static_cast<HWND>(
+            SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))) {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        HWND front = GetForegroundWindow();
+        const DWORD mine = GetCurrentThreadId();
+        const DWORD theirs = front ? GetWindowThreadProcessId(front, nullptr) : 0;
+        const bool attached = theirs != 0 && theirs != mine && AttachThreadInput(theirs, mine, TRUE);
+        BringWindowToTop(hwnd);
+        if (!SetForegroundWindow(hwnd)) log::warn("window: Windows would not bring it to the front");
+        SetFocus(hwnd);
+        if (attached) AttachThreadInput(theirs, mine, FALSE);
+        return;
     }
-    HWND foreground = ::GetForegroundWindow();
-    const DWORD foreground_thread = foreground ? ::GetWindowThreadProcessId(foreground, nullptr) : 0;
-    const DWORD self_thread = ::GetCurrentThreadId();
-    if (foreground_thread && foreground_thread != self_thread)
-        ::AttachThreadInput(foreground_thread, self_thread, TRUE);
-    // Size is never touched: only the z-order and the focus change.
-    ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER);
-    ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER);
-    ::SetForegroundWindow(hwnd);
-    ::SetFocus(hwnd);
-    ::SetActiveWindow(hwnd);
-    if (foreground_thread && foreground_thread != self_thread)
-        ::AttachThreadInput(foreground_thread, self_thread, FALSE);
-#else
-    if (!SDL_RaiseWindow(window_)) log::warn("window raise failed: {}", SDL_GetError());
 #endif
+    // SDL's raise leaves a minimized window where it is on X11 (an iconified window is unmapped, and SDL sends
+    // _NET_ACTIVE_WINDOW only for a mapped one) and on macOS (Cocoa_RaiseWindow skips a miniaturized window), so it
+    // is restored first. Both restore it as it was: maximized stays maximized (X11_RestoreWindow's
+    // window_was_maximized, Cocoa's deminiaturize). Wayland reports no minimized state; there the compositor
+    // decides, and may only mark the window as wanting attention when another program has the focus.
+    if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
+    if (!SDL_RaiseWindow(window_)) log::warn("window: could not raise it: {}", SDL_GetError());
 }
 
 WindowMode Window::mode() const {

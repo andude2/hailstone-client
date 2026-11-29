@@ -604,6 +604,8 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     a.notes = "https://github.com/owner/repo/releases/tag/v2";
     a.required_tlos = std::vector<std::string>{"Me", "Target"};
     a.suggested_tlos = std::vector<std::string>{};
+    a.dependencies = {*parse_addon_dependency("buffcore 1.2.0 owner/buffcore", true),
+                      *parse_addon_dependency("mapmarks", false)};
     a.files = {{"MQ2Hud.so", 10, sha256(std::string_view("a"))}, {"ui/modern/my hud.lua", 3, sha256(std::string_view("b"))}};
     InstalledAddon b;
     b.name = "autoloot";
@@ -625,6 +627,12 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     CHECK(back[0].notes == a.notes);
     CHECK(back[0].required_tlos == a.required_tlos);
     CHECK(back[0].suggested_tlos == a.suggested_tlos);
+    REQUIRE(back[0].dependencies.size() == 2);
+    CHECK(addon_dependency_text(back[0].dependencies[0]) == "buffcore 1.2.0 owner/buffcore");
+    CHECK(back[0].dependencies[0].required);
+    CHECK(addon_dependency_text(back[0].dependencies[1]) == "mapmarks");
+    CHECK_FALSE(back[0].dependencies[1].required);
+    CHECK(back[1].dependencies.empty());
     REQUIRE(back[0].files.size() == 2);
     CHECK(back[0].files[1].path == "ui/modern/my hud.lua");
     CHECK(back[0].files[1].sha256 == a.files[1].sha256);

@@ -756,3 +756,81 @@ TEST_CASE("addon_manager: a staged add-on is not installed over one of its name 
     CHECK(installed[0].source == kRepo);
     CHECK(read_file(h.folder() / "init.lua") == "-- script\n");
 }
+
+TEST_CASE("addon_manager: an add-on's dependencies are offered one after another, each on its own yes") {
+    Harness h;
+    h.publish_buff("1.0.0");
+    h.publish("1.0.0", "read", "-- script\n", nullptr,
+              "requires autobuff 1.0.0 owner/autobuff\nwants mapmarks\nrequires gone owner/gone\n");
+    h.start();
+
+    AddonsStatus s = h.inspect("https://github.com/" + kRepo);
+    REQUIRE(s.offer);
+    REQUIRE(s.offer->needs.size() == 3);
+    CHECK_FALSE(s.offer->needs[0].met);
+    CHECK(s.offer->needs[0].link == "owner/autobuff");
+    CHECK_FALSE(s.offer->needs[0].expect); // not from the index: a plain link
+    CHECK(s.offer->needs[0].text == "Needs autobuff 1.0.0 or later: offered after this one, from owner/autobuff.");
+    CHECK(s.offer->needs[1].text ==
+          "Can use mapmarks, which is not in Hailstone's add-on index: install it yourself. It is optional.");
+    CHECK(s.offer->needed_by.empty());
+
+    // Yes: autoloot is staged, and autobuff's own card comes up.
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    s = h.manager->status();
+    REQUIRE_MESSAGE(s.offer, s.message);
+    CHECK(s.offer->manifest.name == "autobuff");
+    CHECK(s.offer->needed_by == "autoloot");
+    CHECK(s.offer->caps == plugin::kCapRead); // its own capabilities, asked on its own
+
+    // Yes again: then the next card, owner/gone, cannot be fetched: skipped, and said at the end.
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    s = h.manager->status();
+    CHECK_FALSE(s.offer);
+    CHECK(s.message_error);
+    CHECK(s.message.find("autoloot names owner/gone, which could not be looked at") != std::string::npos);
+    CHECK(h.manager->install_ready().size() == 2);
+
+    // Now autobuff is installed: the card says so, and offers nothing after it.
+    s = h.inspect("https://github.com/" + kRepo);
+    REQUIRE(s.offer);
+    CHECK(s.offer->needs[0].met);
+    CHECK(s.offer->needs[0].text == "Needs autobuff 1.0.0 or later: installed.");
+    const auto installed = read_installed_addons(h.dir.path());
+    const InstalledAddon* a = find_addon(installed, "autoloot");
+    REQUIRE(a);
+    REQUIRE(a->dependencies.size() == 3);
+    CHECK(addon_dependency_text(a->dependencies[0]) == "autobuff 1.0.0 owner/autobuff");
+}
+
+TEST_CASE("addon_manager: a declined dependency leaves the add-on installed; another link ends the chain") {
+    Harness h;
+    h.publish_buff("1.0.0");
+    h.publish("1.0.0", "read", "-- script\n", nullptr, "requires autobuff owner/autobuff\n");
+    h.start();
+    REQUIRE(h.inspect("https://github.com/" + kRepo).offer);
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    REQUIRE(h.manager->status().offer);
+    CHECK(h.manager->status().offer->manifest.name == "autobuff");
+    h.manager->cancel_offer(); // no: the chain is done
+    h.manager->wait_idle();
+    CHECK_FALSE(h.manager->status().offer);
+    const auto names = h.manager->install_ready();
+    REQUIRE(names.size() == 1);
+    CHECK(names[0] == "autoloot");
+
+    // A chain the player leaves for another link offers nothing more.
+    h.publish("1.1.0", "read", "-- script\n", nullptr, "requires autobuff owner/autobuff\nrequires other owner/other\n");
+    REQUIRE(h.inspect("https://github.com/" + kRepo).offer);
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    REQUIRE(h.manager->status().offer); // autobuff's card
+    REQUIRE(h.inspect("https://github.com/owner/autobuff").offer);
+    CHECK(h.manager->status().offer->needed_by.empty());
+    h.manager->cancel_offer();
+    h.manager->wait_idle();
+    CHECK_FALSE(h.manager->status().offer); // owner/other is not offered
+}

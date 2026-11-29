@@ -20,9 +20,15 @@ namespace hailstone::game {
 inline auto fuzz_spell_text_hit_report(std::string_view text) { return spell_text_hit_report(text, 283); }
 
 inline auto fuzz_character_import(std::string_view text) {
-    static const HotButtonStore destination;
-    HotButtonStore staged;
-    return plan_character_import(text, destination, {.socials = true, .hot_buttons = true}, staged);
+    const CharacterImportInput source{{CharacterImportFileKind::Settings, "Fuzz_Main.ini"}, std::string(text)};
+    const std::span sources(&source, 1);
+    CharacterImportFiles current;
+    for (const auto& path : character_import_destinations(sources)) current.emplace(path, std::nullopt);
+    const auto plan = plan_character_import(sources, current);
+    std::vector<std::size_t> selected;
+    for (std::size_t i = 0; i < plan.rows.size(); ++i) selected.push_back(i);
+    std::string error;
+    return select_character_import(plan, current, selected, false, error);
 }
 
 } // namespace hailstone::game

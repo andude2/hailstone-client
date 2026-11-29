@@ -24,14 +24,10 @@
  * Web pages (ABI 3): a plugin opens its own tabs of the in-game browser, draws them in its windows and talks to
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
- * Compatibility: the tables only grow at their end and carry their size. A plugin built for an older ABI loads in a
- * newer client; one built for a newer ABI does not load in an older client.
- *
- * This SDK's ABI 4 is upstream's: the UI contribution pair and the later ABI 4 calls through get_scripts_config_dir,
- * in the order upstream added them. ABI 5 appends this branch's own loot, inventory and task calls
- * (get_loot_data_bulk through task_rows) after them, so nothing upstream placed has moved. A plugin that reports ABI 3
- * is handed the same append-only table, so its released positions still hold; test HAILSTONE_HOST_HAS before any call
- * past the prefix you were built for.
+ * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
+ * ABI 6 appends the headless loot, inventory, task and spell-icon calls after upstream ABI 4.
+ * Rebuild plugins built with the old headless ABI 5, which used some of the same offsets.
+ * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
  * during the call; strings the plugin returns are copied by the client before the call returns.
@@ -60,7 +56,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 5
+#define HAILSTONE_PLUGIN_ABI 6
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)
@@ -677,11 +673,15 @@ typedef struct HailstoneMerchantSellContext {
 } HailstoneMerchantSellContext;
 
 /* How a spawn shows on the game's maps (HailstoneHooks.map_spawn). */
+#define HAILSTONE_MAP_SPAWN_HOVER_LABEL 1u
 typedef struct HailstoneMapSpawn {
     uint32_t size;
     uint32_t color; /* 0xRRGGBB */
     int32_t layer;  /* the map's layer 0..3: its layer switches hide it */
     char label[64]; /* shown as the map shows its labels; "" the dot alone */
+    /* HAILSTONE_MAP_SPAWN_HOVER_LABEL shows the label on zone-map hover with Labels off.
+     * Only write flags when the caller supplies the 80-byte record. */
+    uint32_t flags;
 } HailstoneMapSpawn;
 
 /* Optional map presentation ownership. No provider/zero flags keeps stock behavior.
@@ -716,7 +716,23 @@ typedef struct HailstoneSpell {
     uint32_t target_type, skill;
     int32_t is_skill;
     uint32_t gem_icon;
+    /* -- appended in ABI 4: an older client leaves it as the plugin set it (set it to -1 first) -- */
+    int32_t spell_icon; /* the spell's icon (MQ's SpellIcon): a cell of A_SpellIcons, which ui_icon draws */
 } HailstoneSpell;
+
+/* ui_icon's kinds: which of the stock UI's icon sheets. */
+#define HAILSTONE_UI_ICON_SPELL 1 /* A_SpellIcons (spells01.tga ..., 40 x 40 cells): a spell's spell_icon */
+#define HAILSTONE_UI_ICON_GEM 2   /* A_SpellGems (gemicons01.tga ..., 24 x 24 cells): a spell's gem_icon */
+
+/* ui_font's kinds. */
+#define HAILSTONE_UI_FONT_EQ 1 /* EverQuest's font table, 0 .. 10 (MacroQuest's GetEQImFont) */
+
+/* ui_icon's answer: the cell's texture as the client's Dear ImGui takes it (an ImTextureID) and its corners in it. */
+typedef struct HailstoneUiImage {
+    uint32_t size; /* initialize to sizeof(HailstoneUiImage) */
+    uintptr_t texture;
+    float u0, v0, u1, v1;
+} HailstoneUiImage;
 
 typedef struct HailstoneItem {
     uint32_t size;
@@ -730,6 +746,7 @@ typedef struct HailstoneItem {
     uint32_t instance_id;
     uint32_t augment_ids[6]; /* zero for known empty sockets; bags never report their contents as augments */
     uint32_t configuration_complete; /* zero when installed configuration cannot be represented */
+    uint32_t base_value_copper; /* the item template's base value in copper */
 } HailstoneItem;
 
 typedef struct HailstoneBuff {
@@ -900,7 +917,7 @@ typedef struct HailstoneInventoryRow {
 #define HAILSTONE_INV_F_COLLECTIBLE 1024u
 /* One equipped or carried item with the detail a cross-character inventory view filters and sorts by
  * (inventory_rows_v2). stats is "key=value" pairs joined by ';' (the hs.ItemStats keys, nonzero only);
- * augs is the socketed augments' names joined by ';'. Added in ABI 5 after inventory_rows: test
+ * augs is the socketed augments' names joined by ';'. Added in ABI 6 after inventory_rows: test
  * HAILSTONE_HOST_HAS(host, inventory_rows_v2) first. */
 #define HAILSTONE_SDK_HAS_INVENTORY_ROWS_V2 1
 typedef struct HailstoneInventoryRowV2 {
@@ -1303,10 +1320,44 @@ typedef struct PluginHostApi {
      * unavailable. Needs no capability. Call on the client's thread or on a thread using lend_thread. Use
      * HAILSTONE_HOST_HAS(host, write_chat_group) before calling this appended ABI 4 service. */
     int (*write_chat_group)(void* host, const char* title, const char* const* lines, uint32_t count);
-    /* ---- ABI 5: this branch's own calls, appended after upstream's ABI 4 table (set_ui_contribution through
-     * write_chat_group above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
+    /* UI. One of the stock UI's icons, from the player's game folder, for the plugin's own Dear ImGui drawing:
+     * `kind` HAILSTONE_UI_ICON_SPELL or _GEM, `icon` the cell (a spell's spell_icon or gem_icon). Writes the texture
+     * and the cell's corners for ImGui::Image (ImTextureRef((ImTextureID)out->texture), size, {u0, v0}, {u1, v1}) and
+     * returns 1; 0 for another kind, a cell the sheets lack, a sheet the game folder lacks, without `ui`, or for a
+     * plugin the client gives no imgui_context. Draw it in the same OnUpdateImGui: a later frame may have replaced
+     * the texture (the UI's art reloads). Call on the client's thread or on a thread using lend_thread. Added later
+     * in ABI 4: test HAILSTONE_HOST_HAS(host, ui_icon) first. */
+    int (*ui_icon)(void* host, int32_t kind, int32_t icon, HailstoneUiImage* out);
+    /* UI. One of the client's fonts for the plugin's own Dear ImGui drawing: an ImFont* of the client's atlas, for
+     * ImGui::PushFont(font, size) (font->LegacySize for its own size). `kind` HAILSTONE_UI_FONT_EQ, `index` 0 .. 10:
+     * EverQuest's font table (MacroQuest's GetEQImFont; the chat window's /chatfontsize fonts), Arial-class at 10,
+     * 12, 14, 15, 16, 20, 24, 20, 24, 14 and 40 px, 5, 6 and 10 bold. NULL for another kind or index, without `ui`,
+     * or for a plugin the client gives no imgui_context. Use it in the same OnUpdateImGui: the client rebuilds its
+     * fonts when the player changes them. The fonts Hailstone ships for plugins, "RobotoRegular" and "RobotoRegular
+     * (Large)" with FontAwesome 4.7 merged in, are found by name in the atlas instead (docs/plugins.md). Call on the
+     * client's thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, ui_font)
+     * first. */
+    void* (*ui_font)(void* host, int32_t kind, int32_t index);
+    /* Another add-on that runs now, a script or a compiled plugin, by name (any case): writes its installed version as
+     * its manifest gave it ("" for one put in by hand) to `out`, NUL-terminated and cut to fit, and returns 1; 0 when
+     * none of that name runs. An add-on whose manifest `requires` another starts only once that one runs and stops
+     * with it; one it only `wants` it checks here (docs/addons.md "Dependencies"). Needs no capability. Call on the
+     * client's thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
+     * addon_version) first. */
+    int (*addon_version)(void* host, const char* name, char* out, size_t out_size);
+    /* Performance. Charges `ms` milliseconds of this frame to the row "Plugin <this plugin>/<name>" of the client's
+     * performance window (its Frame sections table), for work the plugin does for parts of its own: a script host's
+     * scripts, say (HSMono's "e3 pulse"). The row sits inside the plugin's own "Plugin <name> pulse" or "... imgui"
+     * row, which the client times itself. Call it only for work that ran: a frame without the row counts as one in
+     * which that part did nothing, and the table shows in how many frames it ran. `name` is 1 to 64 bytes of
+     * printable ASCII; the same name in one frame adds up. A plugin has up to 32 names; the time of more goes to
+     * "Plugin <this plugin>/(more)". Returns 1 counted, 0 for a bad name or time (negative, not finite), or off the
+     * client's thread. Needs no capability. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, frame_section) first. */
+    int (*frame_section)(void* host, const char* name, float ms);
+    /* ---- ABI 6: this branch's own calls, appended after upstream's ABI 4 table (set_ui_contribution through
+     * frame_section above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
-     * out. Added in ABI 5: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
+     * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);
     /* ACTIONS. Ask the server to open corpse `corpse_id` for looting (the loot window's own request). Nonzero:
      * the request went out. The session's items arrive after; read them with get_loot_data_bulk. */
@@ -1325,45 +1376,45 @@ typedef struct PluginHostApi {
      * slots inside the bags there, as ${Me.FreeInventory} counts them. An empty general slot counts one; a
      * filled one counts its bag's empty slots, not the slot the bag occupies. An item's size against a bag's
      * cap is not considered, so a tight bag may still refuse what this counts room for. -1 when the plugin
-     * lacks `read`, the client has no connection, or the call is off its thread. Added in ABI 5: test
+     * lacks `read`, the client has no connection, or the call is off its thread. Added in ABI 6: test
      * HAILSTONE_HOST_HAS(host, free_inventory_slots) first. */
     int (*free_inventory_slots)(void* host);
     /* READ. Whether `loot_corpse` would open the corpse now: in a zone, alive, no loot session open, and
      * the corpse within the client's reach (its AvatarHeight * 1.6 + 14, at z scale 1.2, so a giant's
-     * reach is much longer than a normal corpse's). 1 yes, 0 no, -1 off the client's thread. Added in ABI 5: test HAILSTONE_HOST_HAS(host, can_loot_corpse) first. */
+     * reach is much longer than a normal corpse's). 1 yes, 0 no, -1 off the client's thread. Added in ABI 6: test HAILSTONE_HOST_HAS(host, can_loot_corpse) first. */
     int (*can_loot_corpse)(void* host, uint32_t corpse_id);
     /* ACTIONS. `loot_item` with the loot window's modifier keys held: `shift` takes the whole stack at
      * once, with no quantity question (a shift-click), and `ctrl` takes one. 0 without an open session,
-     * as loot_item. Added in ABI 5: test HAILSTONE_HOST_HAS(host, loot_item_modifiers) first. */
+     * as loot_item. Added in ABI 6: test HAILSTONE_HOST_HAS(host, loot_item_modifiers) first. */
     int (*loot_item_modifiers)(void* host, int32_t slot, int auto_loot, int shift, int ctrl);
     /* READ. A zone's long name ("South Qeynos") by id, the name the windows show: as zone_name, -1 for an
-     * unknown id. Added in ABI 5: test HAILSTONE_HOST_HAS(host, zone_long_name) first. */
+     * unknown id. Added in ABI 6: test HAILSTONE_HOST_HAS(host, zone_long_name) first. */
     int (*zone_long_name)(void* host, uint32_t zone_id, char* out, size_t out_size);
     /* ACTIONS. answer_confirmation for the loot window's no-drop question alone: answers only when
      * that is the question being asked now, so a caller mid-loot can never accept an unrelated
      * question (an invite, an offer) by mistake. Nonzero when it answered; 0 when the current
      * question is another one (the loot question may be queued behind it: ask again later) or
-     * there is none. Added in ABI 5: test HAILSTONE_HOST_HAS(host, answer_loot_confirmation). */
+     * there is none. Added in ABI 6: test HAILSTONE_HOST_HAS(host, answer_loot_confirmation). */
     int (*answer_loot_confirmation)(void* host, int yes);
     /* READ. Copy equipped items, carried items and their bag contents. Returns the total row
      * count, even if capacity was smaller; pass NULL and 0 to size the buffer. Returns -1
      * before entering a zone or without read permission. Test HAILSTONE_HOST_HAS first.
-     * Added in ABI 5. */
+     * Added in ABI 6. */
     int (*inventory_rows)(void* host, HailstoneInventoryRow* out, uint32_t capacity);
     /* READ. As inventory_rows, with HailstoneInventoryRowV2 detail. Returns -1 as inventory_rows does.
-     * Added in ABI 5 after inventory_rows: test HAILSTONE_HOST_HAS(host, inventory_rows_v2) first. */
+     * Added in ABI 6 after inventory_rows: test HAILSTONE_HOST_HAS(host, inventory_rows_v2) first. */
     int (*inventory_rows_v2)(void* host, HailstoneInventoryRowV2* out, uint32_t capacity);
     /* READ. The active tasks and their objectives, for a cross-character quest view. Returns the
      * task total, or -1 before entering a zone or without read permission; pass NULL/0 to size.
      * *objectives_total (when non-NULL) receives the objective total, *revision the task revision
-     * both were read at. Added in ABI 5 after inventory_rows_v2: test
+     * both were read at. Added in ABI 6 after inventory_rows_v2: test
      * HAILSTONE_HOST_HAS(host, task_rows) first. */
     int (*task_rows)(void* host, HailstoneTaskRow* tasks, uint32_t tasks_capacity,
                      HailstoneTaskObjective* objectives, uint32_t objectives_capacity,
                      uint32_t* objectives_total, uint32_t* revision);
     /* READ + UI. Look up a spell icon (A_SpellIcons index, Spell.SpellIcon) as an ImGui texture and UV rect for
      * ImGui::Image during OnUpdateImGui. Set out->size = sizeof(*out) first; returns 1 when found, 0 otherwise
-     * (headless, unknown icon, or missing READ/UI). Added in ABI 5 after task_rows: test HAILSTONE_HOST_HAS first. */
+     * (headless, unknown icon, or missing READ/UI). Added in ABI 6 after task_rows: test HAILSTONE_HOST_HAS first. */
     int (*spell_icon)(void* host, uint32_t icon, HailstoneNameplateImage* out);
 } PluginHostApi;
 /* What use_ability and ability_state take: the kinds of ability the Ability Book lists. The values are stable. */
@@ -1445,6 +1496,10 @@ typedef struct HS_BulkLootRecord {
  *   void OnAddSpawn(uint32_t spawn_id);  void OnRemoveSpawn(uint32_t spawn_id);
  *   int  OnIncomingChat(const char* line, uint32_t color);   (HAILSTONE_CAP_EVENTS; the result is ignored, as in MQ)
  *   int  OnFilterChat(const char* line, uint32_t color);     (HAILSTONE_CAP_EVENTS; nonzero hides the line)
+ *   int  OnIncomingPluginScriptChat(const char* line, uint32_t color);
+ *                                   (HAILSTONE_CAP_EVENTS; the lines plugins and scripts write, which the two above
+ *                                   never get: MQ's OnWriteChatColor. MacroQuest's colour codes kept; the result is
+ *                                   ignored. A plugin's own lines too, but not one it writes from inside this call)
  *   void OnUpdateImGui(void);                                (HAILSTONE_CAP_UI)
  *   int  OnPacket(int stream, int direction, HailstonePacket* p);  (HAILSTONE_CAP_PACKETS; nonzero drops it)
  *   const HailstoneHooks* hailstone_plugin_hooks(void);

@@ -449,9 +449,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Seen once live (2026-11-18): a Give window to an NPC closed about 6 s after opening, nothing pressed; the item went back to the cursor.
   - Not the server's: stock EQEmu sends OP_CancelTrade only in answer to the client's cancel and at logout
     (`Client::SendLogoutPackets`), and has no trade timer.
-  - The client's own closes are the original's: the partner out of reach (its avatar height + 20) at the 500 ms check
-    (CTradeWnd::OnProcessFrame @0x780b50), the partner dying or leaving, the window hidden. (Hiding the player trade
-    window no longer cancels an NPC hand-in.)
+  - The client closes the Give window at the 500 ms check when the NPC is out of reach (docs/mechanics.md,
+    "Trades out of reach"), when the NPC dies or leaves, or when the Give window is hidden.
   - Settle: the log says which close it was (`trade with <name>: cancelled, ...`, `trade: the give window was closed`);
     the next occurrence settles it.
 - **Which zone version the server runs.** `player`
@@ -715,6 +714,23 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Items, inventory and commerce
 
+- **A tradeskill window whose bag left its slot.** `player`
+  - Now: a tradeskill window showing a bag closes once the slot no longer holds that bag (picked up or swapped), as
+    the bag's own window does.
+  - Unknown: what CTradeskillWnd does when its container is picked up or swapped.
+  - Settle: CTradeskillWnd's container checks read in the RoF2 client, or the original seen with a sewing kit
+    swapped out of its slot while the window shows it.
+
+- **Click-item recast timers across a zone change and from the server.** `player` (docs/mechanics.md "Item recast
+  timers").
+  - Now: the profile's zero item timers (EQEmu writes zeros) keep a type timer the server sent this session until the
+    zone-in item headers settle it; OP_ItemRecastDelay sets a type only for a matching cast item, with the ignore
+    byte, or while leaving the zone, and also rewrites carried items of that type; an unlinked item's own timer
+    takes its listed recast at the cast's end, without a recast focus.
+  - Unknown: whether the original keeps any timer through a zone change (it copies the profile), how it handles a
+    server update for an item it is not casting, and whether a focus shortens an unlinked item's timer client side.
+  - Settle: the RoF2 client's zone-in handling of PcBase +0x6a5c and OP_ItemRecastDelay traced with a type the cast
+    item lacks; a stock server capture of an unlinked focused clicky.
 - **Autosplit set outside this installation.** `player` EQEmu saves the character's state but writes zero into the RoF2
   profile's Autosplit byte (`PlayerProfileData +0x52b0` in the native client). Hailstone shows the last choice saved
   locally. Reporting the server's actual state on a new installation or after a change elsewhere needs the server
@@ -975,6 +991,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
+  - Now: a Luclin body variant resolves to its Luclin definition, and only on a miss to a classic one of the same
+    name (`CharacterTables::other_materials`).
+  - Unknown: which definition the graphics DLL's single by-name table keeps when both exist (load order may decide).
+  - Settle: the DLL's resource insert for a duplicate name, or a model whose Luclin and classic definitions differ.
 - **Held-model tint index.** `trace` `PlayerClient::SetHeldModel`'s OP_WearChange carries `ItemBase_GetPaletteTintIndex`
   (item definition +0x570) of the primary (slot 7) or secondary (slot 8) item. Which serialised item field fills
   +0x570 is not traced, so Hailstone sends 0 (stock EQEmu also sends 0 for the spawn's tint indexes). Tracing the
@@ -1316,6 +1337,19 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## UI
 
+- **Character INI duplicates and trailing spaces in `/import`.** `trace` (docs/layout.md "Character settings
+  import").
+  - Now: a key written twice in a section takes its last value (as Hailstone's `IniFile` does), and a social command
+    line keeps its trailing spaces.
+  - Unknown: the original's INI cache keeps a key's first value (IniFileCache_Load @0x80b7c0 skips one it has), and
+    Win32's GetPrivateProfileString also returns the first, trimming trailing blanks; whether the original keeps a
+    social line's trailing spaces when it reads the character INI is not confirmed.
+  - Settle: trace how the character INI's [Socials] lines are read (the cache, or GetPrivateProfileString), and a
+    file with a duplicate key imported against the original.
+- **Legacy layout in custom UI packs.** `player`
+  - Now: `/import` loads the compatible window and chat layout through `UI.ini`. Pack-specific windows use their own placement.
+  - Settle: confirm the equivalent windows and placement rules in each pack.
+
 - **Quest Journal and Quest Tracker** `player` (modern).
   - Not checked live: quest updates across zoning, timed quest expiry, shared roster updates and membership actions,
     mouse move/resize.
@@ -1525,10 +1559,24 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   (AltAdvManager::GetAAById with the player's level), which is not decoded. Now: the player's owned rank when they have
   one (the rank they cast), else the first rank the AA table holds. Settle: GetAAById's use of the level argument.
 
+- **The first zone-in's `.cfg` files against `InGame.cfg`.** `player` (docs/autoexec.md) At a world entry Hailstone
+  runs `InGame`, `<server>_<character>` and `<Class>` before the first zone's `<zone>.cfg` and `zoned.cfg`. MacroQuest
+  loads the first set when its game state turns to "in game" and the second at the end of a zone-in, only while in
+  game; which of the two comes first at a login is not checked. Settle: the order PluginsSetGameState and
+  PluginsEndZone run in at a login in MacroQuest's emulator build.
+- **`Group.MarkNpc` and `MasterLooter`.** `player` MQ reads group role bits for Mark NPC and Master Looter that
+  RoF2's group roles do not have (CGroupBase_SetMemberRole takes 1..3: tank, assist, puller). Now: `MarkNpc` is the
+  member the leader delegated Mark NPC to (OP_DelegateAbility, the RoF2 client's group marker), and `MasterLooter` is
+  never anyone. Settle: whether MQ's emulator build reads the delegated marker for IsMarkNPC, and whether RoF2's
+  CGroupMember keeps any master looter state.
 - **`Merchant.ItemsReceived` for a merchant with nothing to sell.** `player` MQ sets it once the merchant window's list
   has been filled (CMerchantWnd's PurchasePageHandler::UpdateList). Here it is TRUE once the merchant is open and an
   item of its stock has come, so a merchant with no stock stays FALSE. Settle: whether UpdateList runs for an empty
   stock.
+- **`Item.Spell`'s order.** `player` (`mq/tlo_game.cpp`) Now: the first of the item's click, scroll, proc, focus and
+  worn effects whose spell id the spell table has; an id the table lacks is skipped for the next effect. Neither the
+  order nor the skipping is checked against MacroQuest. Settle: MQ's `ItemMembers::Spell` (the effects it reads, in
+  which order, and what it returns for an id `GetSpellByID` does not find).
 
 ## Server-specific extensions
 
