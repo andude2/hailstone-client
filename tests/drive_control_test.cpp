@@ -212,7 +212,6 @@ TEST_CASE("drive control: the lease pipe drives the headless character's live zo
     app::DriveRelay relay(platform::make_local_pipe_session());
     auto [world, zone] = owner.release_sessions();
     CHECK_FALSE(world); // in a zone the world session is gone
-    relay.adopt(2, std::move(zone));
 
     std::string error;
     auto client = app::DriveControlClient::connect(relay.session(), 10000, error);
@@ -224,6 +223,7 @@ TEST_CASE("drive control: the lease pipe drives the headless character's live zo
     // set the snapshot after the reset (the headless loop sets it once viewer_connected() is true).
     REQUIRE(pump([] {}, [&] { return relay.viewer_connected(); }, std::chrono::milliseconds(2000)));
     relay.begin_lease(owner.capture_snapshot());
+    relay.adopt(2, std::move(zone));
     std::optional<net::DriveSnapshot> snapshot;
     for (int i = 0; i < 500 && !snapshot; ++i) {
         relay.pump();
@@ -333,7 +333,7 @@ TEST_CASE("drive control: inventory clicks cross the lease and acked release pre
     // Click general slot 1 in the viewer: OP_MoveItem must cross the lease to the server.
     const int moves_before = MockEqServer::count(server.zone_log, Op::MoveItem);
     REQUIRE(viewer.inventory().at(ItemSlot::possessions(kSlotGeneral1)) != nullptr);
-    viewer.click_slot(ItemSlot::possessions(kSlotGeneral1));
+    viewer.click_slot(ItemSlot::possessions(kSlotGeneral1), true); // take the whole stack of rations
     CHECK(viewer.inventory().cursor() != nullptr);
     auto step = [&] {
         relay.pump();

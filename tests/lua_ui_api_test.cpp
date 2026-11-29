@@ -72,7 +72,8 @@ TEST_CASE("Lua UI: all public window flags match ImGui and scrollbar flags reach
         CAPTURE(name);
         CHECK(lua.run_for_test("", std::string("return ui.WindowFlags.") + name) == std::to_string(value));
     }
-    CHECK(lua.run_for_test("", "local count=0 for _ in pairs(ui.WindowFlags) do count=count+1 end return count") == "23");
+    CHECK(lua.run_for_test("", "return ui.WindowFlags.NoDocking") == "0"); // MacroQuest compatibility flag
+    CHECK(lua.run_for_test("", "local count=0 for _ in pairs(ui.WindowFlags) do count=count+1 end return count") == "24");
     CHECK(lua.run_for_test("", "return ui.WindowFlags.NoNav == (ui.WindowFlags.NoNavInputs | ui.WindowFlags.NoNavFocus)") == "true");
     CHECK(lua.run_for_test("", "return ui.WindowFlags.NoInputs == (ui.WindowFlags.NoMouseInputs | ui.WindowFlags.NoNav)") == "true");
     for (const auto name : {"ChildWindow", "Tooltip", "Popup", "Modal", "ChildMenu", "NavFlattened", "AlwaysUseWindowPadding"}) {

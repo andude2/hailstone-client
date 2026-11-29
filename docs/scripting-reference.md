@@ -285,7 +285,7 @@ character's name.
 | `CashBank` | int | the bank's coin, in copper |
 | `FreeInventory` | int | empty general slots plus empty bag slots |
 | `Pet` | `pet` | as the `Pet` TLO |
-| `Aura[n\|name]` | `auratype` | the player's nth aura (1-based), or the first whose name starts with `name` (any case); no index is the first. NULL while the player has none |
+| `Aura[n\|name]` | `auratype` | the player's nth aura (1-based), or the first whose name starts with `name` (any case). If that finds nothing, an exact name can also match with or without a possessive apostrophe. No index is the first. NULL while the player has none |
 | `Bandolier[name\|n]` | `bandolier` | a bandolier set by its name (any case) or number (1..20, clamped); NULL for a name no set has |
 | `AbilityReady[name\|number]` | bool | a skill's reuse timer has run out |
 | `CombatAbilityReady[name]` | bool | the same for a combat ability (a discipline); the name works without its "Rk. II" |

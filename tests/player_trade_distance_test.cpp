@@ -750,8 +750,9 @@ TEST_CASE("player trade: another player's request is refused as busy while our o
 }
 
 TEST_CASE("player trade: /crewtrade picks the stack up, offers it, accepts and reports") {
-    mq_test::World world("crew_trade");
-    auto& c = *world.conn;
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
     add_partner(c);
     net::Item relic;
     relic.id = 5001;

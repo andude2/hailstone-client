@@ -434,9 +434,9 @@ TEST_CASE("Alt + left click on an inventory or bag slot inspects the item withou
     // Open the bag in slot 23 and Alt + left click an occupied slot inside it.
     ImGui::GetIO().KeyAlt = false;
     CHECK(run(L, "return hs.ClickSlot(23, nil, 'rightup')") == "true");
-    REQUIRE(api.shown("Bag1"));
+    REQUIRE(api.shown("Pack1"));
     ImGui::GetIO().KeyAlt = true;
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 0, 'left')") == "true");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 0, 'left')") == "true");
     CHECK(conn.inventory().cursor() == nullptr);
     REQUIRE(inspected.size() == 2);
     CHECK(inspected[1] == 5002u);
@@ -447,7 +447,7 @@ TEST_CASE("Alt + left click on an inventory or bag slot inspects the item withou
     REQUIRE(conn.inventory().cursor() != nullptr);
     ImGui::GetIO().KeyAlt = true;
     CHECK(run(L, "return hs.ClickSlot(26, nil, 'left')") == "true");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 1, 'left')") == "true");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 1, 'left')") == "true");
     CHECK(conn.inventory().cursor() != nullptr);
     CHECK(inspected.size() == 2);
     ImGui::GetIO().KeyAlt = false;

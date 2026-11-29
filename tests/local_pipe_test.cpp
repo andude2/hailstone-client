@@ -95,7 +95,7 @@ TEST_CASE("local pipe: a child echoes authenticated messages") {
     set_env("HAILSTONE_LOCAL_PIPE_CHILD", "1");
     ChildProcesses child;
     std::string start_error;
-    const bool started = child.start_tracked("pipe-echo", {exe->string(), "-tc=local_pipe_child"}, start_error);
+    const bool started = child.start_tracked("pipe-echo", {exe->string(), "-tc=local_pipe_child", "--first=1", "--last=1"}, start_error);
     REQUIRE_MESSAGE(started, start_error);
 
     auto conn = server.accept(15000);

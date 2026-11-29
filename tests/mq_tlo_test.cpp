@@ -1899,5 +1899,5 @@ TEST_CASE("TLO: Item stats, heroics, resists, mod2s, focus, classes and races") 
     CHECK(f.p("${FindItem[=Sword of Unit Testing].Classes} ${FindItem[=Sword of Unit Testing].Class[1]} ${FindItem[=Sword of Unit Testing].Class[2]} ${FindItem[=Sword of Unit Testing].Class[3]}") == "2 Warrior Rogue NULL");
     CHECK(f.p("${FindItem[=Sword of Unit Testing].Races} ${FindItem[=Sword of Unit Testing].Race[1]} ${FindItem[=Sword of Unit Testing].Race[2]} ${FindItem[=Sword of Unit Testing].Race[3]}") == "2 Human Barbarian NULL");
     CHECK(f.p("${FindItem[=Sword of Unit Testing].Class[WAR]} ${FindItem[=Sword of Unit Testing].Class[Wizard]}") == "Warrior NULL");
-    CHECK(f.p("${FindItem[=Sword of Unit Testing].Race[HUM]} ${FindItem[=Sword of Unit Testing].Race[Gnome]}") == "Human NULL");
+    CHECK(f.p("${FindItem[=Sword of Unit Testing].Race[Human]} ${FindItem[=Sword of Unit Testing].Race[Gnome]}") == "Human NULL");
 }

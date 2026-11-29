@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -292,7 +293,7 @@ TEST_CASE("drive snapshot: stand state, xtargets, and transient casts/dialogs su
     CHECK(restored.xtargets().slots[1].spawn_id == 102);
     // Inventory interaction works immediately on the restored connection.
     REQUIRE(restored.inventory().at(ItemSlot::possessions(kSlotGeneral1)) != nullptr);
-    restored.click_slot(ItemSlot::possessions(kSlotGeneral1));
+    restored.click_slot(ItemSlot::possessions(kSlotGeneral1), true);
     CHECK(restored.inventory().cursor() != nullptr);
 }
 
@@ -453,7 +454,7 @@ TEST_CASE("drive snapshot: drop_on_doll and auto_inventory relay to headless and
     sync_mirror();
 
     // Pick up General1 onto the cursor via the headless authority.
-    mirror.click_slot(ItemSlot::possessions(kSlotGeneral1));
+    mirror.click_slot(ItemSlot::possessions(kSlotGeneral1), true);
     REQUIRE(relayed.size() == 1);
     CHECK(relayed.back().kind == DriveActionKind::InventoryClick);
     CHECK_FALSE(mirror.inventory().cursor()); // mirror does not mutate locally before headless responds
@@ -476,7 +477,10 @@ TEST_CASE("drive snapshot: drop_on_doll and auto_inventory relay to headless and
     CHECK_FALSE(source.inventory().cursor());
     CHECK(source.inventory().revision() > rev_before_drop);
     REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::MoveItem) == 2; }));
-    auto last_move = decode_move_item(server.zone_log.back());
+    const auto move = std::find_if(server.zone_log.rbegin(), server.zone_log.rend(),
+                                   [](const AppPacket& packet) { return packet.opcode == to_wire(Op::MoveItem); });
+    REQUIRE(move != server.zone_log.rend());
+    auto last_move = decode_move_item(*move);
     REQUIRE(last_move);
     CHECK(last_move->from.same(ItemSlot::possessions(kSlotCursor)));
     CHECK_FALSE(last_move->to.same(ItemSlot::possessions(kSlotCursor)));
@@ -486,7 +490,7 @@ TEST_CASE("drive snapshot: drop_on_doll and auto_inventory relay to headless and
     // Direct auto_inventory (e.g. tradeskill Auto-Inventory button) also relays and moves on headless.
     const ItemSlot stow_slot = ItemSlot::possessions(kSlotGeneral1);
     REQUIRE(source.inventory().at(stow_slot) != nullptr);
-    mirror.click_slot(stow_slot);
+    mirror.click_slot(stow_slot, true);
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     sync_mirror();
     REQUIRE(mirror.inventory().cursor() != nullptr);
@@ -507,7 +511,7 @@ TEST_CASE("drive snapshot: drop_on_doll and auto_inventory relay to headless and
     CHECK(relayed.back().kind == DriveActionKind::AutoBank);
 
     // Interact mode (full_control = false) accepts DropOnDoll only with matching inventory revision and held item.
-    mirror.click_slot(stow_slot);
+    mirror.click_slot(stow_slot, true);
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     sync_mirror();
     REQUIRE(source.inventory().cursor() != nullptr);
@@ -622,6 +626,12 @@ TEST_CASE("drive snapshot: AA table and state survive snapshots and train/percen
 
     // Clicking Train with confirmation enabled relays AATrainButton to headless -> headless opens confirmation ->
     // viewer clicks Yes -> Answer relays to headless -> headless sends OP_AAAction(kAATrain, 502).
+    const auto latest_aa_action = [&] {
+        const auto it = std::find_if(server.zone_log.rbegin(), server.zone_log.rend(),
+                                     [](const AppPacket& packet) { return packet.opcode == to_wire(Op::AAAction); });
+        REQUIRE(it != server.zone_log.rend());
+        return decode_aa_action(*it);
+    };
     const std::size_t aa_before = MockEqServer::count(server.zone_log, Op::AAAction);
     mirror.aa_train_button(502, false);
     REQUIRE(relayed.size() == 1);
@@ -639,7 +649,7 @@ TEST_CASE("drive snapshot: AA table and state survive snapshots and train/percen
     CHECK(relayed.back().kind == DriveActionKind::Answer);
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AAAction) == aa_before + 1; }));
-    auto train_pkt = decode_aa_action(server.zone_log.back());
+    auto train_pkt = latest_aa_action();
     REQUIRE(train_pkt);
     CHECK(train_pkt->action == kAATrain);
     CHECK(train_pkt->ability == 502u);
@@ -651,7 +661,7 @@ TEST_CASE("drive snapshot: AA table and state survive snapshots and train/percen
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     CHECK(source.alt_adv().percent == 80);
     REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AAAction) == aa_before + 2; }));
-    auto pct_pkt = decode_aa_action(server.zone_log.back());
+    auto pct_pkt = latest_aa_action();
     REQUIRE(pct_pkt);
     CHECK(pct_pkt->action == kAASetPercent);
     CHECK(pct_pkt->value == 80u);
@@ -662,7 +672,7 @@ TEST_CASE("drive snapshot: AA table and state survive snapshots and train/percen
     CHECK(relayed.back().argument == 100u);
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AAAction) == aa_before + 3; }));
-    auto act_pkt = decode_aa_action(server.zone_log.back());
+    auto act_pkt = latest_aa_action();
     REQUIRE(act_pkt);
     CHECK(act_pkt->action == kAAActivate);
     CHECK(act_pkt->ability == 501u);
@@ -706,7 +716,7 @@ TEST_CASE("drive snapshot: NPC give, trade state sync, and merchant open work on
     sync_mirror();
 
     // Pick up General1 onto the cursor via headless.
-    mirror.click_slot(ItemSlot::possessions(kSlotGeneral1));
+    mirror.click_slot(ItemSlot::possessions(kSlotGeneral1), true);
     REQUIRE(relayed.size() == 1);
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     REQUIRE(source.inventory().cursor() != nullptr);
@@ -727,7 +737,7 @@ TEST_CASE("drive snapshot: NPC give, trade state sync, and merchant open work on
 
     // Server answers OP_TradeRequestAck; headless opens trade_ and drops the cursor item into trade slot 0, and
     // the mirrored packet immediately opens GiveWnd (trade_->open && trade_->with_npc) on the GUI without re-sending.
-    const AppPacket ack = encode_trade_request_ack({101u, source.world().player_id});
+    const AppPacket ack = encode_trade_request_ack({.to_id = source.world().player_id, .from_id = 101u});
     const std::size_t relayed_before_ack = relayed.size();
     source.receive_zone_packet_for_test(ack);
     mirror.receive_zone_packet_for_test(ack);

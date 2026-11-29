@@ -919,28 +919,6 @@ void register_character() {
     me_member("AAPointsSpent", [](const Context&, const GameConnection& c, std::string_view) {
         return c.profile() ? V::integer(c.profile()->aa_points_spent) : V::nil();
     });
-    me_member("Aura", [](const Context&, const GameConnection& c, std::string_view index) -> V {
-        const auto& auras = c.auras();
-        std::int64_t n = 0;
-        if (index.empty() || parse_int(index, n)) {
-            if (n == 0 && index.empty()) n = 1;
-            return n > 0 && static_cast<std::uint64_t>(n) <= auras.size() ? V::object(g.aura, 0, 0,
-                auras[static_cast<std::size_t>(n - 1)].name) : V::nil();
-        }
-        auto normalized = [](std::string_view name) {
-            std::string result(name);
-            for (std::size_t at = 0; (at = result.find("'s", at)) != std::string::npos;)
-                result.erase(at, 1);
-            return result;
-        };
-        const auto wanted = normalized(index);
-        for (const auto& aura : auras)
-            if (aura.name.size() >= index.size() && iequals(std::string_view(aura.name).substr(0, index.size()), index))
-                return V::object(g.aura, 0, 0, aura.name);
-            else if (iequals(normalized(aura.name), wanted)) return V::object(g.aura, 0, 0, aura.name);
-        return V::nil();
-    });
-    add(g.aura, "Name", [](const Context&, const Value& v, std::string_view) { return V::string(v.s); });
     me_member("RaidInviter", [](const Context&, const GameConnection& c, std::string_view) {
         return V::string(c.raid().inviter);
     });
@@ -3461,6 +3439,16 @@ void register_auras() {
             return n >= 1 && n <= static_cast<std::int64_t>(auras.size()) ? V::object(g.aura, n - 1) : V::nil();
         for (std::size_t k = 0; k < auras.size(); ++k)
             if (istarts_with(auras[k].name, index)) return V::object(g.aura, static_cast<std::int64_t>(k));
+        // Some servers omit the possessive apostrophe that scripts include in an aura's name.
+        auto normalized = [](std::string_view name) {
+            std::string result(name);
+            for (std::size_t at = 0; (at = result.find("'s", at)) != std::string::npos;)
+                result.erase(at, 1);
+            return result;
+        };
+        const auto wanted = normalized(index);
+        for (std::size_t k = 0; k < auras.size(); ++k)
+            if (iequals(normalized(auras[k].name), wanted)) return V::object(g.aura, static_cast<std::int64_t>(k));
         return V::nil();
     });
     Type& t = const_cast<Type&>(*g.aura);
