@@ -43,6 +43,22 @@ TEST_CASE("child processes: a tracked child reports its name and exit code") {
 }
 
 
+#if defined(_WIN32) && defined(HAILSTONE_MOCK_WEB_HELPER)
+TEST_CASE("Child processes: Windows children have no console and report their exit code") {
+    platform::ChildProcesses children;
+    std::string error;
+    REQUIRE_MESSAGE(children.start_tracked("console probe", {HAILSTONE_MOCK_WEB_HELPER, "--probe-console"}, error), error);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (children.running() && std::chrono::steady_clock::now() < deadline) {
+        children.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto exited = children.take_exited();
+    REQUIRE(exited.size() == 1);
+    CHECK(exited.front().exit_code == 7);
+}
+#endif
+
 #ifdef HAILSTONE_MOCK_WEB_HELPER
 TEST_CASE("Child processes: a started program runs with its output going nowhere, and is collected once it exits") {
     platform::ChildProcesses children;

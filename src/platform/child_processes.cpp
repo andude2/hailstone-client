@@ -31,6 +31,10 @@ bool ChildProcesses::start_tracked(std::string name, const std::vector<std::stri
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+#if defined(_WIN32)
+    // Redirecting the streams alone still lets Windows allocate a console.
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+#endif
     SDL_Process* p = SDL_CreateProcessWithProperties(props);
     if (!p) error = SDL_GetError();
     SDL_DestroyProperties(props);
@@ -45,10 +49,15 @@ void ChildProcesses::stop_all(bool force) {
 
 void ChildProcesses::poll() {
     std::erase_if(children_, [this](Child& c) {
-        int code = 0;
-        if (!SDL_WaitProcess(c.process, false, &code)) return false;
+        // SDL 3.2 caches the exit code on the first wait. A wait that also
+        // requests the code would zero it for a background process.
+        if (!SDL_WaitProcess(c.process, false, nullptr)) return false;
+        if (!c.name.empty()) {
+            int code = -1;
+            SDL_WaitProcess(c.process, false, &code);
+            exited_.push_back({c.name, code});
+        }
         SDL_DestroyProcess(c.process);
-        if (!c.name.empty()) exited_.push_back({c.name, code});
         return true;
     });
 }

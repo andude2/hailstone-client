@@ -22,6 +22,13 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "platform/binary_stdio.h"
 #include "web/browser_protocol.h"
 
@@ -54,7 +61,7 @@ Frame pattern(std::uint32_t tab, std::uint16_t w, std::uint16_t h) {
     f.tab = tab;
     f.width = w;
     f.height = h;
-    FrameRect r;
+    hailstone::web::FrameRect r;
     r.width = w;
     r.height = h;
     r.bgra.resize(std::size_t{w} * h * 4);
@@ -80,6 +87,10 @@ void loaded(std::uint32_t tab, std::string url) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (argc == 2 && std::strcmp(argv[1], "--probe-console") == 0)
+        return GetConsoleCP() == 0 ? 7 : 8;
+#endif
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--print") == 0) {
             std::fputs("\xff\xff\xff\x7fnot a message", stdout);
@@ -130,7 +141,7 @@ int main(int argc, char** argv) {
                 f.tab = mo->tab;
                 f.width = s.w;
                 f.height = s.h;
-                FrameRect px;
+                hailstone::web::FrameRect px;
                 px.x = static_cast<std::uint16_t>(mo->x);
                 px.y = static_cast<std::uint16_t>(mo->y);
                 px.width = px.height = 1;

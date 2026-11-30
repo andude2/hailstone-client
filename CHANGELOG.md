@@ -4,6 +4,7 @@
 
 - Modern Item inspection keeps Class, Race, Slots and deity restrictions visible while you scroll the item stats and details.
 - Modern item inspection lays the stats out in the stock window's three columns, at the rows the game gives them, instead of folding and reordering them when the window is narrow.
+- Launching a headless crew from the Windows client no longer opens console windows.
 
 - A server's command rules that block `/say` now also hold chat typed without a command, which goes to say; EQEmu's `#` commands still go through.
 - An add-on's `/emote` and social emotes (`/wave`, `/bow` ...) now echo in the window your emote filter picks, like the add-on's raid or group announcements, instead of Plugins and Scripts.

@@ -163,7 +163,8 @@ can launch headless crews directly without a separate script:
 - **`crew.ini` one-click launch:** when `crew.ini` exists in the data or
   install folder, the Login card shows **Log in + crew.ini** (logs this window
   in and launches the headless supervisor) and **Crew only** (launches the
-  headless supervisor alone). Stale `drive-*.txt` files in the crew's drive
+  headless supervisor alone). On Windows, the supervisor and its workers
+  launch without console windows. Stale `drive-*.txt` files in the crew's drive
   folder are cleared before launch.
 
 A member names a saved `server` (its id or name) and `account`; its
