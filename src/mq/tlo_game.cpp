@@ -1,5 +1,6 @@
 // The game's MacroQuest TLOs and data types (mq/tlo.h), from GameConnection's state.
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -2423,6 +2424,28 @@ void register_e3_members() {
     });
     spawn_member("Primary", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.appearance.material[7]); });
     spawn_member("Secondary", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.appearance.material[8]); });
+    // Equipment[slot]: the model id worn in a slot (MQ2SpawnType's Equipment, Equipment.Item[n].ID), 0 when bare. The
+    // slot is 0..8 or szEquipmentSlot's name; a number is read as MQ reads it (IsNumber, then GetIntFromString's
+    // leading digits: "1.5" is 1, ".5" is 0). No index, another name or a slot past 8 is NULL, as in MQ, and so is a
+    // negative one, which MQ reads from before its array.
+    spawn_member("Equipment", [](const Context&, const game::Spawn& s, std::string_view index) -> V {
+        static constexpr std::string_view kSlots[] = {"head", "chest", "arms", "wrists", "hands",
+                                                      "legs", "feet", "primary", "offhand"};
+        std::string_view text = index; // (trimmed of spaces, as GetIntFromString trims)
+        while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+        if (text.empty()) return V::nil();
+        double number = 0;
+        if (parse_float(text, number)) {
+            int slot = 0;
+            std::from_chars(text.data(), text.data() + text.size(), slot);
+            if (slot < 0 || slot >= static_cast<int>(std::size(kSlots))) return V::nil();
+            return V::integer(s.appearance.material[static_cast<std::size_t>(slot)]);
+        }
+        for (std::size_t slot = 0; slot < std::size(kSlots); ++slot)
+            if (iequals(text, kSlots[slot])) return V::integer(s.appearance.material[slot]);
+        return V::nil();
+    });
     spawn_member("Body", [](const Context&, const game::Spawn& s, std::string_view) { return V::object(g.body, s.body_type); });
     Type& body = const_cast<Type&>(*g.body);
     auto body_name = [](std::int64_t id) -> V {

@@ -67,6 +67,8 @@ hailstone/
     plugin_approvals.txt     the player's answers to the server's compiled plugins, by SHA-256 (plugin/consent.h;
                              docs/plugins.md "The server's compiled plugins ask first"); never the server's to write
     server_files.txt         the files downloaded from the server: SHA-256, size, path (net/server_files.h)
+    boxsets.ini              the server's box sets, their options and characters (core/box_sets.h; "Box sets" below)
+    copy-backups/<stamp>/    what each copy of a character's settings replaced, for its Undo (core/character_copy.h)
     .download/               a download that has not finished; moved into place when every file has come
     maps/                    map edits made on this server, for all its worlds; maps added by hand for it
     zone_links.txt           how the zones connect, for the map's zone finder: "s <from> <to>" from the server's
@@ -106,6 +108,9 @@ hailstone/
   bug-reports/               the bug and crash reports to post (hailstone-bug-<time>.zip, hailstone-crash-<time>.zip;
                              the newest 30 kept)
   screenshots/               the screenshot key's pictures, and where a relative --screenshot FILE goes
+  actors/                    <uuid>.peer and <uuid>.lock, one pair per running client: the scripts' actors find
+                             each other by them (docs/plugins.md "Actors"). The .lock is held while the client
+                             runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
   addons/                    the add-on manager's (docs/addons.md): installed.txt (each add-on installed from GitHub,
                              its source, version, accepted capabilities, key and files) and its copy
                              installed.bak.txt, its downloads, an
@@ -120,7 +125,8 @@ hailstone/
                              the compiled Vulkan pipelines, cache/navmesh/<server>/<zone>.navmesh the zones'
                              navigation meshes (docs/navigation.md), cache/terrain/<server>/<zone>.bin the land's
                              worn terrain round a zone (docs/graphics.md "Horizon hills"; the viewer's under
-                             cache/terrain/viewer/). Up to 0.7 the neighbour zones, the world atlas and the distant
+                             cache/terrain/viewer/), cache/box/<server>/ a running box set's status and command files
+                             ("Box sets" below). Up to 0.7 the neighbour zones, the world atlas and the distant
                              copies kept cache/horizon/, cache/atlas/ and cache/proxies/ here; nothing reads them
                              now, and they are not removed (delete them by hand, or the whole cache/)
     assets/v1/pfs/           the shared asset cache, when on ("Shared archive memory" below)
@@ -171,7 +177,9 @@ A dev build's `build/hailstone/` is portable too, so deleting the build folder d
 `hailstone.ini`, `server.ini` and the characters' files are written to a temporary file that is synced and renamed
 over the old one (`core/atomic_file.h`, `platform/durable_file.h`), so a crash or power cut leaves the old file or the
 new one. Each save waits for the disk, so nothing saves every frame: the UI's and hot buttons' settings save on a
-change, at most every few seconds.
+change, at most every few seconds. The Options window's settings apply at once and reach `hailstone.ini` half a
+second after the last change (three seconds at most while a slider keeps moving), and at once on quit or when a
+character's settings take over (`app/config_save_debounce.h`).
 
 - A failed save is logged (on Windows, where an open file refuses the replace, after a few retries).
 - Two clients may share `hailstone.ini`: when the file changed since a client read it, that client writes only the
@@ -662,6 +670,36 @@ The server list shows each world's name and whether it can be joined, never its 
 count (`hs.ServerSelect`). A test login's transient profile keeps a `worlds.ini` too, but no `server.ini`, so it stays
 out of the list.
 
+#### Box sets
+
+A server keeps any number of box sets in `servers/<profile>/boxsets.ini` (`core/box_sets.h`): `[Boxsets] last=` the
+set the screen shows, and a `[Set:<name>]` section per set with `pacing` (`ready` or `delay`), `delay` (seconds, at most
+600), `max_loading` (1 to 64), `launcher`, `arrange`, `background_fps` (0 the window's own setting, -1 paused) and
+`relaunch`, then `entryN=account|world|character|tag|flags` in order (`flags` holds `off` and `min`). A set has at
+most 512 entries. No password is ever in the file or in an export: each account's password stays in the system
+keyring. Until the file is first written, the accounts ticked for the old single box set (each account's `box` in `server.ini`) show
+as one set called "Box set".
+
+While a set plays, the window that started it and each window it started talk through files in
+`cache/box/<server>/`:
+
+- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes and
+  every 5 seconds (`core/box_status.h`). A status older than 20 seconds counts as gone.
+- `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
+
+A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
+`servers/<profile>/copy-backups/<date>-<time>/`, with a `manifest.txt` naming the characters written and their files.
+Undo puts the last copy's files back and removes the ones it added. The parts and their files are:
+
+| Part | Files |
+|---|---|
+| Window layout | `UI.ini`, `hailstone-windows.ini`, `ui-<pack>.txt` |
+| Hot buttons and socials | `hotbuttons.ini`, `HB_<n>.ini` |
+| Chat | `chat.ini` |
+| Options | `options.ini` |
+| Client settings and keys | the character's `hailstone.ini` |
+| Lua scripts' autorun | `scripts.ini` |
+
 #### Deleting a server
 
 Delete moves the server's folder to `servers/.deleted/<id>-<date>-<time>/` in one rename, so nothing is half deleted
@@ -867,6 +905,9 @@ The report is posted in public, so every text in it is scrubbed:
 - every saved or played login account name becomes `<account>` (a whole word, any case);
 - the home folder (`platform::home_dir()`) becomes `~`, and its name (on Linux the system account name) `<user>`
   where it is a folder name elsewhere (`/run/media/<user>/`);
+- every saved server's address, and this login's, becomes `<server>` (the whole name, any case); `report.txt` names
+  the server by its saved name, not its address;
+- every LAN address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16) becomes `<lan>`, a zone or chat server's too;
 - in the logs and the crash report, the words of every chat line (`[info] chat: ...`) are taken out; the line stays.
 
 A Windows `.dmp` goes in unchanged (see above); screenshots are not touched.

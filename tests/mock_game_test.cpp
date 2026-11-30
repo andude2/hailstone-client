@@ -14,12 +14,14 @@
 #include <thread>
 
 #include "app/actions_ui.h"
+#include "assets/character.h"
 #include "core/config.h"
 #include "core/ini_file.h"
 #include "game/coords.h"
 #include "game/item_links.h"
 #include "game/mounts.h"
 #include "game/position_tracker.h"
+#include "game/spawn_animation.h"
 #include "game/spells.h"
 #include "game/zoning.h"
 #include "mock_server/harness.h"
@@ -418,6 +420,164 @@ TEST_CASE("mock server: chat, spawns, HP, items and position updates in zone") {
     CHECK(near(conn.world().spawns.at(102).position.y, -270.0f));
     CHECK(conn.error().empty());
     CHECK(conn.state() == ConnectionState::InZone);
+}
+
+TEST_CASE("mock server: short remote player movements animate until their drawn position settles") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    const Spawn remote = make_spawn("Vivren", 103, 0, 1, 10.0f, 20.0f, 3.5f);
+    rig.server.add_spawn(remote);
+    REQUIRE(rig.until([&] { return rig.conn.world().spawns.contains(remote.spawn_id); }));
+    const auto& spawn = rig.conn.world().spawns.at(remote.spawn_id);
+    constexpr float frame_seconds = 1.0f / 60.0f;
+    rig.conn.smooth(frame_seconds);
+    REQUIRE(spawn.display_valid);
+
+    assets::AnimationClip clip;
+    clip.frame_count = 2;
+    game::SpawnAnimState classic, new_style;
+    const auto animation = [&](game::SpawnAnimState& state, bool use_new_style) {
+        game::SpawnAnimInput input;
+        const auto motion = spawn.animation_motion();
+        input.velocity = motion.velocity;
+        input.speed_run = motion.speed_run;
+        input.walk_speed = spawn.walk_speed;
+        input.run_speed = spawn.run_speed;
+        input.race = spawn.race;
+        input.new_style = use_new_style;
+        input.now_ms = 1000;
+        return game::choose_spawn_animation(
+            state, input,
+            [&](std::string_view code) -> const assets::AnimationClip* {
+                if (code == "P01" || code == "L01" || code == "L02" ||
+                    code == "STND_BA_1" || code == "WALK_BA_1" || code == "NRUN_BA_1") {
+                    return &clip;
+                }
+                return nullptr;
+            },
+            false, [] { return 50; });
+    };
+    const auto check_idle = [&] {
+        CHECK(animation(classic, false).clip == "P01");
+        CHECK(animation(new_style, true).clip == "STND_BA_1");
+    };
+    const auto check_gait = [&] {
+        const auto classic_clip = animation(classic, false).clip;
+        const auto new_style_clip = animation(new_style, true).clip;
+        CAPTURE(classic_clip);
+        CAPTURE(new_style_clip);
+        CHECK((classic_clip == "L01" || classic_clip == "L02"));
+        CHECK((new_style_clip == "WALK_BA_1" || new_style_clip == "NRUN_BA_1"));
+    };
+    const auto receive = [&](const Motion& motion) {
+        const auto update_time = spawn.update_time;
+        rig.server.move_spawn(remote.spawn_id, motion);
+        REQUIRE(rig.until([&] { return spawn.update_time > update_time; }));
+        REQUIRE(spawn.position.x == motion.y);
+        rig.conn.smooth(frame_seconds);
+    };
+    const auto settle = [&] {
+        for (int frame = 0; frame < 30; ++frame) rig.conn.smooth(frame_seconds);
+        check_idle();
+    };
+    check_idle();
+
+    // A complete tap fits between movement reports. The only packet has a changed coordinate and zero motion.
+    Motion stopped = remote.motion;
+    stopped.y += 2.0f;
+    receive(stopped);
+    CHECK(spawn.position.x == stopped.y);
+    CHECK(spawn.velocity == glm::vec3(0.0f));
+    CHECK(spawn.speed_run == 0.0f);
+    CHECK(spawn.display_position.x > remote.motion.y);
+    CHECK(spawn.display_position.x < spawn.position.x);
+    check_gait();
+    CHECK(spawn.animation_motion(false).velocity == glm::vec3(0.0f));
+    settle();
+
+    // If a moving packet arrives first, the stop still leaves the drawn pose catching up.
+    Motion moving = stopped;
+    moving.y += 3.0f;
+    moving.delta_y = 0.75f;
+    moving.animation = 40;
+    receive(moving);
+    CHECK(animation(classic, false).clip == "L02");
+    CHECK(animation(new_style, true).clip == "NRUN_BA_1");
+    stopped.y = moving.y + 1.0f;
+    receive(stopped);
+    CHECK(spawn.velocity == glm::vec3(0.0f));
+    CHECK(spawn.display_position.x < spawn.position.x);
+    check_gait();
+    settle();
+
+    // A large correction can still ease toward its endpoint. A duplicate must not turn the tail into a gait.
+    stopped.y += 20.0f;
+    receive(stopped);
+    CHECK(spawn.display_position.x < spawn.position.x);
+    check_idle();
+    for (int frame = 0; frame < 10; ++frame) rig.conn.smooth(frame_seconds);
+    receive(stopped);
+    CHECK(spawn.display_position.x < spawn.position.x);
+    check_idle();
+
+    // A teleport snaps the drawn position without playing a gait.
+    stopped.y += 100.0f;
+    receive(stopped);
+    CHECK(spawn.display_position == spawn.position);
+    check_idle();
+
+    // Diagonal jitter of one packet increment per axis remains idle even at a high frame rate.
+    stopped.y += 0.125f;
+    stopped.x += 0.125f;
+    const auto before_jitter = spawn.update_time;
+    rig.server.move_spawn(remote.spawn_id, stopped);
+    REQUIRE(rig.until([&] { return spawn.update_time > before_jitter; }));
+    rig.conn.smooth(1.0f / 240.0f);
+    check_idle();
+
+    // The player faces positive X. A short correction behind them calls for a backward step.
+    stopped.y -= 2.0f;
+    receive(stopped);
+    const auto classic_back = animation(classic, false);
+    CHECK(classic_back.clip == "L01");
+    CHECK(classic_back.reverse);
+    const auto new_style_back = animation(new_style, true);
+    CHECK(new_style_back.clip == "WALK_BA_1");
+    CHECK(new_style_back.reverse);
+}
+
+TEST_CASE("mock server: a correction does not start a gait for NPCs, seated players, or riders") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    const Spawn npc = make_spawn("Guard", 103, 1, 1, 10.0f, 20.0f, 3.5f);
+    Spawn seated = make_spawn("Vivren", 104, 0, 1, 10.0f, 30.0f, 3.5f);
+    seated.stand_state = game::kStandStateSitting;
+    const Spawn rider = make_spawn("Delvan", 105, 0, 1, 10.0f, 40.0f, 3.5f);
+    constexpr std::uint32_t horse_race = 216;
+    const Spawn mount = make_spawn(game::mount_name_for(rider.name), 106, 1, horse_race, 10.0f, 40.0f, 3.5f);
+    const Spawn* subjects[] = {&npc, &seated, &rider};
+    rig.server.add_spawn(mount);
+    for (const auto* fixture : subjects) {
+        rig.server.add_spawn(*fixture);
+        REQUIRE(rig.until([&] { return rig.conn.world().spawns.contains(fixture->spawn_id); }));
+    }
+    constexpr float frame_seconds = 1.0f / 60.0f;
+    rig.conn.smooth(frame_seconds, {}, [](const game::Spawn&) { return game::WorldState::ActorModel{}; });
+    const auto& spawns = rig.conn.world().spawns;
+    REQUIRE(spawns.at(npc.spawn_id).is_npc);
+    REQUIRE(spawns.at(seated.spawn_id).stand_state == game::kStandStateSitting);
+    REQUIRE(spawns.at(rider.spawn_id).mount_id == mount.spawn_id);
+    for (const auto* fixture : subjects) {
+        const auto& spawn = spawns.at(fixture->spawn_id);
+        Motion correction = fixture->motion;
+        correction.y += 2.0f;
+        rig.server.move_spawn(fixture->spawn_id, correction);
+        REQUIRE(rig.until([&] { return spawn.position.x == correction.y; }));
+        rig.conn.smooth(frame_seconds);
+        CHECK(spawn.display_position.x < spawn.position.x);
+        CHECK(spawn.animation_motion().velocity == glm::vec3(0.0f));
+        CHECK(spawn.animation_motion().speed_run == 0.0f);
+    }
 }
 
 TEST_CASE("mock server: typed chat and socials expand variables and preserve literal percents") {
@@ -1071,6 +1231,68 @@ TEST_CASE("mock server: a portcullis moves only on the zone's door packets") {
     }
     CHECK(door.state == game::kSwitchClosed);
     CHECK(door.z == gate.z);
+}
+
+TEST_CASE("mock server: a moving environmental trap can be disarmed and rearmed by the zone") {
+    constexpr std::uint8_t trap_types[] = {130, 140}; // swinging axe and crushing block
+    for (auto type : trap_types) {
+        CAPTURE(type);
+        ManualClock clock;
+        auto options = quick_options();
+        options.session.clock = clock.source();
+        Rig rig(MockConfig::standard(), options);
+        auto& conn = rig.conn;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+        clock.hold();
+        const auto at = conn.world().player()->position;
+        DoorRecord trap;
+        trap.door_id = 3;
+        trap.name = "TESTTRAP";
+        trap.open_type = type;
+        trap.state_at_spawn = game::kSwitchOpen;
+        trap.invert_state = game::kSwitchOpen;
+        trap.x = at.y;
+        trap.y = at.x;
+        trap.z = at.z;
+        server.zone.send_reliable(encode_spawn_doors({trap}));
+        REQUIRE(rig.until([&] { return conn.door(trap.door_id) != nullptr; }));
+        const auto& door = *conn.door(trap.door_id);
+        clock.advance(100ms);
+        rig.step();
+        REQUIRE(door.state == game::kSwitchOpening);
+
+        CHECK_FALSE(conn.click_door(trap.door_id, 0.0f, -1, 0));
+        REQUIRE(conn.click_door(trap.door_id, 0.0f, -1, 1));
+        REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::ClickDoor) == 1; }));
+        const auto sent = std::find_if(server.zone_log.begin(), server.zone_log.end(),
+                                       [](const AppPacket& p) { return is_op(p, Op::ClickDoor); });
+        const auto click = decode_click_door(*sent);
+        REQUIRE(click);
+        CHECK(click->door_id == trap.door_id);
+        CHECK(click->player_id == conn.world().player_id);
+        CHECK(click->item_id == 0xffffffffu);
+        CHECK(click->pick_skill == 1);
+
+        server.zone.send_reliable(encode(MoveDoor{trap.door_id, game::kSwitchTriggered}));
+        REQUIRE(rig.until([&] { return conn.door_moves_seen() == 1; }));
+        const float z = door.z;
+        const float angle = door.door_angle;
+        for (int i = 0; i < 30; ++i) {
+            clock.advance(500ms);
+            rig.step();
+        }
+        CHECK(door.state == game::kSwitchTriggered);
+        CHECK(door.z == z);
+        CHECK(door.door_angle == angle);
+
+        server.zone.send_reliable(encode(MoveDoor{trap.door_id, trap.invert_state}));
+        REQUIRE(rig.until([&] { return conn.door_moves_seen() == 2; }));
+        clock.advance(100ms);
+        rig.step();
+        CHECK(door.state != game::kSwitchTriggered);
+        CHECK((door.z != z || door.door_angle != angle));
+    }
 }
 
 TEST_CASE("mock server: stationary portals still await the zone's travel request") {

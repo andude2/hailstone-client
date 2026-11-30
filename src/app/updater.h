@@ -141,7 +141,7 @@ void finish_update_at_exit(bool restart);
 // Starts the Hailstone folder's client (after an install or a rollback), left running as this one quits.
 void start_installed_client();
 
-// The argument a box set's other windows are started with (ClientApp::start_box_login): such a window runs from the
+// The argument a box set's other windows are started with (ClientApp::start_box_window): such a window runs from the
 // folder the first window updates, so it neither checks for updates nor fetches add-ons. Two updaters would download
 // into the same addons/ and download/ files, and one quitting first could install while the others run.
 inline constexpr const char* kBoxChildArg = "--box-child";

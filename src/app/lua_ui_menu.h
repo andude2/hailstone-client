@@ -65,6 +65,8 @@ inline constexpr int kMenuScripts = 0x10002;
 // Opens the current interface's Layout Profiles presenter, when the interface draws it.
 inline constexpr int kMenuLayoutProfiles = 0x10003;
 inline constexpr int kMenuHotbarManager = 0x10004;
+// Hailstone's "Box Set" row (BoxLaunchWnd: the box set launched from this window, hs.BoxLaunch), before Lua Scripts.
+inline constexpr int kMenuBoxSet = 0x10005;
 // Hailstone: the plugins' menu entries (plugin/ui_bridge.h) in a "Plugins" submenu; entry i's row returns
 // kMenuPluginFirst + i.
 inline constexpr int kMenuPluginFirst = 0x20000;

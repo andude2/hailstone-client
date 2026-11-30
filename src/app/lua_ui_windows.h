@@ -296,6 +296,10 @@ public:
         return false;
     }
     virtual const net::Item* slot_item(UiHost&, std::string_view id) { (void)id; return nullptr; }
+    // Whether Alt + left click on the item slot shows its display. CInvSlot::HandleLButtonUp @0x695670 returns before
+    // its Alt test for the inspect container and for a bank slot past CBankWnd's count (InvSlot_IsBankSlotBeyondLimit
+    // @00694140).
+    virtual bool alt_left_shows(UiHost&, std::string_view id) { (void)id; return true; }
     virtual std::optional<BuffInfo> buff(UiHost&, std::string_view id, unsigned overlays = kBuffAllOverlays) {
         (void)id, (void)overlays;
         return std::nullopt;

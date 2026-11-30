@@ -483,6 +483,83 @@ A line a script or plugin runs is checked against its permissions before and aft
 compiled plugin's command-line rewrite (`command_line` in its hook table) cannot turn an allowed line into a forbidden
 one.
 
+### Actors
+
+`require('actors')` is MacroQuest's Lua actors module: scripts send each other messages, in one client and between
+the Hailstone clients on the machine. Every script may use it (no permission); what a handler does is held to its
+script's permissions as anything else it does.
+
+| | |
+|---|---|
+| `actors.register([name,] handler)` | A dropbox: the mailbox `lua:<script>` or `lua:<script>:<name>`. `nil` when the mailbox is taken. |
+| `dropbox:send([header,] value [, on_reply])` | Sends `value` from the dropbox. With `on_reply` it is a call: `on_reply(status, message)` gets the reply, or why there is none. |
+| `actors.send([header,] value [, on_reply])` | The same from no dropbox. A call from no dropbox fails at once with `RoutingFailed`, as in MQ. |
+| `dropbox:unregister()` | The mailbox goes. |
+| `handler(message)` | `message()` or `message.content` is the value; `message.sender` the sender's `uuid`, `pid`, `mailbox`, `account`, `server`, `character` and `absolute_mailbox = true`; `message:reply([status,] value)` answers a call; `message:send(value)` sends a new message to the sender. |
+| `actors.ResponseStatus` | `ConnectionClosed` (-1, the client called went away), `NoConnection` (-2, unused), `RoutingFailed` (-3, nothing has the address), `AmbiguousRecipient` (-4, a call matched more than one). |
+| `actors.iter()` | The script's own dropboxes. MQ's walks every script's. |
+
+**The header.** `mailbox`, `absolute_mailbox`, `script`, `uuid`, `pid`, `name`, `account`, `server`, `character`.
+A field left out matches every client, so one send is a tell and a broadcast at once:
+
+- `{}` goes to the same dropbox in every client, the sender's included.
+- `{script = 'x'}` goes to `lua:x`, and `{script = 'x', mailbox = 'm'}` to `lua:x:m`. `{mailbox = 'm'}` goes to
+  `lua:<this script>:m`.
+- `{mailbox = 'lua:x:m', absolute_mailbox = true}` goes to that exact name.
+- `character`, `server` and `account` choose the clients, in any case. `name` names an application, and no client
+  is one.
+
+**Who a client is.** Its login name (the account), the server as the character select screen names it, and the
+character. A client logging in has an empty character until it zones in.
+
+**Mailboxes.** A message goes to the mailbox of that exact name, in any case. A call must also be the only mailbox
+whose name ends with it, and must match exactly one client.
+
+**Values.** Values go as MQ's do:
+
+- numbers as doubles, so 3 arrives as 3.0;
+- booleans and strings unchanged;
+- tables by their string keys and their whole-number keys 0..4294967295.
+
+Other keys, and values that are functions, userdata or threads, are left out. A table that holds itself, or one
+nested deeper than 32 tables, more than 100,000 values or 16 MB, is an error for the send.
+
+**Handlers** run at the start of the script's next pulse, up to 1000 a pulse. A paused script's wait for it to go on.
+A handler cannot wait: `mq.delay` there is an error ("an actor handler cannot wait"). A handler's error is a chat
+line, and the script runs on, as in MQ. `mq.exit` in a handler ends the script.
+
+**Between clients.** Each client publishes on a ZeroMQ socket bound to a free loopback port, and writes a presence
+file, `actors/<uuid>.peer`, holding its process, port, account, server and character. The file is written when the
+client starts and again when one of those changes; nothing rewrites it to say the client is still there.
+
+- **Liveness.** While it runs, a client holds an OS lock on `actors/<uuid>.lock`, which the system lets go when the
+  process ends, a crash included. A `.peer` whose lock no one holds is a client gone: the first client to see it
+  removes both files, and calls waiting on it get `ConnectionClosed`. A client that ends removes its own.
+- **Finding the others.** Every client reads the others' files each second and subscribes to them. There is no hub,
+  so a client that crashes takes only itself out.
+- **Its own thread.** The sockets and the files are handled on a network thread of the client's own. The game's
+  thread only queues messages for it and takes what it received, so a slow disk or a virus scan of the folder
+  cannot hold up a frame. The thread sleeps in ZeroMQ until a message comes or one is queued, waking once a second
+  to read the folder.
+
+**Limits.**
+
+- Only the clients on this machine take part: other machines cannot connect.
+- Any program you run can read the presence files and listen in, as it can read the rest of Hailstone's folder.
+- A message sent before another client has subscribed does not reach it. ZeroMQ connects in the background, within
+  about a second of the new client's first presence file.
+- `hailstone.ini` `actors.network = off` keeps a client's scripts to themselves.
+- A build made with `-DHAILSTONE_ACTORS_ZMQ=OFF` has no mesh at all.
+
+**Hailstone changes** from MQ:
+
+- an empty table arrives as `{}` (MQ's is nil);
+- `unregister` removes the mailbox at once (MQ's lives on until the collector takes the dropbox);
+- a dropbox stays until `unregister` or the script's end, whether or not the script keeps it (MQ's goes when it is
+  collected);
+- the call limits: 10,000 calls waiting for a reply in a client, after which a new call fails with `RoutingFailed`,
+  and 10,000 messages queued for a script (MQ has neither).
+
 ## Lua plugins
 
 The `hailstone` module (`require('hailstone')`, or the global `hailstone`) lets a script extend the client as a
@@ -558,7 +635,8 @@ chunk returns.
 Item data (the inspected item, not necessarily in inventory) gives `id`, `name`, `icon`, `lore`, `value` (copper),
 `stackCount`, `damage`, `delay`, `itemType` and `favor` (old names `stack_count` and `item_type` kept), and the effect
 spell IDs `scrollSpell`, `focusSpell`, `procSpell`, `wornSpell` and `clickSpell` (0: none) for `spell(id)` or
-`hs.SpellDetails(id)`. An ID can name a spell the local spell file lacks.
+`hs.SpellDetails(id)`. An ID can name a spell the local spell file lacks. `procRate` is the proc's rate modifier as
+the server sends it and `procLevel` the level the wearer needs for it to proc (both 0: no proc).
 
 #### Lua plugin folders
 
@@ -717,7 +795,7 @@ any compiler. It follows MacroQuest's plugin shape: export the callbacks you nee
 On macOS the client loads only `.dylib`; CMake names a `MODULE` library `.so` there, so set
 `CMAKE_SHARED_MODULE_SUFFIX` to `.dylib` (or the target's `SUFFIX`).
 
-**Licence.** The client is GPL-2.0-or-later, but `sdk/` is MIT (`sdk/LICENSE`). NOTICE.md's plugin and add-on
+**Licence.** The client is GPL-2.0-only, but `sdk/` is MIT (`sdk/LICENSE`). NOTICE.md's plugin and add-on
 exception lets a plugin built against it, or a script using the `mq` module and `hs.*`, use any licence, closed ones
 included. A plugin that copies the client's own code (anything outside `sdk/`) is covered by the GPL.
 
@@ -1413,10 +1491,11 @@ Then seven strings, each a u16 length and that many bytes, no NUL:
 6. the suffix;
 7. the spawn type's description.
 
-  Flags (bit: meaning): 0 AFK, 1 aggressive (player state 0x04 or 0x08), 2 anonymous, 3 buyer, 4 dead (the stand state is dead, or the spawn is a corpse), 5 ducking,
-  6 feigning death, 7 GM, 8 invisible, 9 summoned, 10 levitating, 11 link dead, 12 on a mount, 13 moving (a run speed
+  Flags (bit: meaning): 0 AFK, 1 aggressive (player state 0x04 or 0x08), 2 anonymous, 3 buyer, 4 dead (a corpse,
+  as `${Spawn.Dead}`, or stand state 120), 5 ducking, 6 feigning death, 7 GM, 8 invisible, 9 summoned, 10 levitating, 11 link dead, 12 on a mount, 13 moving (a run speed
   other than 0), 14 named, 15 roleplaying, 16 sitting, 17 sneaking, 18 standing, 19 stunned (player state 0x20),
-  20 targetable, 21 trader, 22 underwater. Bits 8, 17 and 22 are never set at present.
+  20 targetable, 21 trader, 22 underwater. Bits 8, 17 and 22 are never set at present. A corpse has none of the
+  posture bits (5, 6, 16, 18): its stand state is EQEmu's death appearance, 115, the same value as feigning.
 
 ##### `get_xtarget_data_bulk`
 
@@ -2919,6 +2998,61 @@ SHA-256, and FNV-1a64 with bit 63 cleared.
 - Frame and epoch tokens expire, query/vertex/batch budgets are bounded, and a complete submission is copied before
   admission. Owners come from the host, never the add-on.
 - Resubmit every batch each frame. Unloading, deactivation and permission loss retire owned geometry.
+
+#### Projected ground shapes
+
+A frame may also advertise `HAILSTONE_WORLD_DECALS`. The optional `submit_decal` callback is appended to
+`HailstoneWorldFrame` and keeps its original prefix intact. Test the frame's size, capability bit and callback,
+then call it only during your `world_frame` hook, on the client thread:
+
+```c
+if ((frame->capabilities & HAILSTONE_WORLD_DECALS) &&
+    frame->size >= offsetof(HailstoneWorldFrame, submit_decal) + sizeof(frame->submit_decal) &&
+    frame->submit_decal) {
+    HailstoneWorldDecal decal = {0};
+    decal.size = sizeof(decal);
+    decal.epoch = frame->epoch;
+    decal.frame = frame->frame;
+    decal.tag = 1;
+    decal.revision = 1;
+    decal.shape = HAILSTONE_WORLD_DECAL_CIRCLE;
+    decal.flags = HAILSTONE_WORLD_DECAL_FILL | HAILSTONE_WORLD_DECAL_OUTLINE;
+    decal.origin[0] = floor_x;
+    decal.origin[1] = floor_y;
+    decal.origin[2] = floor_z;
+    decal.forward[0] = 1.0f;
+    decal.radius = 12.0f;
+    decal.min_z = floor_z - 2.0f;
+    decal.max_z = floor_z + 2.0f;
+    decal.edge_width = 0.3f;
+    decal.fill[0] = decal.edge[0] = 1.0f;
+    decal.fill[3] = 0.25f;
+    decal.edge[3] = 0.9f;
+    frame->submit_decal(host->host, &decal);
+}
+```
+
+- Supply zone-file axes, a unit XY forward vector, dimensions in world units and cone half-angle in radians.
+  The box is centred, the cross combines two perpendicular centred boxes, and the cone starts at the
+  origin and opens along forward. Donuts and cones can specify an inner radius. Use a tight absolute Z band
+  around the intended surface, resolved with a floor or drawn-anchor query when appropriate.
+- The Vulkan pass projects onto visible opaque or masked world surfaces inside that band. It uses slope
+  and overhang checks to discard steep walls and undersides. Transparent water does not supply this depth
+  and characters are drawn afterward. A world surface outside the band or a character drawn in front can
+  occlude the marker. A band that includes more than one floor allows either floor to receive the shape
+  where visible. With MSAA the pass reads the existing sample-zero depth resolve.
+- Blend uses straight-alpha sRGB colours, with separate fill and antialiased edge. The striped flag patterns
+  the fill and progress runs from 0 at the start to 1 at impact. Size and placement are producer inputs.
+- Per frame, at most 128 shape attempts are accepted for validation across all producers. Coordinate bounds
+  match world geometry. Dimensions and vertical span are capped at 4096 and outline width at 64 world units.
+  Tags are nonzero and unique within the producer and frame across decals, lines and triangles.
+- A return of 1 means the host copied the descriptor. The matching batch receipt carries the tag and revision
+  with zero vertices. A recorded decal means the draw was recorded. It is a projection on the current view
+  and provides neither a terrain coverage certificate nor evidence of pixels reaching the player. Use an
+  independent cue for instructions that need to survive occlusion or an unavailable frame.
+- An older add-on can keep using the original frame prefix and world mesh calls. An add-on built against the
+  extended header should accept a frame through the end of `view_projection` and only access the new field
+  after the checks above.
 
 #### Mouse-aimed ground placement
 

@@ -159,7 +159,7 @@ void ClientApp::save_iso_settings() {
     config_.set_bool("camera.iso_marker", iso_marker_on_);
     config_.set_bool("camera.iso_hover", iso_hover_on_);
     config_.set_bool("mouse.click_move", click_move_);
-    config_.save(config_path_);
+    save_config_soon(); // a wheel's zoom and a slider's drag change it every frame (app/config_save_debounce.h)
 }
 
 void ClientApp::update_iso_hover() {

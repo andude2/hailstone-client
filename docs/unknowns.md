@@ -210,10 +210,17 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: tributes and their descriptions, personal and guild, 4096 ids each (`net::kTributesKept`); bazaar traders and
     search rows, 4096 each (`game::kBazaarTradersKept`, `kBazaarResultsKept`); the shared task's members, 1024
     (`game::kSharedTaskMembersKept`); raid members, 1024 (`game::kRaidMembersKept`, an extension past RoF2's 72,
-    CRaid::AddRaidMember). Group mana and endurance, other casters' casts and augment solvent texts are kept only for
-    a spawn the client knows or a window that asked.
+    CRaid::AddRaidMember); a task's elements, 256 activity ids (`game::kMaxTaskElements`, past the original's 20
+    slots); joined chat channels, 64 (`net::kMaxChatChannels`, past /1../10); point merchant items, 4096
+    (`net::kMaxPointMerchantItems`); OP_InterruptCast arguments, 9 (the formatter's %1..%9). Group mana and endurance,
+    other casters' casts and augment solvent texts are kept only for a spawn the client knows or a window that asked.
   - Unknown: what the original holds of the tributes, bazaar traders and rows and shared task members.
   - Settle: the original's containers for them (CTributeManager, CBazaarSearchWnd, CTaskManager's member list).
+- **OP_TaskDescription for a slot outside the table.** `server` A description whose type and slot are not in the
+  original's task slots (types 0 and 1 slot 0, types 2 and 3 slots 0..28, `game::task_slot_valid`) is dropped.
+  - Unknown: what CTaskManager_HandleTaskDescription @0x4812b0 does with such a slot (the completion handler reads a
+    null slot and crashes). Stock EQEmu sends only valid slots.
+  - Settle: reading how 0x4812b0 picks the entry it fills.
 - **Undefined zone-in packets.** `trace` The client does not send the zone-in packets EQEmu's RoF2 table does not define
   (tribute, social post and similar). EQEmu servers do not need them.
 - **Unnamed packets get no answer.** `player`
@@ -294,11 +301,12 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     pinning it would gain little.
   - Unknown: whether the original's UdpConnection checks the reply's address. Settle: tracing its SessionResponse case.
 - **OP_OutOfSession (`00 1d`).** `player`
-  - Now: ends the session without a check. EQEmu sends it with a zero connect code, so checking ours would refuse a stock server's.
+  - Now: ends the session when it is EQEmu's six-byte form with a connect code of zero or ours; any other length or
+    code is dropped. EQEmu sends a zero code, so requiring ours alone would refuse a stock server's.
   - Unknown: whether the original's UdpConnection checks anything in it before ending the link, and with which reason.
   - Settle: reading the `00 1d` case of the original's UdpConnection packet handler.
   - Risk: nothing in it is authenticated; anyone who can forge the server's source address and guess the client's UDP
-    port (a sweep of the ephemeral range) can end a session.
+    port (a sweep of the ephemeral range) can still end a session by sending the zero-code form.
   - Honouring it only when the session is otherwise quiet would close that, but delay the end of a session a stock
     server has forgotten (it answers every datagram with `00 1d`). So the client keeps EQEmu's behaviour until the
     original's check is known.
@@ -1577,6 +1585,16 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   worn effects whose spell id the spell table has; an id the table lacks is skipped for the next effect. Neither the
   order nor the skipping is checked against MacroQuest. Settle: MQ's `ItemMembers::Spell` (the effects it reads, in
   which order, and what it returns for an id `GetSpellByID` does not find).
+- **Actors: an actor message's odd table keys.** `player` (`mq/actor_value.cpp`)
+  - Now: a key that is a negative or fractional number is left out.
+  - MQ's `SerializeProto` takes any key sol2 calls a `uint32_t` (`k.is<uint32_t>()`, then `as<uint32_t>()`). Whether
+    that is true of -1 or 2.5, and what number they become, depends on how MQ builds sol2 (`SOL_SAFE_NUMERICS`).
+  - Settle: send `{[-1]='a', [2.5]='b'}` between two MQ scripts and print the keys that arrive.
+- **Actors: a call to an address with no mailbox.** `player` (`net/actor_bus.cpp`)
+  - Now: the call fails with `RoutingFailed`.
+  - MQ's client hands such a message to its pipe client, which drops it, so the callback seems never to be called.
+    A Lua send always has a mailbox, so only a compiled plugin could send one.
+  - Settle: reading `ClientPostOffice::OnIncomingMessage` and the `pipe_client` mailbox with a call in flight.
 
 ## Server-specific extensions
 

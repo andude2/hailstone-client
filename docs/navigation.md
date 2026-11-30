@@ -235,7 +235,10 @@ Recast's mesh has every level of a building, so a goal's height matters:
   across. The floor under a spawn wins over the one under that, or over it.
 - When that polygon cannot be reached, instead of Detour's fallback (usually the floor right under the goal) the
   polygons within 32 across and 64 up or down are tried, best first by the same measure; the first reachable one is
-  the end (the near edge of the goal's own floor, when there is one).
+  the end (the near edge of the goal's own floor, when there is one). Which polygons a walk reaches comes from the
+  mesh's strongly connected parts (a drop's link goes one way) and the links between them, worked out once per change
+  to the mesh and per filter, so asking again (a macro's `${Navigation.PathExists}` each pulse) costs a walk over
+  those parts, not a flood of the mesh.
 - A corner, or the end, counts as reached within 2 across (the end: the walk's distance) and within 8 in height. The
   server's path (`/find`'s) is at its own mesh's heights and is reached by distance across alone.
 - A walk that still ends more than 8 over or under the goal says "Stopped 12 below ...: the mesh has no way up there"

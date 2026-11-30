@@ -1243,6 +1243,13 @@ namespace hailstone::game {
 		glm::vec3 display_position{ 0.0f };
 		float display_heading = 0.0f;
 		bool display_valid = false;
+		bool animate_position_correction = false; // the packet's correction was close enough to animate as a step
+		glm::vec2 display_correction_velocity{ 0.0f }; // this frame's eased horizontal movement, per physics tick
+		struct AnimationMotion {
+			glm::vec3 velocity;
+			float speed_run;
+		};
+		AnimationMotion animation_motion(bool allow_correction = true) const;
 		// Hailstone (WorldState::ground_npcs): how far below its position the spawn is drawn, so one the server left
 		// standing in the air is drawn on the floor; and the position that was measured at (NaN: not yet).
 		float ground_drop = 0.0f;
@@ -2839,6 +2846,8 @@ namespace hailstone::game {
 		// A walk covers several units a second, so a moving spawn leaves the reach within a few frames.
 		static constexpr float kStallReach = 0.25f;
 		static constexpr double kStallSeconds = 1.0;
+		// Limit inferred steps to short position corrections. Larger corrections can be relocations.
+		static constexpr float kAnimateCorrectionReach = 12.0f;
 		// `region` (optional) gives the region type at a point (the low byte of its flags; 0 outside any).
 		using RegionFn = std::function<std::uint8_t(const glm::vec3&)>;
 		// `vehicle_under` (optional) gives the vehicle whose deck is under a point (0: none): a spawn an update puts

@@ -230,15 +230,28 @@ TEST_CASE("inventory hot button: held on a slot, dropped on a bar") {
     CHECK(store.current(0, 3).item_id == 13005);
     CHECK(run(L, "return (hs.HotButton('HotButtonWnd', 'HB_Button4'))") == "item");
 
-    // Shift: the slot itself.
-    ImGui::GetIO().KeyShift = true;
+    // Alt (GetKeyboardFlags & 0xc): the slot itself.
+    ImGui::GetIO().KeyAlt = true;
     CHECK(run(L, "return hs.ClickSlot(25, nil, 'leftheld')") == "true");
     CHECK(run(L, "return hs.ClickHotButton('HotButtonWnd', 'HB_Button5', 'left')") == "true");
     CHECK(store.current(0, 4).type == game::HotButtonType::InventorySlot);
     CHECK(store.current(0, 4).slot == 25);
-    // Shift on a bag's slot: nothing
+    // Alt on a bag's slot: nothing
     CHECK(run(L, "return hs.ClickSlot(23, 0, 'leftheld')") == "false");
-    ImGui::GetIO().KeyShift = false;
+    ImGui::GetIO().KeyAlt = false;
+
+    // Shift or Ctrl are not the original's flags: still the item link.
+    // Each onto an empty button: a drop onto a full one puts the old button on the cursor.
+    int index = 5;
+    for (bool* key : {&ImGui::GetIO().KeyShift, &ImGui::GetIO().KeyCtrl}) {
+        *key = true;
+        CHECK(run(L, "return hs.ClickSlot(25, nil, 'leftheld')") == "true");
+        CHECK(run(L, "return hs.ClickHotButton('HotButtonWnd', 'HB_Button" + std::to_string(index + 1) + "', 'left')") == "true");
+        CHECK(store.current(0, index).type == game::HotButtonType::ItemLink);
+        CHECK(run(L, "return hs.HoldingButton()") == "false");
+        *key = false;
+        ++index;
+    }
 
     // An item on the cursor: no hotbutton (CCursorAttachment::RemoveAttachment), and the click still picks up.
     CHECK(run(L, "return hs.ClickSlot(25, nil, 'left')") == "true");

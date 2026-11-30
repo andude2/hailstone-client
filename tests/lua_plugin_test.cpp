@@ -327,6 +327,36 @@ end)
     CHECK(h.canvas.frame(frame).empty());
 }
 
+// A name given again lets go of the function it replaced: otherwise a script that registers in a loop keeps every
+// old closure (and what it holds) in its registry until it runs out of memory.
+TEST_CASE("Lua plugin: ui_function and option given again let go of the functions they replaced") {
+    Host h;
+    h.write("again/init.lua", R"lua(
+local hs = require('hailstone')
+local seen = setmetatable({}, {__mode = 'k'})
+local function watch(f) seen[f] = true return f end
+for i = 1, 50 do
+  hs.ui_function('label', watch(function() return 'label ' .. i end))
+  hs.option{name = 'mode', min = 0, max = 3, get = watch(function() return i % 4 end), set = watch(function(v) end)}
+end
+hs.ui_function('alive', function()
+  collectgarbage() collectgarbage()
+  local n = 0
+  for _ in pairs(seen) do n = n + 1 end
+  return n
+end)
+)lua");
+    REQUIRE(h.scripts->run("again", {}));
+    h.scripts->pulse();
+    REQUIRE(h.scripts->running("again"));
+    auto label = h.bridge.call("again", "label", {});
+    REQUIRE(label);
+    CHECK(label->s == "label 50");
+    auto alive = h.bridge.call("again", "alive", {});
+    REQUIRE(alive);
+    CHECK(alive->i == 3); // the last label, get and set: the 147 replaced ones were collected
+}
+
 TEST_CASE("Lua plugin: managed installed add-ons start disable update and remove without script commands") {
     Host h;
     const std::string first = "hailstone.ui_function('label', function() return 'managed one' end)";

@@ -115,6 +115,8 @@ public:
             out.enabled = v->own;
         }
     }
+    // The inspect container: Alt + left click does nothing on it in the original (CInvSlot::HandleLButtonUp @0x695670).
+    bool alt_left_shows(UiHost&, std::string_view id) override { (void)id; return false; }
     const net::Item* slot_item(UiHost& host, std::string_view id) override {
         const auto* v = view(host);
         int n = index_after(id, "InvSlot");

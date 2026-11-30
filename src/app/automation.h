@@ -52,6 +52,11 @@ struct AutomationEnv {
     std::function<std::optional<plugin::WorldPlacementScene>()> world_placement_scene;
     std::function<bool()> world_placement_input_allowed;
     std::function<std::string()> server_name;
+    // The actors (require('actors'), docs/plugins.md "Actors"): whether scripts reach the other clients on this
+    // machine (config actors.network, "local" or "off"; false: only this client's scripts), and the login name the
+    // others see as the sender's account ("" or null: none).
+    bool actors_network = false;
+    std::function<std::string()> account_name;
     std::function<std::string()> server_profile; // the saved server's id (servers/<id>/), "" for a test login
     std::function<std::string()> profile_name;   // the saved server's name as the player knows it ("" none)
     // The .cfg files' server and character layers (app/autoexec.h): servers/<profile>/ and the character's folder
@@ -168,7 +173,9 @@ public:
     bool world_wanted() const; // NativePlugins::world_wanted
     void world_frame(HailstoneWorldFrame frame, plugin::WorldQueries queries);
     const std::vector<plugin::OwnedWorldBatch>& world_batches() const;
+    const std::vector<plugin::OwnedWorldDecal>& world_decals() const;
     void world_recorded(std::size_t batch, std::uint32_t vertices);
+    void world_decal_recorded(std::size_t index);
     void world_finish(bool submitted, bool presented);
     void world_unavailable();
     bool world_placement_aiming() const;

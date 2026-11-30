@@ -106,7 +106,7 @@ See the [contributing guide](CONTRIBUTING.md), [repository instructions](AGENTS.
 
 ## License
 
-[GPL-2.0-or-later](LICENSE). The plugin SDK ([sdk/](sdk/)) is under MIT, and an exception lets plugins, scripts and add-ons use any licence: see [NOTICE.md](NOTICE.md). Releases up to 0.7.0-beta were MIT. Bundled and fetched third-party code keeps its own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+[GPL-2.0-only](LICENSE) (it includes MacroQuest code, which is GPL-2.0-only). The plugin SDK ([sdk/](sdk/)) is under MIT, and an exception lets plugins, scripts and add-ons use any licence: see [NOTICE.md](NOTICE.md). Releases up to 0.7.0-beta were MIT. Bundled and fetched third-party code keeps its own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Credits
 

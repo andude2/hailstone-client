@@ -1063,6 +1063,13 @@ public:
         auto s = slot_of(id);
         return s && host.conn ? host.conn->inventory().at(*s) : nullptr;
     }
+    // A bank slot past the open bank's count takes no Alt + left click (InvSlot_IsBankSlotBeyondLimit @00694140).
+    bool alt_left_shows(UiHost& host, std::string_view id) override {
+        auto s = slot_of(id);
+        if (!s) return true;
+        if (!shown(host)) return false;
+        return s->type != net::kInvBank || s->slot < host.conn->bank()->slots;
+    }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool outside) override {
         if (!shown(host)) return false;
         auto& c = *host.conn;
@@ -1262,7 +1269,7 @@ bool item_left_held(UiHost& host, const net::ItemSlot& slot) {
     const auto& coins = host.conn->cursor_coins();
     if (inv.cursor() || std::any_of(coins.begin(), coins.end(), [](std::uint32_t c) { return c != 0; })) return false;
     const UiKeys keys = ui_keys();
-    auto b = game::inventory_hot_button(slot, inv.at(slot), keys.shift || keys.ctrl);
+    auto b = game::inventory_hot_button(slot, inv.at(slot), keys.alt); // GetKeyboardFlags & 0xc
     if (!b) return false;
     host.cursor_button = std::move(*b);
     ++host.cursor_serial;

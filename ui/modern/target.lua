@@ -2,7 +2,7 @@
 -- target of target, when the server sends it), the aggro meter (the AggroMeterWnd's values: our share of the
 -- target's hate, gauge 149 / label 305, and the most hated besides us, labels 303 / 307; aggro.lua keeps the stock
 -- window from showing) and its buffs under the frame, each with the buff's menu on a right click (lib/buffmenu.lua:
--- Spell Info). Hidden while nothing is targeted.
+-- Spell Info) or Spell Info alone on an Alt + left click. Hidden while nothing is targeted.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
@@ -175,7 +175,9 @@ local function body(x, y, w, h, s)
     if ui.IsItemHovered() then
       ui.SetTooltip(b.name .. "\n" .. T.LongDuration(b.ms) .. "\n" .. buffmenu.Hint())
     end
-    if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+    if ui.IsItemClicked(ui.Mouse.Left) and ui.GetIO().alt then
+      buffmenu.Inspect(b)
+    elseif ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
       buffmenu.Open(WINDOW, b)
       T.TakeRightClick()
     end

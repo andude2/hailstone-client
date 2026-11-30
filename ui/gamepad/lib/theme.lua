@@ -474,6 +474,16 @@ function T.heading(text, w)
   ui.Dummy(w or 1, th + T.px(4))
 end
 
+-- A hotbar tile has room for one unit.
+function T.cooldownText(ms)
+  if ms < 1000 then return nil end
+  local hour = 3600000
+  if ms >= 2 * hour then return ((ms + hour // 2) // hour) .. "h" end
+  local sec = (ms + 999) // 1000
+  if sec >= 60 then return ((sec + 59) // 60) .. "m" end
+  return tostring(sec)
+end
+
 -- Seconds in one short unit: "3h", "12m", "42s" (under an icon).
 function T.short(sec)
   sec = math.floor(sec)

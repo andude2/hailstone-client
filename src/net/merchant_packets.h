@@ -161,6 +161,8 @@ struct PointMerchantItem {
     std::string name;
     std::uint32_t item_id = 0, cost = 0, races = 0, classes = 0;
 };
+// Hailstone's own limit on one list, not the original's: records past it are dropped.
+inline constexpr std::size_t kMaxPointMerchantItems = 4096;
 struct PointMerchantList {
     std::uint32_t currency = 0;
     std::vector<PointMerchantItem> items;

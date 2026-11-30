@@ -60,6 +60,8 @@ std::string lower(std::string_view s) {
 
 } // namespace
 
+bool is_exit_error(lua_State* L, int idx) { return lua_touserdata(L, idx) == &kExitKey; }
+
 // A script is found whatever the case of its name, on a case-sensitive file system as on Windows and macOS: the
 // loader asks for a lower-cased name, and an add-on keeps its package's spelling on disk (scripts/AutoLoot). The
 // exact spelling wins; otherwise each part of the path must have exactly one match that differs only in case, so
@@ -533,6 +535,12 @@ int l_dry(lua_State* L) {
 int l_exit(lua_State* L) {
     lua_pushlightuserdata(L, &kExitKey);
     return lua_error(L);
+}
+
+// mq._in_actor(): whether an actor handler or reply callback runs now (mq.delay cannot wait there).
+int l_in_actor(lua_State* L) {
+    lua_pushboolean(L, Script::of(L).actor_handler > 0);
+    return 1;
 }
 
 void add_event(lua_State* L, Script& s, const char* name, std::string_view pattern, bool keep_links);
@@ -1285,6 +1293,10 @@ int find_module(lua_State* L, const char* given) {
         lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.mq");
         return 2;
     }
+    if (std::strcmp(given, "actors") == 0) { // MQ's Lua actors (mq/lua_mq_actors.cpp)
+        push_actors_module(L);
+        return 2;
+    }
     for (const char* global : {"ImGui", "hailstone"})
         if (std::strcmp(given, global) == 0) {
             lua_getglobal(L, global);
@@ -1364,6 +1376,7 @@ function mq.delay(t, cond)
     local ms = mq._delay_ms(t)
     if mq._dry(ms) then return end
     if not coroutine.isyieldable() then
+        if mq._in_actor() then error('mq.delay: an actor handler cannot wait', 2) end
         error('mq.delay: this server lets a social run only on the key press, without waiting', 2)
     end
     local stop = mq.gettime() + ms
@@ -1755,6 +1768,7 @@ void Script::close() {
     if (tlo_caller) tlo_caller->revoke();
     tlo_caller.reset();
     release_plugin(*this);
+    release_actors(*this); // (its mailboxes go before the state their handlers live in)
     if (host->env.hooks && owner) host->env.hooks->remove(owner);
     if (L) lua_close(L);
     L = co = nullptr; // final cleanup must not revisit the state lua_close just freed
@@ -1769,6 +1783,11 @@ ScriptHost::ScriptHost(ScriptEnv env) : impl_(std::make_unique<Impl>()) {
     impl_->env = std::move(env);
     impl_->self = this;
     Impl* m = impl_.get();
+    if (m->env.actors) m->bus = m->env.actors;
+    else {
+        m->own_bus = make_local_bus();
+        m->bus = m->own_bus.get();
+    }
     m->owner = m->env.hooks->new_owner("lua");
     m->env.hooks->add_command(m->owner, "/lua", [m](std::string_view args) { m->lua_command(args); },
                               plugin::kCapCommands);
@@ -1878,7 +1897,7 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
              {"exit", l_exit}, {"event", l_event}, {"unevent", l_unevent}, {"flushevents", l_flushevents},
              {"_next_event", l_next_event}, {"bind", l_bind}, {"unbind", l_unbind},
              {"getAllSpawns", l_get_all_spawns}, {"_write_config", l_write_config}, {"_dry", l_dry},
-             {"_texture_animation", l_texture_animation}, {"addon", l_addon}}) {
+             {"_texture_animation", l_texture_animation}, {"addon", l_addon}, {"_in_actor", l_in_actor}}) {
         lua_pushcfunction(L, fn);
         lua_setfield(L, -2, n);
     }
@@ -2167,6 +2186,8 @@ const char* pulse_section(Script& s) {
 
 void ScriptHost::pulse() {
     Impl& m = *impl_;
+    // The actors' messages for this frame are taken in first, and each script's run at the start of its pulse.
+    if (m.bus) m.bus->process();
     Impl::Walk walk(m);
     // A script started in this walk (mq.cmd('/lua run x')) first runs next frame: two scripts that restart each other
     // cannot keep one walk going.
@@ -2175,15 +2196,21 @@ void ScriptHost::pulse() {
         Script& s = *m.scripts[i];
         if (s.stop_requested || s.status != Script::Status::Running || !s.co) continue;
         core::frame_sections::Timed timed(pulse_section(s));
-        if (s.main_done) { // a plugin whose main chunk returned: only its binds' threads
+        if (s.main_done) { // a plugin whose main chunk returned: only its actors and its binds' threads
             ++s.busy;
             plugin::CallerScope scope(s.caps, s.name, s.tlo_caller);
+            deliver_actor_messages(s);
             m.resume_threads(s);
             --s.busy;
             continue;
         }
         ++s.busy;
         plugin::CallerScope scope(s.caps, s.name, s.tlo_caller);
+        deliver_actor_messages(s);
+        if (s.stop_requested) { // (a handler's mq.exit)
+            --s.busy;
+            continue;
+        }
         s.new_slice();
         int nargs = 0;
         if (!s.started) {

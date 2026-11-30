@@ -338,6 +338,7 @@ struct CastingData {
     std::array<std::uint32_t, 3> item_location{0xffffffffu, 0xffffffffu, 0x0000ffffu};
     std::uint32_t item_id = 0;
     std::uint32_t item_cast_type = 0; // +0x45c
+    std::optional<std::int64_t> song_pulse_start_ms; // eligible gem cast's ETA, or its server-confirmed finish
     bool casting() const { return spell != kNoSpell; }
     // LaunchSpellData_IsItemCast @0x441e30: the location is 0..0x17 and the slot word is not -1.
     bool is_item_cast() const {

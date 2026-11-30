@@ -151,6 +151,8 @@ Window::Window(const WindowDesc& desc) {
     if (desc.resizable) flags |= SDL_WINDOW_RESIZABLE;
     if (desc.hidden) flags |= SDL_WINDOW_HIDDEN;
     if (desc.maximized) flags |= SDL_WINDOW_MAXIMIZED;
+    if (desc.minimized) flags |= SDL_WINDOW_MINIMIZED;
+    if (!desc.activate) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, desc.width);
@@ -171,6 +173,22 @@ Window::Window(const WindowDesc& desc) {
     SDL_GetWindowPosition(window_, &normal_.x, &normal_.y);
     normal_.width = desc.width;
     normal_.height = desc.height;
+}
+
+std::vector<DisplayArea> Window::usable_display_areas() {
+    std::vector<DisplayArea> out;
+    int count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    for (int i = 0; displays && i < count; ++i) {
+        SDL_Rect r;
+        if (!SDL_GetDisplayUsableBounds(displays[i], &r) || r.w <= 0 || r.h <= 0) continue;
+        const DisplayArea a{r.x, r.y, r.w, r.h};
+        if (displays[i] == primary) out.insert(out.begin(), a);
+        else out.push_back(a);
+    }
+    SDL_free(displays);
+    return out;
 }
 
 bool Window::on_a_display(int x, int y) {

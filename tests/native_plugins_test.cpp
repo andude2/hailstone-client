@@ -243,6 +243,48 @@ TEST_CASE("native plugins: placement is advertised without a render frame and re
     CHECK(h.printed_line("[Probe] placement: 0 0 0 0 0"));
 }
 
+// submit_decal (h_world_submit_decal) through a real plugin: offered only with HAILSTONE_WORLD_DECALS, taken inside the
+// plugin's own world_frame hook, refused outside it, and no hook (so no decal) without UI + EXTEND.
+TEST_CASE("native plugins: world decals only from the plugin's own world_frame hook") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    auto frame = [](std::uint64_t token, bool decals) {
+        HailstoneWorldFrame f{};
+        f.size = sizeof(f);
+        f.frame = token;
+        f.epoch = 3;
+        f.capabilities = static_cast<std::uint32_t>(HAILSTONE_WORLD_GEOMETRY) |
+                         (decals ? static_cast<std::uint32_t>(HAILSTONE_WORLD_DECALS) : 0u);
+        f.remaining_queries = 8;
+        return f;
+    };
+
+    // Without the capability no callback is offered.
+    h.plugins->world_frame(frame(17, false), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 1 0 0 -1 -1"));
+    CHECK(h.plugins->world_decals().empty());
+    h.plugins->world_finish(false, false);
+
+    // With it: taken inside the hook, refused when the kept callback is called afterwards.
+    h.plugins->world_frame(frame(18, true), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 2 1 1 1 0"));
+    REQUIRE(h.plugins->world_decals().size() == 1);
+    CHECK(h.plugins->world_decals()[0].value.tag == 10);
+    h.plugins->world_finish(false, false);
+
+    // Without EXTEND the hook is not called, and the kept callback is refused.
+    h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+    h.plugins->policy_changed({});
+    h.printed.clear();
+    h.plugins->world_frame(frame(19, true), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 2 1 1 1 0"));
+    CHECK(h.plugins->world_decals().empty());
+}
+
 TEST_CASE("native plugins: placement stays on the actual client thread during a lend") {
     Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
     h.approve(plugin::kCapAll);
@@ -2169,6 +2211,21 @@ TEST_CASE("native plugins: get_spawns_data_bulk, laid out as docs/plugins.md say
     CHECK(h.printed_line("[Probe] spawn 13: level 3, class 1, race 1, hp 80%, con 6, name a_rat02, type Corpse, dead 1"));
     // Every record's strings framed right: nothing left over.
     CHECK(h.printed_line("[Probe] spawns 5, player 0.00 0.00 0.00, 0 bytes left"));
+    // Dead: a corpse (13, the test world's), whatever its stand state; standing only for the living.
+    CHECK(h.printed_line("[Probe] spawn 1 posture: dead 0, feigning 0, standing 1"));
+    CHECK(h.printed_line("[Probe] spawn 13 posture: dead 1, feigning 0, standing 0"));
+    // An NPC that died: the corpse at EQEmu's death appearance (115, the feigning value) is dead, not feigning; a
+    // living spawn at 115 is feigning; 120 (MQ's STANDSTATE_DEAD) is dead.
+    auto& spawns = net::GameConnectionTestAccess::world(*h.world.conn).spawns;
+    spawns[10].is_corpse = true;
+    spawns[10].stand_state = 115;
+    spawns[11].stand_state = 115;
+    spawns[12].stand_state = 120;
+    h.printed.clear();
+    h.run("/probespawns");
+    CHECK(h.printed_line("[Probe] spawn 10 posture: dead 1, feigning 0, standing 0"));
+    CHECK(h.printed_line("[Probe] spawn 11 posture: dead 0, feigning 1, standing 0"));
+    CHECK(h.printed_line("[Probe] spawn 12 posture: dead 1, feigning 0, standing 0"));
     // Below 4096 bytes nothing; at 4112 (the header and the 4096 kept free) one record, then it stops.
     h.printed.clear();
     h.run("/probespawns 4095");

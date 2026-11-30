@@ -140,7 +140,7 @@ discipline's name may leave out its rank.
 | `/lootnodrop [always \| usable \| never]` | Ask before looting No Drop items. |
 | `/autoinventory` | Put the item on your cursor into your inventory. |
 | `/useitem <slot> [bag index]` | Use an item by slot number. |
-| `/useitem <item name>`, `/useitem "<item name>"`, `/useitem <item id>` | Use the first carried item (worn, then the general slots and their bags) whose name holds the text, in any case; in quotes, with that whole name. As MacroQuest's `/useitem`; when no item matches, a quoted name says nothing (as MacroQuest) and an unquoted one shows RoF2's usage text (as any word but a number did before). The slot number may be in single or double quotes (`/useitem '12'`), as RoF2 reads it. A single number past the slots (0..32) is an item id when you carry that item (Hailstone's; otherwise it stays an invalid slot, as in RoF2). |
+| `/useitem <item name>`, `/useitem "<item name>"`, `/useitem <item id>` | Use the first carried item (worn, then the general slots and their bags) whose name holds the text, in any case; in quotes, with that whole name. As MacroQuest's `/useitem`; when no item matches, a quoted name says nothing (as MacroQuest) and an unquoted one shows RoF2's usage text (as any word but a number did before). The slot number may be in single or double quotes (`/useitem '12'`), as RoF2 reads it. A single number past the slots (0..32) is an item id when you carry that item (Hailstone's; otherwise it stays an invalid slot, as in RoF2). An augment's name or id uses the item it is in, worn or in a bag, as MacroQuest does: the server casts the augment's click. |
 | `/split <pp> <gp> <sp> <cp>`, `/autosplit` | Split coin with the group; split it always. |
 | `/bandolier <add \| delete \| activate> <name or number>` | Weapon sets. |
 | `/potionbelt` | The potion belt. |
@@ -479,6 +479,9 @@ These are not in Options > Keys.
 - **Mouse wheel** zooms between first person and the camera behind you.
 - **Right click** a player to open a menu (Hailstone's: the original opened a trader's shop, a buyer's barter
   window, or inspected the player); right click an item to use it.
+- **Hold the right button** on an item to see its display, or **Alt + left click** it: an inventory or bag slot, or
+  any window's item slot. Neither picks the item up. **Alt + left click** a buff icon (yours, the target's or your
+  pet's) for its Spell Info, which a right click offers in the buff's menu.
 - **Hold the left button** on an inventory or bag item, or drag it off the slot, and let go over a hot bar to make
-  a hot button for it. With Shift or Ctrl held, the button is for the slot instead of the item.
+  a hot button for it. With Alt held, the button is for the slot instead of the item.
 - In the map: wheel to zoom, drag to pan, right click for "Find a path here".

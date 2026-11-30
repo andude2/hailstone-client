@@ -421,7 +421,7 @@ local PAGES = {
       if x then
         x.ext = o[3] == true
         rows[#rows + 1] = x
-      end
+    end
     end
     local x = optionRow("Loot No Drop items", "loot_no_drop", { "Always", "Not usable", "Never" })
     if x then rows[#rows + 1] = x end

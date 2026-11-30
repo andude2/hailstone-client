@@ -944,6 +944,88 @@ return fails
     for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
 }
 
+// A left click with Alt held on an item slot shows the item's display instead of picking it up: the slot reports
+// the click as "rightheld" (the right button held), and a plain left click is unchanged. The tooltip says so.
+TEST_CASE("UI modern items: a left click with Alt inspects the item, a plain one picks it up") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "items.lua")) return;
+    const char* check = R"lua(
+ui.GetWindowPos = function() return 0, 0 end
+ui.GetScrollY = function() return 0 end
+local items = dofile("lib/items.lua")
+local fails = {}
+local function expect(ok, what) if not ok then fails[#fails + 1] = what end end
+local clicked, hovered, mouseDown, now = false, true, false, 0
+ui.IsItemClicked = function() return clicked end
+ui.IsItemHovered = function() return hovered end
+ui.IsMouseDown = function() return mouseDown end
+ui.IsMouseDragging = function() return false end
+ui.GetItemID = function() return 1 end
+ui.GetTime = function() return now end
+ui.GetIO = function() return io_ end
+local got
+local function slot(item, opts)
+  got = nil
+  items.Slot("##slot", 0, 0, 40, 1, item, nil, "Slot", function(button) got = button return false end, opts)
+  return got
+end
+local item = { id = 1001, name = "Rusty Dagger", icon = 0 }
+-- Alt + left click: the display, not a pick-up, and no held-button press starts
+io_.alt = true
+clicked = true
+expect(slot(item, items.HELD) == "rightheld", "Alt + left click did not inspect")
+clicked = false
+mouseDown = true
+now = 1
+expect(slot(item, items.HELD) == nil, "Alt + left click started a hot-button press")
+-- a left click without Alt is the slot's own
+io_.alt = false
+clicked = true
+mouseDown = false
+expect(slot(item, items.HELD) == "left", "a plain left click is not the slot's own click")
+-- nothing to inspect on an empty slot, and nothing picked up either
+io_.alt = true
+clicked = true
+expect(slot(nil, nil) == nil, "an empty slot reported a click")
+-- the footer names both ways
+local footer
+local textDisabled = ui.TextDisabled
+ui.TextDisabled = function(t) if type(t) == "string" and t:find("Alt%+click") then footer = t end end
+items.Tooltip(item, "Slot")
+ui.TextDisabled = textDisabled
+expect(footer == "Alt+click or hold right-click for details", "the tooltip does not name Alt+click")
+return fails
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
+// The buff menu's hint names both ways to reach Spell Info, and its Inspect opens the buff's spell display.
+TEST_CASE("UI modern buffs: the buff menu's hint and Alt+click inspection") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "buffmenu.lua")) return;
+    const char* check = R"lua(
+local shown
+hs.UI.spells.Show = function(id) shown = id end
+local buffmenu = dofile("lib/buffmenu.lua")
+local fails = {}
+local function expect(ok, what) if not ok then fails[#fails + 1] = what end end
+expect(buffmenu.Hint({}) == "Right-click or Alt+click for info", "the plain hint does not name Alt+click")
+expect(buffmenu.Hint({ block = "buff" }) == "Right-click or Alt+click for info or block",
+  "the buff-block hint does not name Alt+click")
+expect(buffmenu.Hint({ block = "pet" }) == "Right-click or Alt+click for info or block pet spells",
+  "the pet-block hint does not name Alt+click")
+expect(buffmenu.Hint({ remove = true }) == "Right-click or Alt+click for info, block or remove",
+  "the remove hint does not name Alt+click")
+buffmenu.Inspect({ spell = 123 })
+expect(shown == 123, "Inspect did not show the buff's spell")
+shown = nil
+buffmenu.Inspect({ spell = 0 })
+buffmenu.Inspect({})
+buffmenu.Inspect(nil)
+expect(shown == nil, "Inspect showed a spell for a buff without one")
+return fails
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
 // style.Push pushes the palette's look from a list worked out once, and again when the palette changes; ui.SetSetting
 // is seen at once by T.Setting, which otherwise reads a key once a frame.
 TEST_CASE("UI modern style: the pushed look follows a palette change; settings are read once a frame") {

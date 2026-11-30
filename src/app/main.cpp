@@ -140,6 +140,8 @@ struct Options {
     float ui_scale = 0.0f;                        // > 0 overrides the display scale
     int window_width = 1280, window_height = 720;  // the client window (--window-size)
     bool window_size_given = false;
+    std::optional<std::pair<int, int>> window_position; // --window-rect
+    bool start_minimized = false;                       // --minimized
     std::vector<std::pair<std::string, std::string>> client_display; // the display flags as the client takes them
     std::string user, password, character;        // client auto-login (testing)
     hailstone::app::LoginLaunch login_launch;
@@ -147,6 +149,7 @@ struct Options {
     std::string server;                            // --server: a saved server (servers/<id>), by id or name
     std::string account;                           // --account: a saved account of that server
     bool box_child = false;                        // --box-child: a box set's other window (app/updater.h)
+    bool no_enter = false;                         // --no-enter: with --account, stay at character select
     std::string drive_file;                        // --drive-file: observe a headless character, read-only
     int port = 0;
     float auto_walk = 0.0f, camera_distance = 0.0f;
@@ -209,6 +212,7 @@ void usage() {
         "                     last there and enter A's character (or --character); the login screen's\n"
         "                     Log in box starts its other windows so, with --box-child (no updater\n"
         "                     or add-on downloads in those: the first window updates)\n"
+        "  --no-enter         with --account, stop at character select (enter no character)\n"
         "  --drive-file F     observe the headless character whose --drive-observe wrote F; read-only,\n"
         "                     needs the same --game-dir and --data-dir as that headless run\n"
         "  --auto-target      after zoning in, target and consider the nearest NPC (testing)\n"
@@ -246,6 +250,10 @@ void usage() {
         "                     shot <file>, state, close, droplink; app/input_script.h; a virtual pad is attached; testing)\n"
         "  --window-size WxH  the window's size in pixels (default: the client's window as it last closed, else\n"
         "                     1280x720; a --window-size run does not save its window)\n"
+        "  --window-rect X,Y,W,H  the window's place and size (a box set's grid); not saved either\n"
+        "  --minimized        start the window minimized\n"
+        "  --background-fps N display.background_fps for this run (-1: draw nothing while another window has the\n"
+        "                     focus)\n"
         "  --auto-accept      accept group invitations (testing)\n"
         "  --max-fps N|auto   cap the frame rate (the original's MaxFPS; movement physics runs per frame); auto: just\n"
         "                     under the display's refresh rate\n"
@@ -599,6 +607,21 @@ Options parse_args(int argc, char** argv) {
             need(1);
             std::sscanf(argv[++i], "%dx%d", &o.window_width, &o.window_height);
             o.window_size_given = true;
+        } else if (arg("--window-rect")) {
+            // X,Y,W,H: the window's place and size (a box set's grid), not saved
+            need(1);
+            int x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(argv[++i], "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w >= 160 && h >= 120) {
+                o.window_position = {{x, y}};
+                o.window_width = w;
+                o.window_height = h;
+                o.window_size_given = true;
+            }
+        } else if (arg("--minimized")) {
+            o.start_minimized = true;
+        } else if (arg("--background-fps")) {
+            need(1); // (display.background_fps for this run: app/display_flags.h)
+            ++i;
         } else if (arg("--ui-scale")) {
             need(1);
             o.ui_scale = std::strtof(argv[++i], nullptr);
@@ -615,6 +638,8 @@ Options parse_args(int argc, char** argv) {
             o.account = argv[++i];
         } else if (arg(hailstone::app::kBoxChildArg)) {
             o.box_child = true;
+        } else if (arg("--no-enter")) {
+            o.no_enter = true;
         } else if (arg("--drive-file")) {
             need(1);
             o.drive_file = argv[++i];
@@ -883,6 +908,7 @@ int main(int argc, char** argv) {
                 opts.drive_file.empty() &&
                 app::run_has_updates(opts.frames + opts.bench_frames, !opts.screenshot.empty(), opts.box_child);
             c.box_child = opts.box_child;
+            c.no_enter = opts.no_enter;
             // While it runs, a player's run (a box set's window too) holds a claim on the folder: no other Hailstone
             // installs or rolls back an update under it (app/update_install.h claim_running).
             std::optional<platform::ScopedFileLock> running_claim;
@@ -912,6 +938,8 @@ int main(int argc, char** argv) {
             c.window_width = opts.window_width;
             c.window_height = opts.window_height;
             c.window_size_given = opts.window_size_given;
+            c.window_position = opts.window_position;
+            c.start_minimized = opts.start_minimized;
             c.display_settings = opts.client_display;
             if (opts.lighting == render::VertexLighting::None)
                 log::warn("--lighting none (full-bright) is the viewer's alone; the client keeps its lighting setting");

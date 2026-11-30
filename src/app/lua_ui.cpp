@@ -804,11 +804,26 @@ int GaugeValues(lua_State* L) {
     return 3;
 }
 
+// spellId, name = hs.PulsingSong()
+// The local bard's repeating song after the initial cast. Returns nil outside that phase.
+int PulsingSong(lua_State* L) {
+    const auto& host = Impl::of(L).host;
+    const auto* song = host.conn && host.in_game ? host.conn->pulsing_song(net::GameConnection::now_ms()) : nullptr;
+    if (!song) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, song->id);
+    lua_pushstring(L, song->name.c_str());
+    return 2;
+}
+
 // ok = hs.ClickSlot(slot, bagSlot|nil, "left"|"leftheld"|"right"|right-button phase [, outside])
 // The game's slot logic: a left click picks up, drops, swaps or splits (Shift whole stack, Ctrl one; the original
-// on the button's release, HandleLButtonUp); "leftheld", the left button held on the slot, puts a hotbutton for it
-// on the cursor (item_left_held; false when none went there); the right button (a quick release, "rightup") uses
-// the item: inspect, open a bag, cast a clicky.
+// on the button's release, HandleLButtonUp), with Alt held it shows the item's display instead, as the original's
+// HandleLButtonUp @0x695670 does (ShowItem; the right button held does the same); "leftheld", the left button held on the slot, puts a hotbutton for it on the cursor
+// (item_left_held; false when none went there); the right button (a quick release, "rightup") uses the item:
+// inspect, open a bag, cast a clicky.
 // The last ImGui item (the child's hit box the script just tested) as the clicked child's screen rectangle.
 void note_click_rect(UiHost& h) {
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -843,7 +858,7 @@ int ClickSlot(lua_State* L) {
     }
     if (button == "left") {
         const ImGuiIO& io = ImGui::GetIO();
-        if (io.KeyAlt) inspect_held(h, h.conn->inventory().at(s));
+        if (io.KeyAlt) inspect_held(h, h.conn->inventory().at(s)); // Alt + left: the display, not a pick-up
         else h.conn->click_slot(s, io.KeyShift, io.KeyCtrl);
     } else if ((button == "right" || button == "rightup") && !outside) {
         item_right_click(h, s);
@@ -1129,7 +1144,8 @@ int WindowButton(lua_State* L) {
 }
 
 // ok = hs.ClickChild(name, child [, button [, outside]])   -- a click on the child: "left", "right" or a
-// right-button phase ("rightdown", "rightheld", "rightup", "rightupheld")
+// right-button phase ("rightdown", "rightheld", "rightup", "rightupheld"); an item child's "left" with Alt held
+// shows the item's display
 int ClickChild(lua_State* L) {
     auto& m = Impl::of(L);
     note_click_rect(m.host);
@@ -1144,10 +1160,14 @@ int ClickChild(lua_State* L) {
     std::string child = child_arg;
     bool outside = lua_toboolean(L, 4) != 0;
     // An item slot of any window (loot, bank, trade, merchant, inspect, ...): the held right button shows the
-    // item; a quick right click the window does nothing with shows it too.
+    // item; a quick right click the window does nothing with shows it too, and so does a left click with Alt held
+    // (CInvSlot::HandleLButtonUp @0x695670), except where the original returns before its Alt test.
     const net::Item* item = w ? w->slot_item(m.host, child) : nullptr;
     bool ok = false;
-    if (item && (button == "rightheld" || (button == "left" && ImGui::GetIO().KeyAlt))) {
+    const bool alt_left = button == "left" && ImGui::GetIO().KeyAlt;
+    if (alt_left && item && !w->alt_left_shows(m.host, child)) {
+        ok = true; // the original returns before its Alt test there: no display, no pick-up
+    } else if (item && (button == "rightheld" || alt_left)) {
         inspect_held(m.host, item);
         ok = true;
     } else {
@@ -2335,16 +2355,20 @@ int BagSlotItem(lua_State* L) {
 }
 
 // ok = hs.BagSlotClick(bagWindow, index [, button [, outside]])   -- the slot logic on that bag slot ("leftheld" as
-// hs.ClickSlot takes it: false when no hotbutton went on the cursor)
+// hs.ClickSlot takes it: false when no hotbutton went on the cursor); "rightheld", or "left" with Alt held, shows
+// the item's display
 int BagSlotClick(lua_State* L) {
     auto& m = Impl::of(L);
     StockWindow* w = m.window(luaL_checkstring(L, 1));
     int index = held_int(luaL_checkinteger(L, 2));
     std::string button = lua_isstring(L, 3) ? lua_tostring(L, 3) : "left";
-    if ((button == "rightheld" || (button == "left" && ImGui::GetIO().KeyAlt)) && w && index >= 0) {
-        inspect_held(m.host, w->bag_item(m.host, index));
-        lua_pushboolean(L, 1);
-        return 1;
+    if (w && index >= 0 && (button == "rightheld" || (button == "left" && ImGui::GetIO().KeyAlt))) {
+        const net::Item* item = w->bag_item(m.host, index);
+        if (item || button == "left") { // Alt + left inspects only: an empty place takes no put-down
+            inspect_held(m.host, item);
+            lua_pushboolean(L, 1);
+            return 1;
+        }
     }
     lua_pushboolean(L, w && w->bag_click(m.host, index, button, lua_toboolean(L, 4) != 0));
     return 1;
@@ -2862,6 +2886,8 @@ int CascadeClick(lua_State* L) {
         if (m.host.conn) m.host.conn->set_bug_report_open(true);
     } else if (cmd && *cmd == kMenuScripts) {
         if (StockWindow* w = m.window("ScriptsWnd")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuBoxSet) {
+        if (StockWindow* w = m.window("BoxLaunchWnd")) w->set_shown(m.host, true);
     } else if (cmd && *cmd == kMenuWebBrowser) {
         if (StockWindow* w = m.window("BrowserWnd")) w->set_shown(m.host, true);
     } else if (cmd && *cmd == kMenuLayoutProfiles) {
@@ -3749,7 +3775,7 @@ void UiApi::register_functions(lua_State* L) {
         {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"Name", Name}, {"SlotName", SlotName},
         {"ClassName", ClassName}, {"ClassNamesRevision", ClassNamesRevision},
         {"Item", Item}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
-        {"GaugeValues", GaugeValues},
+        {"GaugeValues", GaugeValues}, {"PulsingSong", PulsingSong},
         {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"InspectItem", InspectItem}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture}, {"UiImage", UiImage}, {"UiAnimation", UiAnimation},
         {"ReplaceWindow", ReplaceWindow}, {"WindowPlaced", WindowPlaced}, {"ShowWindow", ShowWindow}, {"WindowButton", WindowButton},
         {"WindowText", WindowText}, {"ChildShown", ChildShown}, {"WindowList", WindowList}, {"ChildArt", ChildArtFn},
@@ -3788,7 +3814,8 @@ void UiApi::register_functions(lua_State* L) {
     // The functions that only read: the rest may change what a window's lists hold, so each drops the lists read
     // this frame (Impl::list) before it runs. A function missing here costs only a list built again.
     static constexpr std::string_view kReads[] = {
-        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues", "HasSlot",
+        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
+        "PulsingSong", "HasSlot",
         "AltCurrencies", "UiTexture", "UiImage", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
         "WindowList", "ChildArt", "GemTint", "GemOverlay", "ButtonCoolDown", "CoolDownColor", "ItemPreviewImage",
         "BuffSlot", "BuffOverlay", "HotButton", "HotButtonFace", "HotButtonChecked", "HotButtonState", "HotButtonInfo", "HotButtonPageInfo",

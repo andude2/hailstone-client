@@ -313,11 +313,13 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
 
 #### HUD windows
 
-- **PlayerWindow**: level badge, health / mana / endurance, experience and AA experience, and the spell being cast (the game's CastingWindow). While auto attack is on: a pulsing red ring (`T.Panel`'s `glowWidth`), a red wash and a red level badge.
+- **PlayerWindow**: level badge, health / mana / endurance, experience and AA experience. While auto attack is on: a pulsing red ring (`T.Panel`'s `glowWidth`), a red wash and a red level badge.
   In the Modern frame's right-click menu, **Mana readout** and **Endurance readout** each offer **None** (the default), **Percentage**, **Value** (current / maximum), and **Both**. The choices are saved separately in the Modern pack settings (`player.manaReadout` and `player.enduranceReadout`). Hovering either bar still shows its current and maximum values.
-  The Modern frame's right-click menu has **Always show cast bar** (off by default). It keeps the empty cast bar visible between casts so the frame stays the same height. The choice is saved in the Modern pack settings (`player.alwaysShowCastBar`).
 
-- **TargetWindow**: con colour, health, target's target, the aggro meter (AggroMeterWnd's gauge 149 and labels 302..307; `aggro.lua` keeps the game's window hidden, and the EQ menu has no Aggro Meter row), and buffs with Spell Info on a right click.
+- **CastingWindow** (`casting.lua`): the Cast Bar, a small borderless frame that replaces the game's CastingWindow while a spell, or an item with a cast time, is being cast: the spell's name over a bar that fills as the cast completes. Its right-click menu has **Always show cast bar** (off by default), which keeps the empty bar visible between casts; the choice is saved in the Modern pack settings (`casting.alwaysShow`, and the older `player.alwaysShowCastBar` is still read).
+  **Show pulsing bard songs** (off by default; a Hailstone extension, since RoF2's CastingWindow shows only during the cast itself) keeps the song name and **Pulsing** visible after the initial cast and while the bard keeps singing. It uses the Modern pack setting `player.showPulsingSongs`.
+
+- **TargetWindow**: con colour, health, target's target, the aggro meter (AggroMeterWnd's gauge 149 and labels 302..307; `aggro.lua` keeps the game's window hidden, and the EQ menu has no Aggro Meter row), and buffs with Spell Info on a right click or Alt + left click.
 
 - **GroupWindow** has member cards and the invite, disband, accept and decline buttons. A left click on `Gauge<n>` selects the member. A left click on `PetGauge<n>`, used by the Modern card's green pet bar, selects their pet. Solo the window shows only with an invitation or a player to invite.
   The Modern frame's right-click menu and Gamepad's **Options > Interface** let you choose **None**, **Percentage**, **Value** (current / maximum), or **Both** separately for member HP, mana, endurance (stamina), and group pet HP. Member HP defaults to Percentage. The other group readouts default to None.
@@ -326,7 +328,7 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   Exact values appear when the server [supplies them](../server/README.md#group-and-pet-vitals). A percentage-only server still shows percentages in Percentage and Both. An unavailable value leaves its text blank. Choices are saved separately in each UI pack's settings.
 
 - **BuffWindow** and **ShortDurationBuffWindow**: the defaults are the compact horizontal icon trays with remaining time under each icon, a transparent background, and no title bar or drag resizing. Icons fill from right to left and pulse near expiry.
-  - Right-click an effect for Spell Info, Add to Blocked Buffs, Remove, and **Window options**. Right-click the title bar or an empty spot to open the options directly, or Alt-right-click anywhere in the tray.
+  - Right-click an effect for Spell Info, Add to Blocked Buffs, Remove, and **Window options**. Alt + left click an effect for Spell Info directly. Right-click the title bar or an empty spot to open the options directly, or Alt-right-click anywhere in the tray.
   - **Layout** chooses Horizontal or Vertical. Vertical fills down and continues in columns. **Show spell names**, **Show slot numbers**, and **Show remaining time** can be set independently. **Show empty slots** reserves gaps up to the last occupied slot. **Show slot numbers in tooltips** also works with the visible numbers off. Both kinds of numbering use the effect's one-based slot in its tray.
   - **Show window background** and **Show title bar** are independent. The frame menu's **Opacity** controls the whole tray.
   - Turn on **Allow window resizing** to drag the left edge and change the width. A horizontal tray wraps to fit. For vertical icons without names, drag the bottom edge to change how many icons fit in each column. The grip shows on hover. Turning resizing off keeps the size. **Reset size** restores automatic sizing. **Icons per row** also returns horizontal trays to fitting their contents.
@@ -376,7 +378,7 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
 
 - **ExtendedTargetWnd** (`lib/xtarget.lua`, which takes a plugin's part on each row, docs/plugins.md): filled / available slots, a row for every server slot (empty ones faint) with its role unless an auto hater, six rows tall until resized. Right-click adds Hailstone's Auto expand (`hud.expand.ExtendedTargetWnd`), which grows the frame down to the last filled slot.
 
-- **PetInfoWindow**: right-click a buff for Spell Info or Add to Blocked Pet Spells. Removable beneficial buffs also offer **Remove**. The icon clears when the server updates the pet's buffs.
+- **PetInfoWindow**: right-click a buff for Spell Info or Add to Blocked Pet Spells, or Alt + left click it for Spell Info. Removable beneficial buffs also offer **Remove**. The icon clears when the server updates the pet's buffs.
 
 - **SpellBookWnd** (`spellbook.lua`, over `hs.SpellBook`): search, sort, filters, categories, list or grid, spell display text.
   - Spell sets: load, edit, delete, New set or From gems. The twelve-slot editor takes drags, double-clicks or the spell's menu and saves without memorizing; a spell dropped on a set's card joins that set.
@@ -393,9 +395,10 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
 
 Slots act as classic's (`lib/items.lua`): the same button phases, and drags to hot buttons.
 
+- A left click with Alt held shows the item's display instead of picking it up, as the right button held does (the original's, CInvSlot::HandleLButtonUp @0x695670; docs/mechanics.md "Right click and use"); the slot reports it as `"rightheld"`, and `hs.ClickSlot`, `hs.BagSlotClick` and `hs.ClickChild` check the modifier for callers that pass `"left"`. An inspected player's item and a bank slot past the open window's count take no Alt + left click.
 - Inventory and bag slots take the left click on release (CInvSlot::HandleLButtonUp).
 - Holding the left button half a second, or dragging off, puts a hotbutton for it on the cursor (`hs.ClickSlot(slot, bag, "leftheld")`, `hs.BagSlotClick(window, i, "leftheld")`; CInvSlotWnd::HandleLButtonHeld, `game::inventory_hot_button`).
-- That hotbutton is an item link (type 12) that follows the item, found by serial, else item id (`game::hot_button_item_slot`). With Shift or Ctrl, or on an empty slot, it is the slot itself (type 5, top-level slots only).
+- That hotbutton is an item link (type 12) that follows the item, found by serial, else item id (`game::hot_button_item_slot`). With Alt (the original's keyboard flags & 0xc), or on an empty slot, it is the slot itself (type 5, top-level slots only).
 
 #### Group roles
 
@@ -531,9 +534,9 @@ Testing: `test.tab.TaskWnd.TaskSubwindows=2`, `test.tab.TributeBenefitWnd=guild`
 
 Helpers: `lib/markets.lua` (coin chips; `M.Table`, a sortable, filterable table over a copy of a list child's rows) and `lib/markets_points.lua`.
 
-- **BazaarSearchWnd**: filters in a side column; results sortable by item, quantity, price, trader or a picked stat; double-click buys, right-click inspects.
+- **BazaarSearchWnd**: filters in a side column; results sortable by item, quantity, price, trader or a picked stat; double-click buys, right-click inspects (Alt+right-click previews), Alt+left-click inspects.
 - **BazaarWnd**, **BazaarConfirmationWnd**, **BarterWnd**, **BarterMerchantWnd**, **BarterSearchWnd**.
-- **PointMerchantWnd** and **NewPointMerchantWnd**: right-click inspects, Shift or Ctrl+right-click previews.
+- **PointMerchantWnd** and **NewPointMerchantWnd**: right-click inspects, Alt+right-click previews, and Alt+left-click inspects too.
 - **MarketplaceWnd**: category tree, the shelf as grid, list or landing page, quantity, buy pages and 3D preview (`hs.ItemPreviewImage(w, h, "marketplace")`).
 - Mercenary windows: MMTW_MerchantWnd, MMGW_ManageWnd, MIW_InfoWnd.
 
@@ -725,6 +728,7 @@ PlayerWindow, TargetWindow, GroupWindow, BuffWindow, ShortDurationBuffWindow, Ca
 - A right click on an AA button (a social of 120 + group) opens the AA window on that ability (`AAWindow`'s `activate`, CAAWnd::ShowAbility).
 - Bars: key map text top-right. Modern bars go vertical when "Buttons per row" makes them taller than wide; dragging an edge or corner changes it. Gamepad bars go vertical when their page number is clicked (`hotbar.vertical.<window>`).
 - Stackable items show their quantity at the bottom of the hotkey, including the Gamepad crossbar. Item links total the carried stacks of that item, including those in bags. Inventory-slot shortcuts show the current stack in that slot. The cursor and bank are excluded.
+- Hotbar and Gamepad crossbar cooldown labels show the nearest whole hour from two hours remaining, with half hours rounding up. Shorter waits round up to minutes or seconds. The label hides in the last second.
 - **Lock layout** in a Modern bar's menu saves `hud.lockLayout.<window>` per character. It prevents accidental frame moves and resizes, drag and drop in both directions, slot edits, loading or clearing hotbuttons, and changes to button size and bar shape. Buttons still activate and pages still switch. **Lock this frame** and **Lock all frames** govern frame dragging and resizing independently. The row is Hailstone's: RoF2's window lock only stops a move or resize, and its hotbuttons can still be dragged in and out and cleared, as they are here with Lock layout off.
 - The bar menu, settings and icon selection are in `lua_ui_hotbar.cpp` (scripts `ui/modern/iconselection.lua`, `ui/gamepad/iconselection.lua`).
 - `hs.HotButtonChecked` is true for a pet command button ("Pet <command>") while that toggle is on (`game/pet_buttons.h`). `hs.HotButtonState` follows CHotButtonWnd_UpdateButtonStates (`game/hot_button_state.h`, `app/lua_ui_button_state.cpp`).
@@ -917,12 +921,35 @@ Hailstone's own login, server select, character select and creation screens, dra
 - **The login screen's layout** (Hailstone's, not the original's) does one thing at a time.
   - **Modern**: a top bar holds the server picker (with Add a server and Manage servers), Box set, Add-ons (counting
     the suggestions and updates waiting), Settings, this build (a popup with the updater's word, What's new and
-    GitHub) and Quit. Under it one card shows at a time:
-    - the sign-in card: the characters as a list with one Play button, or the account form;
-    - Servers, Settings or Box set;
-    - the add-ons.
+    GitHub) and Quit. Under it is the sign-in card: the characters as a list with one Play button, or the account
+    form. Servers, Settings, Box set, the add-ons or What's new open as a panel beside it, so the characters stay in reach
+    and no window covers another; a screen too narrow for both (each card may give up 15% of its width) shows the
+    panel in the card's place.
   - **Gamepad**: the same as pages. Main has the character tiles, the server and the interface. The Account page holds
     the username and password once there are characters. The Box set page has left More options.
+  - **Box set** (both packs; `view.boxSets`, `hs.LoginDo("box...")`, docs/layout.md "Box sets"): a server keeps named
+    sets, picked from a combo (New, rename, copy, export to the clipboard, import, delete). Modern's card has four tabs:
+    - *Characters*: the set's accounts in order with what each plays (a character, or character select), a tag, whether
+      it is on and starts minimized. Search, a tag filter, a selection that turns several rows on or off, tags or
+      minimizes them, a right click moves a row, and which ones are online already (another Hailstone window
+      plays them on this computer).
+    - *Options*: start spacing, either *Wait until ready* (start the next window once fewer than `max_loading` are
+      still logging in or entering the world; a window slower than three minutes stops holding the queue) or a fixed
+      delay in seconds; whether this window plays the first account; arrange the windows in a grid over the displays;
+      the started windows' background frame rate; start a crashed window again (three times at most); and open the
+      in-game Box Set window.
+    - *Copy settings*: one character's window layout, hot buttons and socials, chat, options, client settings and Lua
+      scripts' autorun (any of them) to any of the set's other characters, while logged out. Every copy backs up first; Undo
+      puts the last one back.
+    - *Playing*: the launch below.
+
+    A password missing from the keyring is named under Play, with one field that saves the same password for several
+    accounts. A connection that fails while a started window logs in is tried again up to 8 times, waiting 5 seconds
+    and doubling to a minute; a refused password is not.
+  - **The launch** (`hs.BoxLaunch`, `hs.BoxLaunchDo`; app/box_launcher.h): each window's state (waiting, logging in,
+    entering the world, in the world, at the login screen, closed, crashed), Focus, Close, Skip and Start again, with
+    Stop (start no more) and Close all. It shows on the Playing tab and in BoxLaunchWnd (the EQ menu's Box Set row),
+    which opens by itself in the world while windows still wait. Started windows open without taking the focus.
   - **First start** (`view.firstStart`): a Setup with three steps, game files, server and account, with Skip setup.
     It shows until a login has gone through once (hailstone.ini `login.first_login_done`). It never shows for a player
     whose saved server already keeps an account (`ui::load_login_settings`, `ui::finish_first_start`). The server step
@@ -933,7 +960,7 @@ Hailstone's own login, server select, character select and creation screens, dra
   - **`host:port`** typed or pasted in the address (`hs.LoginSet("host", ...)`) puts the port in its own field.
   - For screenshots, `test.login` in `ui/settings/<pack>.txt` opens a card or page as the screen appears, and again
     when it changes. Values: `setup` (`setup2`, `setup3`), `account`, `servers` (Modern), `settings` (Modern;
-    `more` too), `boxset`, `addons`; the Gamepad pack also takes `server`, `more`, `notes`, `keys` and `servers`.
+    `more` too), `boxset` (Modern: `boxoptions`, `boxcopy`, and `boxplay`, which also plays the set), `addons`; the Gamepad pack also takes `server`, `more`, `notes`, `keys` and `servers`.
 - **Interface per server**: the login screen switches at once to the picked server's interface. `hs.LoginSet("ui", id)` writes only `ui` to a saved server's `server.ini` at once; other fields wait for Save or Log in.
 
 #### `lua_ui_layout.cpp`

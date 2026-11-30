@@ -7,6 +7,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
 
 #include "addon_test_util.h"
 #include "app/addon_install.h"
@@ -31,6 +33,7 @@ struct Harness {
     // Called on the worker with each address it fetches, before the fetch (the tests' way to act between two steps
     // of a check).
     std::function<void(const std::string&)> on_fetch;
+    std::function<void()> on_move; // on the mover thread, before its moves
     std::unique_ptr<AddonManager> manager;
 
     void start() {
@@ -45,6 +48,9 @@ struct Harness {
         };
         env.settings = settings;
         env.now = [this] { return clock; };
+        env.on_move = [this] {
+            if (on_move) on_move();
+        };
         manager = std::make_unique<AddonManager>(std::move(env));
         manager->wait_idle();
     }
@@ -833,4 +839,65 @@ TEST_CASE("addon_manager: a declined dependency leaves the add-on installed; ano
     h.manager->cancel_offer();
     h.manager->wait_idle();
     CHECK_FALSE(h.manager->status().offer); // owner/other is not offered
+}
+
+// The files move on the mover thread (start_install, start_remove), never the caller's: meanwhile the status says
+// so, a removal and the switches are refused, and wait_moves() returns once all of them are done.
+TEST_CASE("addon_manager: installs and removals move the files on a thread of their own") {
+    Harness h;
+    h.publish("1.0.0", "read");
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+    h.on_move = [&] {
+        std::unique_lock lock(m);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+    };
+    h.start();
+    REQUIRE(h.inspect("https://github.com/" + kRepo).offer);
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    REQUIRE(h.manager->has_ready());
+
+    REQUIRE(h.manager->start_install());
+    {
+        std::unique_lock lock(m);
+        cv.wait(lock, [&] { return entered; });
+    }
+    // Held before its moves: nothing is in place yet, and the caller was not held up.
+    CHECK(h.manager->moving());
+    CHECK(h.manager->status().moving);
+    CHECK(h.manager->status().message.find("Installing autoloot") != std::string::npos);
+    CHECK_FALSE(fs::exists(h.folder() / "init.lua"));
+    CHECK_FALSE(h.manager->start_install()); // one at a time
+    std::string why;
+    CHECK_FALSE(h.manager->start_remove("autoloot", &why));
+    CHECK(why.find("wait a moment") != std::string::npos);
+    CHECK_FALSE(h.manager->remove("autoloot", &why));
+    CHECK_FALSE(h.manager->set_enabled("autoloot", true));
+    h.manager->set_auto_update("autoloot", true);
+    CHECK(h.manager->status().message_error);
+    {
+        std::lock_guard lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    h.manager->wait_moves();
+    CHECK_FALSE(h.manager->moving());
+    CHECK(read_file(h.folder() / "init.lua") == "-- script\n");
+    REQUIRE(h.row("autoloot"));
+    CHECK(h.row("autoloot")->state == AddonState::UpToDate);
+    CHECK_FALSE(read_installed_addons(h.dir.path())[0].auto_update); // the refused switch was not written
+
+    // A removal the same way; its outcome is the manager's message.
+    h.on_move = nullptr;
+    REQUIRE_MESSAGE(h.manager->start_remove("autoloot", &why), why);
+    h.manager->wait_moves();
+    CHECK_FALSE(fs::exists(h.folder() / "init.lua"));
+    CHECK(read_installed_addons(h.dir.path()).empty());
+    CHECK(h.row("autoloot") == nullptr);
+    CHECK(h.manager->status().message == "autoloot is removed");
+    CHECK_FALSE(h.manager->start_install()); // nothing staged
 }

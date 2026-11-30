@@ -41,7 +41,7 @@ namespace hailstone { class GameDir; }
 namespace hailstone::assets { class CharacterLibrary; struct CharacterModel; }
 namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; class ChatTextFilters; struct Context; }
 namespace hailstone::ui {
-class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct CharacterSelectView;
+class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct BoxLaunchView; struct CharacterSelectView;
 struct CharacterCreateView;
 struct AddonPolicyView;
 namespace lua { class LuaUi; }
@@ -422,6 +422,10 @@ struct UiHost {
     // login (server and character select).
     ui::LoginView* login = nullptr;
     std::optional<int> login_action;
+    // Hailstone: the box set launched from this window (app/box_launcher.h; null: none), on every screen, and what
+    // its panel asked (ui::BoxLaunchAction as an int, and the row; the client takes it).
+    ui::BoxLaunchView* box_launch = nullptr;
+    std::optional<std::pair<int, int>> box_launch_action;
     ui::CharacterSelectView* char_select = nullptr;
     std::optional<int> char_select_action;
     // Hailstone: the client's own character creation (ui::character_create_screen) drawn by a UI pack, the same way:

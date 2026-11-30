@@ -3,10 +3,14 @@
 
 #include <algorithm>
 #include <ctime>
+#include <fstream>
+#include <iterator>
+#include <memory>
 
 #include "core/build_info.h"
 #include "manual_clock.h"
 #include "game/doors.h"
+#include "game/spells.h"
 #include "game/window_notify.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
@@ -1362,6 +1366,58 @@ TEST_CASE("TLO: spell members E3 reads, Spell.Duration in ticks") {
     CHECK(f.p("${Spell[Holy Armor].WillLandPet}") == "1");
 }
 
+// Two buffs laid out as Project Lazarus's Spiritual Vitality and Brell's Unshakable Barricade are: both raise max HP
+// (SPA 69) in effect slot 4, and the stronger one has empty slots (SPA 254) before it. EQEmu refuses the weaker over
+// the stronger; RoF2's FindAffectSlot stops at the first 254 and lets it land (option emu_stacking).
+TEST_CASE("TLO: Spell.StacksTarget and StacksWith pass over empty effect slots as EQEmu does (emu_stacking)") {
+    Fixture f;
+    std::string text;
+    {
+        std::ifstream in(f.world.dir / "spells_us.txt");
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    auto blank = [](std::vector<std::pair<int, std::string>> set) {
+        std::vector<std::pair<int, std::string>> cols;
+        for (int k = 0; k < 12; ++k) cols.push_back({86 + k, "254"});
+        for (int k = 0; k < 12; ++k) cols.push_back({70 + k, "100"});
+        cols.insert(cols.end(), set.begin(), set.end());
+        std::string line;
+        std::vector<std::string> v(237, "0");
+        for (int i = 1; i <= 8; ++i) v[static_cast<std::size_t>(i)].clear();
+        for (const auto& [c, s] : cols) v[static_cast<std::size_t>(c)] = s;
+        for (std::size_t i = 0; i < v.size(); ++i) line += (i ? "^" : "") + v[i];
+        return line;
+    };
+    text += blank({{0, "5530"}, {1, "Test Vitality"}, {16, "11"}, {17, "1200"}, {83, "1"}, {98, "41"}, {86, "2"},
+                   {20, "75"}, {89, "69"}, {23, "475"}, {90, "218"}, {24, "20"}, {91, "474"}, {25, "20"}}) + "\n";
+    text += blank({{0, "15248"}, {1, "Test Barricade"}, {16, "11"}, {17, "600"}, {83, "1"}, {98, "41"}, {89, "69"},
+                   {23, "2030"}, {92, "162"}, {26, "3"}}) + "\n";
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(text) > 2);
+    f.world.conn->set_spell_table_for_test(table);
+
+    using A = net::GameConnectionTestAccess;
+    A::world(*f.world.conn).target_id = 12; // Groupie, a player
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "TRUE"); // no buffs known on the target
+    auto& sp = A::spells(*f.world.conn);
+    game::BuffSlot b;
+    b.spell = 15248;
+    b.caster_id = 12;
+    b.tics = 100;
+    b.received_ms = net::GameConnection::now_ms();
+    sp.target_buffs_entity = 12;
+    sp.target_buffs = {{0, b}};
+
+    CHECK(f.world.conn->emu_stacking());
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "FALSE");
+    CHECK(f.p("${Spell[Test Vitality].StacksWith[Test Barricade]}") == "FALSE");
+    CHECK(f.p("${Spell[Test Barricade].StacksWith[Test Vitality]}") == "TRUE"); // the stronger one overwrites
+
+    f.world.conn->set_emu_stacking(false); // RoF2's rule
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "TRUE");
+    CHECK(f.p("${Spell[Test Vitality].StacksWith[Test Barricade]}") == "TRUE");
+}
+
 TEST_CASE("TLO: spawns' Aggressive, Primary, Secondary and Body; the group's Present, Injured and LowMana") {
     Fixture f;
     using A = net::GameConnectionTestAccess;
@@ -1372,6 +1428,16 @@ TEST_CASE("TLO: spawns' Aggressive, Primary, Secondary and Body; the group's Pre
     rat.appearance.material[7] = 10001;
     rat.appearance.material[8] = 200;
     CHECK(f.p("${Spawn[10].Primary} ${Spawn[10].Secondary}") == "10001 200");
+    // Equipment: by MQ's slot names (any case) and numbers 0..8, MQ's leading digits of a number; NULL otherwise.
+    rat.appearance.material[0] = 3;
+    CHECK(f.p("${Spawn[10].Equipment[primary]} ${Spawn[10].Equipment[OFFHAND]} ${Spawn[10].Equipment[7]}") ==
+          "10001 200 10001");
+    CHECK(f.p("${Spawn[10].Equipment[head]} ${Spawn[10].Equipment[chest]} ${Spawn[10].Equipment[0]}") == "3 0 3");
+    CHECK(f.p("${Spawn[10].Equipment[7.9]} ${Spawn[10].Equipment[.5]}") == "10001 3");
+    CHECK(f.p("${Spawn[10].Equipment[9]} ${Spawn[10].Equipment[-1]} ${Spawn[10].Equipment[charm]}") ==
+          "NULL NULL NULL");
+    CHECK(f.p("${Spawn[10].Equipment}") == "NULL");
+    CHECK(f.p("${Target.Equipment[primary]}") == "10001"); // (the target is spawn 10)
     rat.body_type = 1;
     CHECK(f.p("${Spawn[10].Body} ${Spawn[10].Body.Name} ${Spawn[10].Body.ID}") == "Humanoid Humanoid 1");
     CHECK(f.p("${Spawn[10].Body.Name.NotEqual[Undead]}") == "TRUE");

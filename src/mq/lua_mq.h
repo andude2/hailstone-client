@@ -36,6 +36,7 @@
 
 namespace hailstone::game { class ExtensionChain; class NameplateCanvasRegistry; }
 namespace hailstone::net { struct AppPacket; class GameConnection; }
+namespace hailstone::net::actors { class Bus; }
 namespace hailstone::plugin { class UiBridge; class WebAccess; }
 
 namespace hailstone::mq {
@@ -108,6 +109,9 @@ struct ScriptEnv {
     // How long a script may run without a chance to yield before it is stopped, in real time; 0: kRunawayMs (5 s).
     // Only tests set it, so a runaway is stopped in milliseconds.
     std::int64_t runaway_ms = 0;
+    // The actors' post office (require('actors'), net/actor_bus.h), which the host's pulse() processes; null: one of
+    // the host's own, for its scripts alone.
+    net::actors::Bus* actors = nullptr;
 };
 
 // A Lua social's hot button pressed (game/lua_social.h). The social's Lua sees `button` = {social, bar, button,

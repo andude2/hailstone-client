@@ -586,9 +586,9 @@ OP_DisciplineTimer; the client never starts a stock timer itself.
 /discipline, the combat abilities window and hot buttons all call doCombatAbility through its address, so a server
 extension's `before_combat_ability` / `after_combat_ability` hooks run for each (for example reuse timers past 20).
 
-Reuse is shared by timer id, id 0 included: a timer marks every ability using that id. Ability tiles and discipline
-hot buttons show a faded red fill and a seconds countdown from that shared deadline; a shorter ability's overlay
-stays full until the shared wait fits its own reuse (a presentation fix).
+Reuse is shared by timer id, id 0 included: a timer marks every ability using that id. The Combat Abilities window
+shows a faded red fill and a countdown. Discipline hot buttons show a compact countdown from the same deadline.
+A shorter ability's overlay stays full until the shared wait fits its own reuse (a presentation fix).
 
 While a discipline is active, gauge 26 gives remaining ticks x 1000 / `CharacterZoneClient::SpellDuration`(spell,
 level, false), 0 when that is not positive, capped at 1000. Checked: gauge 26 helper @0x761600,
@@ -974,14 +974,23 @@ keepcasting), so this is how a bard changes songs (`GameConnection::cast_gem`).
 2. A copy of the same spell is refreshed in place (a lower level refused unless SPA 444; SPA 67 / 101 / 113
    refuse), except a stackable DoT from another caster, which takes a slot of the same spell from a missing
    caster or the character itself, else the first empty one.
-3. Each existing buff is compared slot by slot: SPA 254 ends, a new SPA 45 refuses, the SPAs ignored by stacking skip,
-   SPA 446..449 refuse a smaller base; then the rules of SPA 0/1/10/161/162/332/416/444/450..452, then click-off, SPA
+3. Each existing buff is compared slot by slot: SPA 254 ends (but see `emu_stacking` below), a new SPA 45 refuses,
+   the SPAs ignored by stacking skip, SPA 446..449 refuse a smaller base; then the rules of SPA 0/1/10/161/162/332/416/444/450..452, then click-off, SPA
    58/156, SPA 101 and the special spell ids. Finally calc_affect_change old vs new decides overwrite / block / take
    the detrimental slot.
 4. Else the open effect slot (songs from max - 21, the last slot for a discipline) and, for a beneficial spell, the
    first droppable buff.
 
 Buffs of an unknown spell are cleared on the way. GetEffect gives slot 0 for an index outside 0..96.
+
+A deliberate change from RoF2, option `emu_stacking` (hailstone.ini `game.emu_stacking`, Options > General "Server
+Buff Stacking", on by default): in steps 1 and 3 an SPA 254 is an empty effect slot that is passed over, as EQEmu's
+Mob::CheckStackConflict does, instead of the end of the spell's effects. The server decides whether a buff lands, and
+spells whose files leave empty slots before a real effect otherwise disagree with it: Project Lazarus's Brell's
+Unshakable Barricade has 254 in slots 1 to 3 and max HP (SPA 69) in slot 4, so the original never compares it with
+Spiritual Vitality's max HP in slot 4 and says Spiritual Vitality lands, which the server refuses. It applies to the
+landing prediction and to MQ's `Spell.WillLand`, `StacksWith`, `StacksTarget` and `WillLandPet`
+(`AffectQueries::skip_blank_effects`). Off, the original's rule, which the recorded vectors check.
 
 Its only caller is the hit-by-spell path (`game/hit_landing.*`): no stacking is checked before a cast. The client
 predicts where a buff lands when OP_Action 231 arrives (`HitLandingResult::placed_buffs`), and the server's OP_Buff
@@ -1246,7 +1255,14 @@ are kept, with a message to refresh by zoning.
 
 #### Right click and use
 
-`right_click_item` is a quick right click; the held button shows the item display.
+`right_click_item` is a quick right click; the held button shows the item display. A left click with Alt held
+shows it too, as in the original: CInvSlot::HandleLButtonUp @0x695670 tests Alt (`GetKeyboardFlags & 0xc`) and calls
+`CItemDisplayManager::ShowItem` instead of a pick-up, after its inspect-container and bank-limit returns and before
+the bazaar route, the item-pending check and the cast check (`hs.ClickSlot`, `hs.BagSlotClick` and `hs.ClickChild`
+read the modifier; the packs report the click as the held button). Alt + left on another player's inspected item or
+on a bank slot past the open window's count does nothing, as there. Alt + left click on a buff shows its spell: the
+buff window (@0x641810, to `CSpellDisplayManager::ShowSpell` through @0x641190), the target window's buffs
+(@0x769ac0) and the pet window's (@0x710800, `ShowBuffSpellInfo`).
 
 - Nothing while IsItemPending, for an invalid slot, the inspect container or a bank slot past the window's count.
 - Alt is the item preview; Ctrl + Shift on a trader's slot selects it.
@@ -1353,6 +1369,12 @@ A click reaches up to the player's height plus 20 units in 3D from the player to
 `UseSwitch` uses the controlled Eye's position and height and sends its spawn ID in `OP_ClickDoor`. EQEmu can apply
 its own reach checks for scripted clicks. Activations without a pick point measure to the switch origin and add the
 model's radius to the reach. First-person picking excludes the active view actor, including the Eye.
+
+`UseSwitch` (`EQSwitch::UseSwitch` @0x511d70) accepts clicks on damaging switches while they are moving (a switch in
+state 2 or 3 is refused unless it is type 0x9d or `GetSwitchDamage` @0x50f4d0 is nonzero). A player needs at least one
+point of adjusted Disarm Traps skill to use them (`EQSwitch_IsTrapNoDisarmSkill` @0x50fb00, tested when the original
+user is a PC), even when an Eye supplies the click position. The server resolves the click. A server
+can put the switch into state 4 with `OP_MoveDoor` to pause its motion and touch damage until it restores the switch.
 
 A left click in the world with a lockpick or key (item types 12, 0x21, 0x27) on the cursor goes to ClickedSwitch
 (`CEverQuest::LMouseUp` @0x5384d0), whatever is under it and whether or not the switch accepts it; the item stays on
@@ -1626,6 +1648,20 @@ Checked: PlayerZoneClient::ChangePosition @0x5a0bc0's StopMoving.
 
 The local player's body loses them the same way, and loses SpeedRun when a stun starts (the mount's too;
 `GameConnection::speed_stops`). Checked: CharacterZoneClient::StunMe @0x4432c0.
+
+#### Short movements by other players
+
+A deliberate difference. Hailstone eases a remote player's drawn position toward its predicted position. A quick tap can arrive as a single
+changed position with zero motion. A grounded player on foot can use the eased horizontal movement to play a step
+while settling toward a position update within 12 units of its drawn pose. The animation uses a capped speed for a
+walk or backward walk, depending on the direction. A minimum horizontal correction of 0.18 units filters position
+jitter of one packet increment on each axis. Physics, network reports and footstep timing use the regular movement
+state.
+
+The original plays no step there: unpack_physics @0x4ee6c0 and Handle_OP_ClientUpdate @0x4b3d00 snap the spawn to the
+update and choose its clip from the update's speeds, so a tap with zero motion pops into place standing. The 12-unit
+reach, the 0.18 filter, the 1.5 speed cap and the 45 degree backward cone are Hailstone's own. It changes only looks,
+so it has no option (as with stalled spawns).
 
 #### Stalled spawns
 

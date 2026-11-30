@@ -999,6 +999,14 @@ int l_ui_function(lua_State* L) {
                           static_cast<int>(plugin::UiBridge::kMaxFunctions));
     }
     s.registered = true;
+    // The function this name had is gone from the UI (UiBridge::add_function replaces it): its reference too, or a
+    // script that registers again (in a loop, a window's draw) fills its registry until it runs out of memory.
+    int old = LUA_NOREF;
+    plugin::cxx_guard(L, [&] {
+        auto [it, fresh] = s.ui_function_refs.try_emplace(given, ref);
+        if (!fresh) old = std::exchange(it->second, ref);
+    });
+    if (old != LUA_NOREF && old != ref) luaL_unref(L, LUA_REGISTRYINDEX, old);
     return 0;
 }
 
@@ -1054,14 +1062,24 @@ int l_option(lua_State* L) {
     const int set = luaL_ref(L, LUA_REGISTRYINDEX);
     const int get = luaL_ref(L, LUA_REGISTRYINDEX);
     const bool added = add_option(s, name, label, min, max, get, set);
-    lua_pop(L, 4); // name, label, min, max: the strings are copied
     if (!added) {
+        lua_pop(L, 4); // name, label, min, max: the strings are copied
         luaL_unref(L, LUA_REGISTRYINDEX, get);
         luaL_unref(L, LUA_REGISTRYINDEX, set);
         return luaL_error(L, "hailstone.option: a script has at most %d options",
                           static_cast<int>(plugin::UiBridge::kMaxOptions));
     }
     s.registered = true;
+    // As hailstone.ui_function: the option this name had was replaced (UiBridge::add_option), its get and set with it.
+    // (`name` is still on the stack.)
+    std::pair<int, int> old{LUA_NOREF, LUA_NOREF};
+    plugin::cxx_guard(L, [&] {
+        auto [it, fresh] = s.option_refs.try_emplace(name, get, set);
+        if (!fresh) old = std::exchange(it->second, std::pair<int, int>{get, set});
+    });
+    lua_pop(L, 4); // name, label, min, max
+    if (old.first != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.first);
+    if (old.second != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.second);
     return 0;
 }
 

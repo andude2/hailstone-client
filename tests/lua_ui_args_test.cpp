@@ -132,6 +132,15 @@ TEST_CASE("hs API: bad arguments are Lua errors before anything is made; odd num
         CHECK(run(L, "local d = hs.DisplayItemData(2) "
                      "return table.concat({d.scrollSpell, d.focusSpell, d.procSpell, "
                      "d.wornSpell, d.clickSpell}, ' ')") == "0 201 202 203 204");
+        displays[0].effects[net::kEffectProc].extra[4] = 15; // no proc spell: the rate is not read
+        displays[1].effects[net::kEffectProc].extra[4] = 25;
+        CHECK(run(L, "return hs.DisplayItemData(1).procRate .. ' ' .. hs.DisplayItemData(2).procRate") == "0 25");
+        displays[1].effects[net::kEffectProc].extra[4] = static_cast<std::uint32_t>(-50); // a negative modifier
+        CHECK(run(L, "return hs.DisplayItemData(2).procRate") == "-50");
+        displays[0].effects[net::kEffectProc].level2 = 30; // no proc spell: the level is not read
+        displays[1].effects[net::kEffectProc].level2 = 45;
+        displays[1].effects[net::kEffectProc].level = 60; // the caster level, not the required one
+        CHECK(run(L, "return hs.DisplayItemData(1).procLevel .. ' ' .. hs.DisplayItemData(2).procLevel") == "0 45");
         auto fails = [&](const std::string& call) { return run(L, "return (pcall(" + call + "))") == "false"; };
         CHECK(fails("hs.WindowPlaced, 'Chat1', 10, 'x'"));
         CHECK(fails("hs.FindItems, 'all'"));

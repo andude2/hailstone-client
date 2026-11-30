@@ -305,6 +305,7 @@ void ClientApp::refresh_imported_settings(std::span<const std::string> ids) {
         if (actions) conn_->group_search().filters_loaded = false;
     }
     if (includes("hailstone.ini")) {
+        flush_config();
         config_.attach_character(CharacterFiles{character_import_target_.parent_path()}.settings());
         apply_settings();
     }

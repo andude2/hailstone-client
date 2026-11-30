@@ -1705,8 +1705,17 @@ double steady_seconds() {
 void GameConnection::set_spawn_motion(game::Spawn& s, const Motion& m) {
     // Handle_OP_ClientUpdate / unpack_physics: the update snaps the physics block
     // (game/mechanics/remote_spawns.h); WorldState::smooth() steps it.
-    glm::vec3 updated = game::server_to_world({m.x, m.y, m.z});
+    const glm::vec3 updated = game::server_to_world({m.x, m.y, m.z});
     s.snap_error = glm::length(glm::vec2(updated - s.position));
+    if (!s.is_npc && !s.is_corpse && (s.snap_error > 0.0f || s.velocity != glm::vec3(0.0f) || s.speed_run != 0.0f)) {
+        // Classify the whole correction when it starts. A repeated stopped endpoint keeps this decision.
+        // A single 0.125-unit protocol increment on each axis is still position jitter.
+        constexpr float kMinHorizontalCorrection = 0.18f;
+        const glm::vec3 drawn_offset = updated - s.display_position;
+        s.animate_position_correction = s.display_valid &&
+                                        glm::length(glm::vec2(drawn_offset)) >= kMinHorizontalCorrection &&
+                                        glm::length(drawn_offset) <= game::WorldState::kAnimateCorrectionReach;
+    }
     // A boat keeps its drawn pose and fades the correction in (game/boats.h).
     if (game::is_vehicle_race(s.race, s.gender)) game::vehicle_note_update(s, updated, m.heading);
     s.position = updated;

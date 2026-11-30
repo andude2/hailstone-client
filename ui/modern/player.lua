@@ -35,6 +35,7 @@ local SHORT = {
 }
 -- A class's short name: the server's where its plugin named the class (API.character.ClassName), else the table's.
 local HAS_CLASS_NAMES = API.Supports and API.Supports("character", "ClassName") == true
+local HAS_PULSING_SONG = API.Supports and API.Supports("character", "PulsingSong") == true
 local function shortName(c)
   if HAS_CLASS_NAMES then
     for id = 1, 16 do

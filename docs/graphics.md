@@ -92,6 +92,28 @@ incomplete enumeration, numeric uncertainty or exhausted work never produce a pl
 None proves visible pixels, lack of occlusion or physical display. `world_geometry_probe` checks recording,
 submission/presentation and PNG readback (winding, blending, depth occlusion, lines) without game assets.
 
+#### Transient plugin geometry: depth-projected markings
+
+When `HAILSTONE_WORLD_DECALS` is available, a plugin can submit a circle, donut, cone, box or cross with a horizontal
+footprint and a world Z range. The renderer snapshots opaque world depth, reconstructs the nearest surface at each
+pixel and shades it inside the footprint. Steep surfaces, empty depth, and surfaces outside that height range receive
+no marking. The caller chooses the height range for the intended floor from the current zone or anchor. With stacked
+floors, the range has to exclude the other layer. A covered surface cannot receive pixels through an overhang.
+
+Opaque actors draw over the markings. The regular translucent pass then draws water and other effects over the scene.
+The marking writes no depth and uses the reactive mask where temporal rendering provides one. The client skips the
+depth snapshot on frames without admitted markings. The limit is 128 marking descriptors per frame.
+
+The submitted descriptor uses the same frame identity and receipt ordering as triangle batches, with a zero vertex
+count. Receipts report command recording and frame submission/presentation. Ground coverage, occlusion, and visibility
+to the player require separate checks. A plugin can choose another warning path when it lacks a usable world scene or
+when the receiver surface cannot be trusted.
+
+Run `world_geometry_probe <shader-directory> <capture.png> 1 fsr1 --decals` for Vulkan readback on asset-free
+flat and sloped ground. The probe also checks an empty floor hole, a steep wall, a second floor outside the Z range,
+a foreground actor and inside/outside samples for each footprint. Repeat with `4 fsr1`, `1 taa`, `1 fsr3` or
+`1 taa-fg` for alternate render paths. Live encounter placement and timing are separate from this fixture.
+
 ## The frame
 
 `render::VkContext` (`src/render/vk_context.h`):

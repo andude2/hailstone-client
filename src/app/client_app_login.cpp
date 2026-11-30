@@ -7,6 +7,7 @@
 #include "app/client_app_internal.h"
 #include "app/connection_frontend.h"
 #include "app/headless_app.h"
+#include "app/zone_entry.h"
 #include "app/lua_ui.h"
 #include "app/addon_install.h"
 #include "core/asset_folder.h"
@@ -59,6 +60,7 @@ void ClientApp::start_token_login(bool named_server, const std::filesystem::path
     ui_selection_error_.clear(); // the launcher starts a new login context
     server_profile_ = std::move(profile);
     token_login_active_ = true;
+    if (addons_) addons_->wait_moves(); // an add-on install under way finishes before anything of it may load
     login_ = std::make_unique<net::LoginClient>();
     login_->start_token(server_profile_.host, static_cast<std::uint16_t>(server_profile_.port),
                          opts_.login_launch.ticket);
@@ -81,6 +83,7 @@ void ClientApp::start_session_login() {
     login_view_.save_password = false;
     login_view_.busy = true;
     login_view_.status = {"Signing in with session...", false};
+    if (addons_) addons_->wait_moves(); // an add-on install under way finishes before anything of it may load
     login_ = std::make_unique<net::LoginClient>();
     login_->start_token(profile.host, static_cast<std::uint16_t>(profile.port), renewed.ticket);
     apply_server_profile(profile);
@@ -107,6 +110,7 @@ void ClientApp::start_login() {
     login_view_.busy = true;
     apply_server_profile(profile);
     use_ui_pack(profile.ui);
+    if (addons_) addons_->wait_moves(); // an add-on install under way finishes before anything of it may load
     login_ = std::make_unique<net::LoginClient>();
     login_->start(profile.host, static_cast<std::uint16_t>(profile.port), login_view_.username,
                   login_view_.password);
@@ -131,60 +135,8 @@ void ClientApp::start_account_login() {
             box_world_ = a.world;
         }
     if (!opts_.auto_character.empty()) box_character_ = opts_.auto_character;
-    start_login();
-}
-
-void ClientApp::start_box_login() {
-    auto saved = ui::store_login_settings(login_view_, config_);
-    if (!saved) return; // the status says why
-    config_.save(config_path_);
-    remember_profile_game_files(game_.root(), false); // a new server's first save keeps the folder in use
-    std::vector<SavedAccount> set = ui::box_accounts(login_view_);
-    if (set.empty()) return;
-    // Every password first: a set that cannot all log in starts none.
-    std::vector<std::string> passwords;
-    for (const auto& a : set) {
-        auto pw = login_view_.credentials ? login_view_.credentials->load(ui::credential_server(login_view_), a.username)
-                                          : std::nullopt;
-        if (!pw || pw->empty()) {
-            login_view_.status = {"No saved password for " + a.username + ": log in with it once with Save password "
-                                  "ticked.",
-                                  true};
-            return;
-        }
-        passwords.push_back(std::move(*pw));
-    }
-    // The others, each its own Hailstone on the same server and game files.
-#if defined(_WIN32)
-    const std::filesystem::path exe = platform::install_dir() / "hailstone.exe";
-#else
-    const std::filesystem::path exe = platform::install_dir() / "hailstone";
-#endif
-    int started = 0;
-    for (std::size_t i = 1; i < set.size(); ++i) {
-        // --box-child: only this window updates the folder and its add-ons (app/updater.h kBoxChildArg).
-        std::vector<std::string> args{exe.string(), "--server", saved->id, "--account", set[i].username,
-                                      std::string(kBoxChildArg)};
-        if (!set[i].character.empty()) args.insert(args.end(), {"--character", set[i].character});
-        if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
-        if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
-        std::string error;
-        if (box_clients_.start(args, error)) {
-            log::info("box: started a window for {}", set[i].username);
-            ++started;
-        } else {
-            log::warn("box: could not start a window for {}: {}", set[i].username, error);
-        }
-    }
-    // Each takes the focus as it opens: this window, where the player logged in, takes it back after them.
-    box_refocus_.start(started, Clock::now());
-    login_view_.username = set.front().username;
-    login_view_.password = passwords.front();
-    for (auto& pw : passwords) core::wipe(pw);
-    login_view_.save_password = set.front().save_password;
-    box_play_ = true;
-    box_character_ = set.front().character;
-    box_world_ = set.front().world;
+    if (opts_.no_enter) box_character_.clear(); // (a box set's entry that stops at character select)
+    if (!opts_.login_launch.world.empty()) box_world_ = opts_.login_launch.world;
     start_login();
 }
 
@@ -323,7 +275,12 @@ void ClientApp::start_box_login_headless() {
     if (!saved) return;
     config_.save(config_path_);
     remember_profile_game_files(game_.root(), false);
-    std::vector<SavedAccount> set = ui::box_accounts(login_view_);
+    // The picked box set's ticked accounts, in its order (core/box_sets.h): the first plays in this window, each of
+    // the rest as a headless crew member.
+    std::vector<BoxEntry> set;
+    if (const BoxSet* picked = ui::selected_box_set(login_view_))
+        for (const auto& entry : picked->entries)
+            if (entry.on) set.push_back(entry);
     if (set.empty()) return;
     // Keep the currently selected account in this GUI window when it is part of the box set; otherwise use the first.
     if (!login_view_.username.empty()) {
@@ -391,7 +348,9 @@ void ClientApp::start_box_login_headless() {
     login_view_.username = set.front().username;
     login_view_.password = passwords.front();
     for (auto& pw : passwords) core::wipe(pw);
-    login_view_.save_password = set.front().save_password;
+    login_view_.save_password = false;
+    for (const auto& a : login_view_.accounts)
+        if (a.username == set.front().username) login_view_.save_password = a.save_password;
     box_play_ = true;
     box_character_ = set.front().character;
     box_world_ = set.front().world;
@@ -487,8 +446,20 @@ void ClientApp::login_action(ui::LoginAction action) {
     case ui::LoginAction::ResumeToken:
         if (!login_view_.busy) start_session_login();
         break;
-    case ui::LoginAction::LoginBox:
-        start_box_login();
+    case ui::LoginAction::BoxPlay:
+        start_box_set();
+        break;
+    case ui::LoginAction::BoxSetsChanged:
+        box_sets_changed();
+        break;
+    case ui::LoginAction::BoxCopy:
+        box_copy_settings();
+        break;
+    case ui::LoginAction::BoxCopyUndo:
+        box_copy_undo();
+        break;
+    case ui::LoginAction::BoxPasswords:
+        box_save_passwords();
         break;
     case ui::LoginAction::LoginBoxHeadless:
         start_box_login_headless();
@@ -512,7 +483,7 @@ void ClientApp::login_action(ui::LoginAction action) {
         if (audio_) audio_->music_selection(audio::kMusicLogin, pregame_music_);
         break;
     case ui::LoginAction::AccountsChanged:
-        // A box tick or character: saved at once, quietly (the typed fields stay).
+        // An account's world or character: saved at once, quietly (the typed fields stay).
         if (ui::store_login_settings(login_view_, config_)) config_.save(config_path_);
         break;
     case ui::LoginAction::ForgetAccount:
@@ -884,6 +855,7 @@ void ClientApp::reload_server_files(bool at_login) {
     spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
     actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
     emitter_reader_library_.reset(); // the new emitters have no reader yet
+    level_effects_wired_ = {};       // nor callbacks (a new object can take an old one's address)
 }
 
 void ClientApp::back_to_login(std::string message, bool is_error) {
@@ -978,6 +950,7 @@ void ClientApp::update_login() {
         if (!token_login_active_ && opts_.auto_user.empty() && opts_.account.empty())
             ui::save_login_password(login_view_);
         if (ui::finish_first_start(login_view_, config_)) config_.save(config_path_);
+        box_retries_ = 0;
         // And it leaves the fields: nothing needs it again (a saved one comes back from the keyring on the login
         // screen, return_to_login), and a crash dump or bug report from in game must not hold it.
         core::wipe(login_view_.password);
@@ -1048,6 +1021,7 @@ void ClientApp::update_login() {
         login_.reset();
         back_to_login(error, true);
         login_view_.status.kind = kind; // (the screen offers the fix beside it: the server's settings, the password)
+        box_login_retry(kind); // (a box window tries again when no server answered)
         break;
     }
     default:
@@ -1415,7 +1389,11 @@ void ClientApp::update_connection() {
         })) return;
     if (!addon_world_allowed()) return;
     using S = net::ConnectionState;
-    switch (conn_->state()) {
+    // A zone the server put us in while the add-on gate held the frame loads before the world is entered
+    // (app/zone_entry.h); a player still in the last zone (a gated zone change) leaves it first.
+    const S state = frame_connection_state(conn_->state(), conn_->zone_to_load_pending());
+    if (state != conn_->state()) player_ready_ = false;
+    switch (state) {
     case S::CharacterSelect: {
         // The rows are built again when the list or a character's classes change, not each frame.
         if (conn_->characters_serial() != characters_listed_serial_) {
@@ -1470,6 +1448,7 @@ void ClientApp::update_connection() {
             for (const auto& c : conn_->characters()) here |= c.name == name;
             if (here) {
                 note_entered_character(name);
+                box_entering_ = true;
                 conn_->enter_world(name);
             } else {
                 char_view_.status = {name + " is not on this account: choose a character.", true};

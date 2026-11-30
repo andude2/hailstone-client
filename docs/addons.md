@@ -86,7 +86,10 @@ login left it:
 
 **When files change.** A download is checked and unpacked on a worker thread. Its files move into place only at the
 login screen, with no login under way and no box set window running. Nothing runs at the login screen and plugins load
-from copies in `cache/plugins/`, so an install never changes a file under a running script or plugin. One downloaded
+from copies in `cache/plugins/`, so an install never changes a file under a running script or plugin. The moves of an
+install or a removal (one synced rename per file, twice) run on a thread of their own, so the screen keeps drawing:
+meanwhile the card says what is being installed or removed, Remove and the switches wait, and a login or a box set
+started then waits for the moves to finish before it goes on. Quitting waits for them too. One downloaded
 in the world waits for the next login screen, or the next start; it is not downloaded twice.
 
 The box set's other windows (started with `--box-child`) neither check, download nor install add-ons: the first
@@ -264,7 +267,7 @@ index repository's `tools/sign.sh`, `hailstone_sign sign`, with a `hailstone_sig
 
 ## Licence
 
-An add-on may use any licence, closed ones included. The client is GPL-2.0-or-later, but its plugin SDK (`sdk/`) is
+An add-on may use any licence, closed ones included. The client is GPL-2.0-only, but its plugin SDK (`sdk/`) is
 MIT. NOTICE.md's plugin and add-on exception covers plugins built against it, and scripts and UI packs that use the
 documented Lua interfaces. An add-on that copies the client's own code (outside `sdk/`) is covered by the GPL.
 
@@ -434,6 +437,8 @@ speaking, targeting), as the built-in ones do. It does not get what only `ui/mod
 - The login and server select screens are drawn by the built-in interface under it (its base, else Modern), so it
   never sees the typed or saved password, nor the add-on manager's installs, removals and approvals.
 - It cannot answer the server's compiled-plugin question, which the client draws itself.
+- It is not the player in the in-game browser: its pages are public sites only, in tabs and a cookie folder of their
+  own, and it cannot see or run code in the player's tabs (docs/browser.md "Who may open pages").
 
 An interface put in `ui/` by hand is treated the same way; the install card says so. Same-kind updates keep it, and an
 addon cannot change its kind in place.
@@ -540,7 +545,7 @@ Everything is checked before anything is written; any failure refuses the whole 
 | The name | not another add-on's, not already in `scripts/` or `plugins/`, not `config` for a script; see the note below |
 | The client | `min_client` against `release_version()`; a plugin, a tool or an upscaler needs a package for `update_platform()` |
 | The signature | unsigned add-ons are refused when `addons.allow_unsigned` is off |
-| The package | its size and SHA-256 against the manifest (a larger download is cut off at once) |
+| The package | its size and SHA-256 against the manifest (a larger download is cut off at once); the manifest's size at most what the kind may unpack to plus 16 MiB for the zip's headers, so a manifest cannot fill the disk |
 | The zip | `core/zip_read`: names that stay in the folder, the zip-bomb cut-off, CRC-32; at most 4096 files and 64 MiB (a script) or 512 MiB (a plugin, a tool or an upscaler) unpacked; no two names that differ only in case |
 | What it holds | what a server may send into the same folder; see the note below |
 | The Lua | every `.lua` compiles as text (`luaL_loadbufferx(..., "t")`, not run): syntax errors and precompiled chunks are refused at the install |
@@ -550,7 +555,8 @@ Everything is checked before anything is written; any failure refuses the whole 
 **The name.** Not another add-on's (any case), nor a folder or file already in `scripts/` or `plugins/` (by hand or
 with Hailstone), whichever kind the add-on is: a script never takes a plugin's name, nor a plugin a script's, since the
 player would not tell their windows apart. A script may not be named `config`. A `plugins/<name>/` that holds no
-library (only a plugin's leftover settings) is not taken: the install goes in beside those files.
+library (only a plugin's leftover settings) is not taken: the install goes in beside those files, and any of them the
+package replaces is kept aside (see Files).
 
 **What it holds.** No programs but a plugin's library, Lua only in a script or in a plugin's `ui/`, no hidden or
 device names.
@@ -586,7 +592,8 @@ addons/
   previous/<name>/ what an install or a removal is moving out, until it has finished
   journal.txt     an install's or a removal's moves, one a line, and a line once installed.txt is saved
   installed.prev.txt installed.txt as it was before an install or a removal rewrote it, until that has finished
-  kept-<time>/    what an undo found in previous/ that the journal did not name (never removed by the client)
+  kept-<time>/    what an undo found in previous/ that the journal did not name, and in kept-<time>/<name>/ the
+                  player's files an install replaced (never removed by the client)
   install.lock    held by the one Hailstone that unpacks, installs, removes or records add-ons in this folder
 scripts/<name>/   an installed script
 plugins/<name>/   an installed plugin
@@ -599,6 +606,9 @@ ui-addons/<addon>/ an installed interface add-on (its ui/<pack>/ folders, UI pac
   The player's other files there stay (a plugin's settings beside it, `host->config_dir`; notes), as do empty folders
   other than those the update emptied or where a file now goes. A folder that still holds the player's files stops the
   update.
+- **A file the add-on did not put there is never removed.** When an install or an update ships a file of the same
+  name as one already in the folder that no earlier version of the add-on shipped (a hand install's `MQ2Foo.ini`, say),
+  the add-on's file goes in and the player's is moved to `addons/kept-<time>/<name>/`, with a warning in the log.
 - **A removal** takes out the add-on's files and record. The player's files stay; the folder goes once empty.
 - **A cut-off install or removal** (the client died between moves) is undone at the next start from the journal.
 - **One Hailstone at a time** unpacks, installs, removes or writes `installed.txt` in a folder: each takes

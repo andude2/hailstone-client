@@ -1,7 +1,5 @@
 #include "game/world_state.h"
 
-#include "game/mechanics/remote_spawns.h"
-
 #include <cctype>
 #include <algorithm>
 #include <cmath>
@@ -12,9 +10,41 @@
 #include "core/worker_pool.h"
 #include "game/boats.h"
 #include "game/coords.h"
+#include "game/mechanics/anim_select.h"
+#include "game/mechanics/physics.h"
+#include "game/mechanics/regions.h"
+#include "game/mechanics/remote_spawns.h"
 #include "game/race_models.h"
+#include "game/spawn_animation.h"
 
 namespace hailstone::game {
+
+Spawn::AnimationMotion Spawn::animation_motion(bool allow_correction) const {
+    const AnimationMotion physical{stalled ? glm::vec3(0.0f) : velocity, stalled ? 0.0f : speed_run};
+    // Hailstone (a deliberate difference, docs/mechanics.md "Short movements by other players"): a brief tap can arrive
+    // as just a new position with zero motion. The original snaps the spawn there standing (unpack_physics @0x4ee6c0,
+    // Handle_OP_ClientUpdate @0x4b3d00 pick the clip from the update's speeds); here the correction the viewer sees
+    // plays a short step, while the packet's speeds still drive prediction, actions and footstep timing. The
+    // thresholds below are Hailstone's own.
+    const glm::vec2 drawn = display_correction_velocity;
+    if (!allow_correction || drawn == glm::vec2(0.0f) || is_npc || is_corpse || mount_id || rider_id || on_vehicle ||
+        stand_state != kStandStateStanding || (player_state & 0x20) || colliding_type == 6 ||
+        fly_mode != static_cast<std::uint8_t>(mechanics::FlyMode::Ground) ||
+        body_wet >= mechanics::kRegionWaterType || feet_wet >= mechanics::kRegionWaterType ||
+        physical.velocity.z != 0.0f || physical.speed_run != 0.0f ||
+        !mechanics::movement_still(physical.velocity.y, physical.velocity.x, 0.0f) ||
+        mechanics::movement_still(drawn.y, drawn.x, 0.0f)) {
+        return physical;
+    }
+    // A correction carries no walk/run input. Ask for a walk, and a backward walk only if clearly moving backward.
+    constexpr float kBackwardAlignment = 0.70710678f; // within 45 degrees of straight back
+    constexpr float kMaxWalkVelocity = 1.5f; // cap playback input as the correction first catches up
+    const glm::vec2 forward(mechanics::heading_cos(display_heading), mechanics::heading_sin(display_heading));
+    const float speed = glm::length(drawn);
+    const bool backward = glm::dot(forward, drawn) < -kBackwardAlignment * speed;
+    const float step_speed = std::min(speed, kMaxWalkVelocity);
+    return {glm::vec3(drawn * (step_speed / speed), 0.0f), backward ? -step_speed : 0.0f};
+}
 
 bool Spawn::has_property(std::uint32_t property) const {
     // A spawn built without a list (body_type alone) still answers for its body type; 0 is never a property.
@@ -124,6 +154,7 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
     // so the result is the same whichever thread steps it. The callbacks are told so (world_state.h).
     smooth_scratch.clear();
     for (auto& [id, s] : spawns) {
+        s.display_correction_velocity = glm::vec2(0.0f);
         if (id != player_id && id != controlled_id && is_vehicle_race(s.race, s.gender)) continue;
         // A spawn an update put on a vehicle's deck rides it (game/boats.h) until an update puts it elsewhere.
         if (id != player_id && id != controlled_id && !s.mount_id) {
@@ -257,12 +288,17 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
         // NaN fails it), so it recovers at the next good update.
         if (!s.display_valid || !(glm::distance(s.display_position, target) <= 50.0f) ||
             !std::isfinite(s.display_heading)) {
+            s.animate_position_correction = false;
             s.display_position = target;
             s.display_heading = s.heading;
             s.display_valid = true;
             return;
         }
-        s.display_position += (target - s.display_position) * k;
+        const glm::vec3 drawn_delta = (target - s.display_position) * k;
+        s.display_position += drawn_delta;
+        if (s.animate_position_correction && dt > 0.0f) {
+            s.display_correction_velocity = glm::vec2(drawn_delta) / (one * mechanics::kTicksPerMs);
+        }
         float dh = std::fmod(s.heading - s.display_heading + 768.0f, 512.0f) - 256.0f; // shortest way round
         s.display_heading = std::fmod(s.display_heading + dh * k + 512.0f, 512.0f);
     };

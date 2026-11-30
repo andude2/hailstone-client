@@ -310,12 +310,14 @@ void ClientApp::update_addons() {
     const std::filesystem::path data = platform::data_dir();
     const bool at_login = screen_ == Screen::Login;
     // Nothing of this folder runs now: the files can move.
-    if (addons_ && at_login && !login_view_.busy && !login_ && !conn_ && box_clients_.running() == 0 &&
-        addons_->has_ready())
-        addons_->install_ready();
-    // Each frame in the world too: only the serial, not a copy of the whole status (the index, the store).
+    // The moves run on the manager's mover thread; every login and box set start waits for them (wait_moves).
+    if (addons_ && at_login && !login_view_.busy && !login_view_.box_launching && !login_ && !conn_ &&
+        box_clients_.running() == 0 && addons_->has_ready())
+        addons_->start_install();
+    // Each frame in the world too: only the serial, not a copy of the whole status (the index, the store). Not while
+    // files move: the UI packs and ceilings are read again once they all have.
     const std::uint32_t serial = addons_ ? addons_->serial() : 0;
-    if (serial != addons_serial_ || addons_dirty_) {
+    if ((serial != addons_serial_ || addons_dirty_) && !(addons_ && addons_->moving())) {
         addons_serial_ = serial;
         upscaler_providers_.reset(); // an upscaler may have come or gone
         addons_dirty_ = false;
@@ -358,6 +360,7 @@ void ClientApp::update_addons() {
 
     ui::AddonsView& v = login_view_.addons;
     v.inspecting = st.inspecting;
+    v.moving = st.moving;
     // The manager's news when it has new news (the client's own messages, an unopened folder, stay till then).
     if (st.message_serial != addons_message_serial_) {
         addons_message_serial_ = st.message_serial;
@@ -677,8 +680,10 @@ void ClientApp::addons_login_action(ui::LoginAction action) {
             break;
         }
         std::string why;
-        const bool ok = addons_ ? addons_->remove(row->name, &why) : remove_addon(data, row->name, &why);
-        if (ok) {
+        if (addons_) {
+            // On the mover thread; the manager's message says how it went (and the list follows its serial).
+            if (!addons_->start_remove(row->name, &why)) v.status = {why, true};
+        } else if (remove_addon(data, row->name, &why)) {
             v.status = {row->name + " is removed.", false};
             addons_dirty_ = true;
         } else {
@@ -688,6 +693,10 @@ void ClientApp::addons_login_action(ui::LoginAction action) {
     }
     case A::AddonEnabled: {
         if (!row || row->group != "installed" || !row->managed) break;
+        if (addons_ && addons_->moving()) {
+            v.status = {"Add-ons are being installed or removed: switch it again in a moment.", true};
+            break;
+        }
         const bool ok = addons_ ? addons_->set_enabled(row->name, v.choice_on)
                                : set_addon_enabled(data, row->name, v.choice_on);
         if (ok) {

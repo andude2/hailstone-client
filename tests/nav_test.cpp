@@ -218,6 +218,24 @@ TEST_CASE("nav: a goal on a floor over the hall is reached by the way up, not by
     CHECK(cut.points.back().x < 41.0f);
 }
 
+TEST_CASE("nav: a ledge dropped off is not a way up: a goal on it from below ends on the floor, short of it") {
+    Scene s;
+    s.floor(0, 0, 60, 40, 0);
+    s.wall_box(5, 5, 20, 20, 0, 12); // only a drop joins its top to the floor
+    auto z = built(s);
+    nav::PathResult down = z->mesh().find_path({12, 12, 12}, {50, 30, 0});
+    REQUIRE(down.found());
+    CHECK_FALSE(down.partial);
+    // Up: the drop's link goes one way, so the ledge's top is not reachable and the end stays on the floor. Asked
+    // twice, the second from the index the first built.
+    for (int i = 0; i < 2; ++i) {
+        nav::PathResult up = z->mesh().find_path({50, 30, 0}, {12, 12, 12});
+        REQUIRE(up.found());
+        CHECK(up.partial);
+        CHECK(up.points.back().z < 1.0f);
+    }
+}
+
 TEST_CASE("nav: a swimmer aims a little on along the path, at its height there") {
     nav::PathFollower f;
     // A floor path under water: down a slope from (0, 0, 0) to (20, 0, -10), then flat to (40, 0, -10), then straight

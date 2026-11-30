@@ -356,7 +356,11 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::BrowseGameFolder:
             login_.status = {"Demo: the game files are not changed here.", false};
             break;
-        case ui::LoginAction::LoginBox:
+        case ui::LoginAction::BoxSetsChanged:
+        case ui::LoginAction::BoxPlay:
+        case ui::LoginAction::BoxCopy:
+        case ui::LoginAction::BoxCopyUndo:
+        case ui::LoginAction::BoxPasswords:
         case ui::LoginAction::LoginBoxHeadless:
         case ui::LoginAction::LoginWithCrew:
         case ui::LoginAction::LaunchCrew:

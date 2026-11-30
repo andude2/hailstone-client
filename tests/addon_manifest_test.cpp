@@ -438,3 +438,25 @@ TEST_CASE("addon_manifest: requires and wants name other add-ons") {
     signed_text.replace(signed_text.find("requires buffcore"), 17, "requires buffcorf");
     CHECK_FALSE(parse_addon_manifest(signed_text));
 }
+
+TEST_CASE("addon_manifest: a package no larger than its kind unpacks to, plus its headers") {
+    auto script = [](std::uint64_t size) {
+        return "hailstone-addon 1\nname autoloot\nkind script\nversion 1.0.0\ncaps read\npackage any " +
+               std::to_string(size) + " " + kHash + " a.zip\n";
+    };
+    auto plugin = [](std::uint64_t size) {
+        return "hailstone-addon 1\nname MQ2Hud\nkind plugin\nversion 1.0.0\ncaps read\npackage linux-x64 " +
+               std::to_string(size) + " " + kHash + " a.zip\n";
+    };
+    std::string why;
+    CHECK(parse_addon_manifest(script(addon_max_package(AddonKind::Script)), &why));
+    CHECK_FALSE(parse_addon_manifest(script(addon_max_package(AddonKind::Script) + 1), &why));
+    CHECK(why.find("too large") != std::string::npos);
+    // The download stops only at the size the manifest gives: a terabyte is refused before anything is fetched.
+    CHECK_FALSE(parse_addon_manifest(script(999999999999ull), &why));
+    CHECK(parse_addon_manifest(plugin(addon_max_package(AddonKind::Plugin)), &why));
+    CHECK_FALSE(parse_addon_manifest(plugin(addon_max_package(AddonKind::Plugin) + 1), &why));
+    CHECK(addon_max_package(AddonKind::Ui) == addon_max_package(AddonKind::Script));
+    CHECK(addon_max_package(AddonKind::Tool) == addon_max_package(AddonKind::Plugin));
+    CHECK(addon_max_package(AddonKind::Upscaler) == addon_max_package(AddonKind::Plugin));
+}

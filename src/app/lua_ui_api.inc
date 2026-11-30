@@ -57,6 +57,7 @@ UI_METHOD("GaugeValues", "character", "GaugeValues", 0)
 UI_METHOD("Label", "character", "Label", 0)
 UI_METHOD("Money", "character", "Money", 0)
 UI_METHOD("Name", "character", "Name", 0)
+UI_METHOD("PulsingSong", "character", "PulsingSong", 0)
 UI_METHOD("CharacterStats", "character", "Stats", 0)
 UI_METHOD("WhoResults", "character", "WhoResults", 0)
 
@@ -334,6 +335,8 @@ UI_METHOD("PluginOptions", "plugins", "Options", 0)
 UI_METHOD("SetPluginOption", "plugins", "SetOption", 0)
 
 // pregame
+UI_METHOD("BoxLaunch", "pregame", "BoxLaunch", 0)
+UI_METHOD("BoxLaunchDo", "pregame", "BoxLaunchDo", 0)
 UI_METHOD("CharacterCreate", "pregame", "CharacterCreate", 0)
 UI_METHOD("CharacterCreateDo", "pregame", "CharacterCreateDo", 0)
 UI_METHOD("CharacterCreateHelp", "pregame", "CharacterCreateHelp", 0)

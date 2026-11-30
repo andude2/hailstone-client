@@ -5,6 +5,77 @@
 
 #include "ui_pack_session.h"
 
+TEST_CASE("UI packs: hotbar cooldown labels switch from minutes to rounded hours") {
+    const auto ui_source = fs::path(__FILE__).parent_path().parent_path() / "ui";
+    constexpr std::pair<int, std::string_view> cases[] = {
+        {999, ""}, {1000, "1"}, {59'000, "59"}, {60'001, "2m"},
+        {7'199'999, "120m"}, {7'200'000, "2h"}, {8'999'999, "2h"}, {9'000'000, "3h"},
+        {1341 * 60'000, "22h"}, {1394 * 60'000, "23h"},
+    };
+    for (const auto& [pack, entry, screen, window_name] : {
+             std::tuple{"modern", "hotbuttons.lua", "HotButtonWnd", "Hotbuttons###modern.HotButtonWnd"},
+             std::tuple{"gamepad", "hotbars.lua", "HotButtonWnd2", "Hot Bar 2"},
+             std::tuple{"gamepad", "crossbar.lua", "HotButtonWnd", "Cross Hotbar"}}) {
+        CAPTURE(std::string_view(entry));
+        test::ScratchDir scratch("ui_pack_hotbar_cooldown_labels");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(ui_source / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        Config gamepad_config;
+        app::Gamepad gamepad(gamepad_config, {});
+        Session s(dir, pack);
+        s.host.gamepad = &gamepad;
+        s.lua.set_entry_scripts({entry});
+        REQUIRE(s.lua.set_setting("hud.pos.HotButtonWnd", "160,230"));
+        s.api.show(screen, true);
+        auto* lua = s.lua.state();
+        lua_pushstring(lua, screen);
+        lua_setglobal(lua, "cooldownScreen");
+        const auto setup = luaL_dostring(lua, R"lua(
+            cooldownLeft, cooldownLabel = 0, ''
+            local info, setting, draw = hs.HotButtonInfo, hs.HotBarSetting, ui.DrawText
+            hs.HotButtonInfo = function(window, id, ...)
+                local value = info(window, id, ...)
+                if window == cooldownScreen and id == 'HB_Button1' then
+                    value.kind, value.label, value.cooldown, value.left = 'item', '', 0.5, cooldownLeft
+                end
+                return value
+            end
+            hs.HotBarSetting = function(bar, name)
+                if name == 'ShowSpinner' then return false end
+                return setting(bar, name)
+            end
+            ui.DrawText = function(x, y, r, g, b, a, text, ...)
+                if text:match('^%d') then cooldownLabel = text end
+                return draw(x, y, r, g, b, a, text, ...)
+            end
+        )lua");
+        INFO((setup == LUA_OK ? "" : lua_tostring(lua, -1)));
+        REQUIRE(setup == LUA_OK);
+        s.frames(3);
+        const auto* window = ImGui::FindWindowByName(window_name);
+        REQUIRE(window);
+        REQUIRE(window->Active);
+        for (const auto& [remaining, label] : cases) {
+            CAPTURE(remaining);
+            lua_pushinteger(lua, remaining);
+            lua_setglobal(lua, "cooldownLeft");
+            lua_pushliteral(lua, "");
+            lua_setglobal(lua, "cooldownLabel");
+            s.frames(1);
+            lua_getglobal(lua, "cooldownLabel");
+            REQUIRE(lua_isstring(lua, -1));
+            CHECK(std::string_view(lua_tostring(lua, -1)) == label);
+            lua_pop(lua, 1);
+        }
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}
+
 TEST_CASE("UI packs (modern): live hotbar resize settles with a stationary pointer and preserves layout ownership") {
     const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
     test::ScratchDir scratch("ui_pack_hotbar_live_resize");
@@ -1638,11 +1709,40 @@ end
             ImGui::GetIO().AddMouseButtonEvent(1, false);
             s.frames(1);
         };
+        auto pressLeft = [&](ImVec2 at) {
+            auto& io = ImGui::GetIO();
+            io.AddMousePosEvent(at.x, at.y);
+            io.AddMouseButtonEvent(0, true);
+            s.frames(1);
+        };
+        auto hover = [&](ImVec2 at) {
+            ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+            s.frames(1);
+        };
+        auto releaseLeft = [&] {
+            ImGui::GetIO().AddMouseButtonEvent(0, false);
+            s.frames(1);
+        };
         auto closeMenu = [&] {
             ImGui::ClosePopupsExceptModals();
             s.frames(1);
             run("menuPick, menuPicked, menuLabels = nil, nil, {}");
         };
+        // Alt + left click shows the buff's spell display, not its menu
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, true);
+        hover(centre("targetIcon")); // the icon's hit box is under the frame's own: hover it before the click
+        pressLeft(centre("targetIcon"));
+        CHECK(run("return tostring(shownSpell)") == "11");
+        releaseLeft();
+        hover(centre("petIcon"));
+        pressLeft(centre("petIcon"));
+        CHECK(run("return tostring(shownSpell)") == "11");
+        releaseLeft();
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, false);
+        CHECK(run("return tostring(next(menuLabels) == nil)") == "true");
+        // back off the icons, so the first-hover clicks below start as they did
+        ImGui::GetIO().AddMousePosEvent(-1000, -1000);
+        s.frames(2);
         // the target's buff: Spell Info, and the frame's menu stays shut
         run("menuPick = 'Spell Info'");
         press(centre("targetIcon"));
@@ -1730,6 +1830,8 @@ TEST_CASE("UI packs (modern): buff tray options preserve the default layout and 
         run(R"lua(
 hs.ShowWindow('BuffWindow', true)
 hs.ShowWindow('ShortDurationBuffWindow', true)
+shownSpell = nil
+hs.ShowSpell = function(id) shownSpell = id end
 ui.SetSetting('hud.pos.BuffWindow', '600,160')
 ui.SetSetting('hud.pos.ShortDurationBuffWindow', '600,480')
 ui.SetSetting('hud.perRow.BuffWindow', 3)
@@ -1838,6 +1940,17 @@ return tostring(pitch == 38 and a[3] - a[1] == 34 and b[1] - c[1] == pitch and a
   and d[3] - d[1] == 26 and d[1] - e[1] == 30 and d[2] == e[2])
 )lua") == "true");
         CHECK(title() == "Spirit of Wolf");
+        // Alt + left click on an icon shows its spell display, without opening the buff menu
+        run("shownSpell, menuRows = nil, {}");
+        point_at_buff();
+        io.AddKeyEvent(ImGuiMod_Alt, true);
+        io.AddMouseButtonEvent(0, true);
+        s.frames(1);
+        io.AddMouseButtonEvent(0, false);
+        io.AddKeyEvent(ImGuiMod_Alt, false);
+        s.frames(2);
+        CHECK(run("return tostring(shownSpell)") == "11");
+        CHECK(run("return tostring(next(menuRows) == nil)") == "true");
         CHECK(run(R"lua(
 local buffs, songs = trayText.BuffWindow, trayText.ShortDurationBuffWindow
 return tostring(buffs['1m'] and songs['1m'] and not buffs['Spirit of Wolf'] and not songs['Chorus of the Singing Grove']

@@ -112,6 +112,8 @@ AddonManager::AddonManager(AddonsEnv env) : env_(std::move(env)) {
 }
 
 AddonManager::~AddonManager() {
+    // An install or a removal under way is finished, not cut off (the journal would undo it at the next start).
+    wait_moves();
     {
         std::lock_guard lock(mutex_);
         stop_ = true;
@@ -926,12 +928,17 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
 }
 
 void AddonManager::set_auto_update(std::string_view name, bool on) {
+    if (moving()) {
+        say("Add-ons are being installed or removed: switch auto-update again in a moment", true);
+        return;
+    }
     if (!set_addon_auto_update(env_.data_dir, name, on)) return;
     Changing lock(*this);
     if (AddonStatus* r = row(name)) r->addon.auto_update = on;
 }
 
 bool AddonManager::set_enabled(std::string_view name, bool on) {
+    if (moving()) return false;
     if (!set_addon_enabled(env_.data_dir, name, on)) return false;
     Changing lock(*this);
     if (AddonStatus* r = row(name)) r->addon.enabled = on;
@@ -940,6 +947,14 @@ bool AddonManager::set_enabled(std::string_view name, bool on) {
 }
 
 bool AddonManager::remove(std::string_view name, std::string* error) {
+    if (moving()) {
+        if (error) *error = "add-ons are being installed or removed: wait a moment";
+        return false;
+    }
+    return remove_now(name, error);
+}
+
+bool AddonManager::remove_now(std::string_view name, std::string* error) {
     {
         Changing lock(*this);
         const AddonStatus* r = row(name);
@@ -969,6 +984,69 @@ bool AddonManager::remove(std::string_view name, std::string* error) {
 bool AddonManager::has_ready() const {
     std::lock_guard lock(mutex_);
     return !staged_.empty();
+}
+
+bool AddonManager::start_moving_locked(std::function<void()> job) {
+    if (status_.moving) return false;
+    // The last mover set moving false as its last step under the lock: what is left of it ends at once.
+    if (mover_.joinable()) mover_.join();
+    status_.moving = true;
+    mover_ = std::thread([this, job = std::move(job)] {
+        platform::CrashStack crash_stack;
+        if (env_.on_move) env_.on_move();
+        job();
+        {
+            Changing lock(*this);
+            status_.moving = false;
+        }
+        moved_.notify_all();
+    });
+    return true;
+}
+
+bool AddonManager::start_install() {
+    Changing lock(*this);
+    if (staged_.empty()) return false;
+    std::string names;
+    for (const auto& st : staged_) names += (names.empty() ? "" : ", ") + st.addon.name;
+    if (!start_moving_locked([this] { install_ready(); })) return false;
+    status_.message = "Installing " + names + "...";
+    status_.message_error = false;
+    ++status_.message_serial;
+    return true;
+}
+
+bool AddonManager::start_remove(std::string name, std::string* error) {
+    Changing lock(*this);
+    const AddonStatus* r = row(name);
+    if (r && (r->state == AddonState::Downloading || r->state == AddonState::Checking)) {
+        if (error) *error = r->addon.name + " is being downloaded: wait a moment";
+        return false;
+    }
+    if (status_.moving) {
+        if (error) *error = "add-ons are being installed or removed: wait a moment";
+        return false;
+    }
+    start_moving_locked([this, name] {
+        std::string why;
+        if (!remove_now(name, &why)) say(name + " was not removed: " + why, true);
+    });
+    status_.message = "Removing " + name + "...";
+    status_.message_error = false;
+    ++status_.message_serial;
+    return true;
+}
+
+bool AddonManager::moving() const {
+    std::lock_guard lock(mutex_);
+    return status_.moving;
+}
+
+void AddonManager::wait_moves() {
+    std::unique_lock lock(mutex_);
+    moved_.wait(lock, [this] { return !status_.moving; });
+    // (the mover's last step was under the lock: joining it now waits for no work)
+    if (mover_.joinable()) mover_.join();
 }
 
 std::vector<std::string> AddonManager::install_ready() {

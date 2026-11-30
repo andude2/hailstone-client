@@ -152,9 +152,8 @@ function M.tile(tile, info, bar, x, y, size, s, key, rangeCue, showEmpty)
     local top = y + size * info.cooldown
     ui.DrawRectFilled(x, top, x1, y1, 0, 0, 0, 0.55, radius)
     ui.DrawLine(x, top, x1, top, C.accent[1], C.accent[2], C.accent[3], 0.8, 1.5 * s)
-    if info.left >= 1000 then
-      local secs = (info.left + 999) // 1000
-      local text = secs >= 60 and string.format("%dm", (secs + 59) // 60) or tostring(secs)
+    local text = T.CooldownText(info.left)
+    if text then
       if stack then ui.PushClipRect(x, y, x1, textBottom, true) end
       T.Text(x + size / 2, y + (textBottom - y) / 2 - 7 * s, text, C.text, T.font.small, "center")
       if stack then ui.PopClipRect() end

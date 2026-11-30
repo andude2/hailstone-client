@@ -227,6 +227,50 @@ TEST_CASE("item use: /useitem by name, by whole name in quotes, or by item id (M
     CHECK(request_slot(4) == (13u | 0xffffu << 16));
 }
 
+// MQ's UseItemCmd sends Cmd_useitem the found item's top slot and its index one level down; Cmd_useitem takes the
+// index only for a bag, so an augment is used through the item it is in, and EQEmu casts the augment's click.
+TEST_CASE("item use: /useitem on an augment uses the item it is in (MacroQuest's UseItemCmd)") {
+    Item charm = make_item(1010, "Test Charm", 0);
+    BagItem emblem;
+    emblem.index = 0; // socket 1
+    emblem.item = make_item(1011, "Wayfarers Brotherhood Emblem", 0);
+    charm.contents.push_back(emblem);
+    Item bag = make_item(1012, "Backpack", 26);
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    BagItem ring;
+    ring.index = 1;
+    ring.item = make_item(1013, "Spare Ring", 26);
+    BagItem stone;
+    stone.index = 2; // socket 3
+    stone.item = make_item(1014, "Bagged Aug Stone", 26);
+    ring.item.contents.push_back(stone);
+    bag.contents.push_back(ring);
+    Rig rig(with_items({charm, bag}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    drain_chat(conn);
+    auto request_slot = [&](int n) {
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ItemVerifyRequest) == n; }));
+        return u32_at(*last_of(rig.server.zone_log, Op::ItemVerifyRequest), 4);
+    };
+    auto clear_pending = [&](const ItemSlot& s) { conn.receive_zone_packet_for_test(encode(ItemVerifyReply{s, -1, 0})); };
+    // The augment in the worn charm, by its whole name: the charm's slot (0), no bag index.
+    conn.send_command("/useitem \"Wayfarers Brotherhood Emblem\"");
+    CHECK(request_slot(1) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    // By part of its name and by its id: the same.
+    conn.send_command("/useitem wayfarers");
+    CHECK(request_slot(2) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    conn.send_command("/useitem 1011");
+    CHECK(request_slot(3) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    // An augment in an item in a bag: that item (bag slot 26, index 1).
+    conn.send_command("/useitem \"Bagged Aug Stone\"");
+    CHECK(request_slot(4) == (26u | 1u << 16));
+}
+
 TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyPoison)") {
     Item poison = make_item(14001, "Spider Venom", 25, 5);
     poison.item_type = kItemTypePoison;

@@ -1901,8 +1901,8 @@ TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewpo
             REQUIRE(window);
             CHECK(ImRect(0, 0, s.display_size.x, s.display_size.y).Contains(window->Rect()));
         };
-        // One card at a time under the top bar: the sign-in card, or the add-ons in its place. The bar's Add-ons
-        // button counts what waits there (the four suggestions).
+        // The sign-in card under the top bar, the add-ons beside it on a wide screen and in its place on a narrow one.
+        // The bar's Add-ons button counts what waits there (the four suggestions).
         constexpr char login_key[] = "###modern.pregame.login";
         constexpr char bar_key[] = "###modern.pregame.login.bar";
         constexpr char addons_key[] = "###modern.pregame.login.addons";
@@ -1916,8 +1916,12 @@ TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewpo
         REQUIRE(login.addons.open);
         auto* addons = active(addons_key);
         fits(addons);
-        CHECK(addons->Rect().GetCenter().x == doctest::Approx(640.0f).epsilon(0.003));
-        CHECK_FALSE(active(login_key));
+        auto* beside = active(login_key);
+        fits(beside);
+        CHECK(beside->Rect().Max.x < addons->Pos.x);
+        CHECK(beside->Pos.y == addons->Pos.y);
+        CHECK((beside->Pos.x + addons->Rect().Max.x) / 2 == doctest::Approx(640.0f).epsilon(0.003));
+        CHECK(active(bar_key)->Rect().Max.y <= addons->Pos.y);
         CHECK(button_rect("Close").Max.y <= addons->Pos.y + 112);
         click("Close");
         CHECK_FALSE(login.addons.open);
@@ -1939,6 +1943,7 @@ TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewpo
         s.frames(4);
         addons = active(addons_key);
         fits(addons);
+        CHECK_FALSE(active(login_key)); // (too narrow for both)
         CHECK(addons->ScrollbarY);
         CHECK(button_rect("Close").Max.y <= addons->Pos.y + 112);
         click("Close");
@@ -1955,6 +1960,7 @@ TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewpo
         click(addons_button);
         REQUIRE(login.addons.open);
         fits(active(addons_key));
+        CHECK_FALSE(active(login_key));
         click("Close");
         CHECK_FALSE(login.addons.open);
 
@@ -1963,8 +1969,23 @@ TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewpo
         click(addons_button);
         addons = active(addons_key);
         fits(addons);
-        CHECK(addons->Rect().GetCenter().x == doctest::Approx(950.0f).epsilon(0.003));
-        CHECK_FALSE(active(login_key));
+        beside = active(login_key);
+        fits(beside);
+        CHECK(beside->Rect().Max.x < addons->Pos.x);
+        CHECK((beside->Pos.x + addons->Rect().Max.x) / 2 == doctest::Approx(950.0f).epsilon(0.003));
+
+        // What's new is a panel too, beside the sign-in card rather than a popup over it.
+        click("Close");
+        login.release_notes = {"A thing that changed"};
+        REQUIRE(luaL_dostring(s.lua.state(), "ui.SetSetting('test.whatsnew', '1')") == LUA_OK);
+        s.frames(4);
+        auto* notes = active("###modern.pregame.login.notes");
+        fits(notes);
+        beside = active(login_key);
+        fits(beside);
+        CHECK_FALSE(beside->Rect().Overlaps(notes->Rect()));
+        click("Close");
+        CHECK_FALSE(active("###modern.pregame.login.notes"));
     }
     ImGui::DestroyContext(ctx);
 }

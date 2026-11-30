@@ -88,4 +88,13 @@ void remove_required_tlos(const std::vector<std::string>& required, std::vector<
 // The package for `platform` ("any" for a script or UI pack), or null.
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform);
 
+// All of an add-on's files, unpacked, at most: a script's or UI pack's, and a plugin's, tool's or upscaler's.
+inline constexpr std::uint64_t kAddonMaxScriptBytes = 64ull * 1024 * 1024;
+inline constexpr std::uint64_t kAddonMaxPluginBytes = 512ull * 1024 * 1024;
+std::uint64_t addon_max_unpacked(AddonKind kind);
+// The largest package file a manifest of this kind may name: what it unpacks to at most, plus room for the zip's
+// headers (a stored file is no smaller in the zip). The download stops at the size the manifest gives, so this is
+// what keeps a manifest from filling the disk.
+std::uint64_t addon_max_package(AddonKind kind);
+
 } // namespace hailstone

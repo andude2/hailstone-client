@@ -194,6 +194,7 @@ the clean name.
 | `Mezzed`, `Charmed`, `Feared`, `Rooted`, `Snared`, `Slowed`, `Silenced`, `Poisoned`, `Diseased`, `Cursed`, `Corrupted` | `buff` | the buff that puts it in that state; NULL when none does (below) |
 | `Aggressive` | bool | its PlayerState has 4 or 8, as MQ tests it |
 | `Primary`, `Secondary` | int | the model number of what it holds in the primary and secondary hand |
+| `Equipment[slot]` | int | the model number worn in a slot, 0 when bare: `head`, `chest`, `arms`, `wrists`, `hands`, `legs`, `feet`, `primary`, `offhand`, or 0..8; NULL for another slot |
 | `Body` | `body` | its body type, by name (`Humanoid`, `Undead`, ...) |
 | `Mount` | `spawn` | the mount it rides; NULL when none |
 
@@ -1390,7 +1391,7 @@ achievement and reward-selection APIs.
 | ShowSpell | (id [, temporary]) → — | Open the spell display window | commands |
 | SpellDetails | (id) → title, stml \| nil | Spell display text | — |
 | DisplaySpellId | (n) → spellId\|nil | Spell id of the nth open spell display (1-based) | — |
-| DisplayItemData | (n) → {id, icon, name, lore, value, stackCount, damage, delay, itemType, favor, scrollSpell, focusSpell, procSpell, wornSpell, clickSpell} \| nil | nth open item display's data (`stack_count` and `item_type` are kept too); the spell fields are its effects' spell IDs, 0 for none | — |
+| DisplayItemData | (n) → {id, icon, name, lore, value, stackCount, damage, delay, itemType, favor, scrollSpell, focusSpell, procSpell, procRate, procLevel, wornSpell, clickSpell} \| nil | nth open item display's data (`stack_count` and `item_type` are kept too); the spell fields are its effects' spell IDs, 0 for none; `procRate` is the proc's rate modifier and `procLevel` the level it needs to proc, both 0 without a proc | — |
 | SpellSets | () → {{name, inUse, spells={id\|-1 ×12}} ×10} | Spell sets | — |
 | SaveSpellSet | (name [, spells]) → n\|nil | Save the gems (or the given spells) as a set | commands |
 | EditSpellSet | (n, name, spells) → n\|nil | Rename a set and replace its spells | commands |

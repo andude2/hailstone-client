@@ -37,6 +37,8 @@
 //   /probelootact open <corpse> | item <slot> <auto> | itemshift <slot> <auto> <shift> <ctrl> | all | end | confirm
 //   <yes>  the loot actions by their return; /probefreeinv  free_inventory_slots; /probecanloot <corpse>
 //   can_loot_corpse; /probeinventoryrows  inventory_rows: the total, then the first three rows
+//   /probedecal  what its world_frame hook saw (frames, the DECALS bit, the submit_decal callback, the decal it
+//   submitted there), and the kept callback called again outside the hook
 //   /<name>buf ... (the plugin's own name, lower case, so two copies loaded at once each have theirs): the bulk
 //   buffer, acquire_bulk_buffer / release_bulk_buffer; see probe_buffer
 // Built again with HAILSTONE_PROBE_THROW_INIT (HostProbeThrow): InitializePlugin registers a command and a TLO, then
@@ -430,9 +432,11 @@ void probe_spawns(void*, const char* args) {
         }
         at += rd.position();
 
-        WriteChatf("[Probe] spawn %d: level %d, class %d, race %d, hp %d%%, con %d, name %s, type %s, dead %d",
-            rec->id, rec->level, rec->classID, rec->raceID, rec->pctHPs, rec->conColorID, name.c_str(),
-            type.c_str(), (rec->flags & HS_BULK_SPAWN_DEAD) != 0 ? 1 : 0);
+        WriteChatf("[Probe] spawn %d: level %d, class %d, race %d, hp %d%%, con %d, name %s, type %s", rec->id,
+            rec->level, rec->classID, rec->raceID, rec->pctHPs, rec->conColorID, name.c_str(), type.c_str());
+        WriteChatf("[Probe] spawn %d posture: dead %d, feigning %d, standing %d", rec->id,
+            (rec->flags & HS_BULK_SPAWN_DEAD) ? 1 : 0, (rec->flags & HS_BULK_SPAWN_FEIGNING) ? 1 : 0,
+            (rec->flags & HS_BULK_SPAWN_STANDING) ? 1 : 0);
     }
     WriteChatf("[Probe] spawns %u, player %.2f %.2f %.2f, %zu bytes left", header->spawnCount,
         header->playerX, header->playerY, header->playerZ, size - at);
@@ -892,6 +896,56 @@ void probe_world_placement(void*, const char* args) {
     const int result = host->world_placement_get(host->host, &value);
     WriteChatf("[Probe] placement: %u %d %u %u %u", capabilities, result, value.status,
                value.zone_id, value.instance_id);
+}
+// The world_frame hook: keeps the frame's decal callback, if offered, and submits one decal inside the hook.
+// /probedecal reports what it saw and calls the kept callback again, now outside any hook.
+struct ProbeWorld {
+    int frames = 0;
+    std::uint32_t capabilities = 0;
+    int (*decal)(void*, const HailstoneWorldDecal*) = nullptr;
+    HailstoneWorldDecal last{};
+    int in_hook = -1;
+} probe_world_state;
+HailstoneWorldDecal probe_decal_for(std::uint64_t frame, std::uint32_t epoch, std::uint64_t tag) {
+    HailstoneWorldDecal out{};
+    out.size = sizeof(out);
+    out.frame = frame;
+    out.epoch = epoch;
+    out.tag = tag;
+    out.revision = 1;
+    out.shape = HAILSTONE_WORLD_DECAL_CIRCLE;
+    out.flags = HAILSTONE_WORLD_DECAL_FILL;
+    out.forward[0] = 1.0f;
+    out.radius = 10.0f;
+    out.min_z = -2.0f;
+    out.max_z = 2.0f;
+    out.fill[0] = 1.0f;
+    out.fill[3] = 0.5f;
+    return out;
+}
+void probe_world_frame(const HailstoneWorldFrame* frame) {
+    auto& w = probe_world_state;
+    ++w.frames;
+    w.capabilities = frame->capabilities;
+    w.decal = nullptr;
+    w.in_hook = -1;
+    if ((frame->capabilities & HAILSTONE_WORLD_DECALS) &&
+        frame->size >= offsetof(HailstoneWorldFrame, submit_decal) + sizeof(frame->submit_decal) && frame->submit_decal) {
+        w.decal = frame->submit_decal;
+        w.last = probe_decal_for(frame->frame, frame->epoch, 10);
+        w.in_hook = w.decal(host->host, &w.last);
+    }
+}
+void probe_decal(void*, const char*) {
+    auto& w = probe_world_state;
+    int outside = -1;
+    if (w.decal) {
+        // Another tag, so only the hook rule can refuse it.
+        const auto again = probe_decal_for(w.last.frame, w.last.epoch, 11);
+        outside = w.decal(host->host, &again);
+    }
+    WriteChatf("[Probe] decal: %d %d %d %d %d", w.frames, (w.capabilities & HAILSTONE_WORLD_DECALS) ? 1 : 0,
+               w.decal ? 1 : 0, w.in_hook, outside);
 }
 void probe_map(void*, const char* args) {
     HailstoneMapPolicy policy;
@@ -1478,6 +1532,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probebinary", probe_binary, nullptr);
     AddCommand("/probebinarythread", probe_binary_thread, nullptr);
     AddCommand("/probeworldplacement", probe_world_placement, nullptr);
+    AddCommand("/probedecal", probe_decal, nullptr);
     AddCommand("/probedecode", probe_decode, nullptr);
     AddCommand("/probeservices", probe_services, nullptr);
     AddCommand("/probeselectraid", probe_select, nullptr);
@@ -1533,6 +1588,7 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probebinary");
     RemoveCommand("/probebinarythread");
     RemoveCommand("/probeworldplacement");
+    RemoveCommand("/probedecal");
     RemoveCommand("/probedecode");
     RemoveCommand("/probeservices");
     RemoveCommand("/probeselectraid");
@@ -1565,5 +1621,6 @@ HAILSTONE_API const HailstoneHooks* hailstone_plugin_hooks(void) {
     hooks.map_spawn = map_spawn;
     hooks.map_policy = map_policy;
     hooks.item_description_append = probe_item_description;
+    hooks.world_frame = probe_world_frame;
     return &hooks;
 }

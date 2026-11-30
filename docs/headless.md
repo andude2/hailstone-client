@@ -153,8 +153,8 @@ supervisor's own started/ended/relaunch lines.
 When `hailstone_headless` sits beside `hailstone`, the graphical login screen
 can launch headless crews directly without a separate script:
 
-- **Box set headless:** the Box Set card offers **Log in box set headless**,
-  which logs the selected (or first) ticked account into the graphical window
+- **Box set headless:** the Box set card offers **Play box set headless**,
+  under its **Play** button. It logs the selected (or first) ticked account into the graphical window
   and starts `hailstone_headless --quiet --crew <data_dir>/run/box-crew.ini`
   for the remaining ticked accounts (inheriting `plugins.autoload` with
   `observe=1`, `interact=1`, `control=1`, `stagger=3`; `headless.stagger` and

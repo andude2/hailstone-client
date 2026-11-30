@@ -145,6 +145,15 @@ void remove_required_tlos(const std::vector<std::string>& required, std::vector<
     std::erase_if(suggested, [&](const std::string& root) { return required_roots.contains(root); });
 }
 
+std::uint64_t addon_max_unpacked(AddonKind kind) {
+    return kind == AddonKind::Script || kind == AddonKind::Ui ? kAddonMaxScriptBytes : kAddonMaxPluginBytes;
+}
+
+std::uint64_t addon_max_package(AddonKind kind) {
+    // 16 MiB covers the local and central headers of the most files a package may hold, with long names.
+    return addon_max_unpacked(kind) + 16ull * 1024 * 1024;
+}
+
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform) {
     for (const auto& p : manifest.packages)
         if (p.platform == platform) return &p;
@@ -292,6 +301,7 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             return fail(error, "a tool's packages are each for one platform (package linux-x64 ...)");
         if (m.kind == AddonKind::Upscaler && p.platform == "any")
             return fail(error, "an upscaler's packages are each for one platform (package windows-x64 ...)");
+        if (p.size > addon_max_package(m.kind)) return fail(error, "the add-on's package is too large");
     }
     // A tool is a program of its own, and an upscaler sees only the frames it upscales: the client grants neither
     // anything to ask for.

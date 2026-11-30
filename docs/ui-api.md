@@ -534,6 +534,8 @@ server's. Flat `hs` bindings use the same guarded closures as the namespaced met
 
 API 1.13 adds:
 
+- `procRate` and `procLevel` on `hs.DisplayItemData(n)`'s record: the proc's rate modifier (signed) and the level the
+  wearer needs for it to proc, both 0 without a proc.
 - `hs.UI.character.GaugeValues(eqType[, petIndex[, requestExact]])` (flat `hs.GaugeValues`): a group member's HP,
   mana or endurance, or a pet's HP, as `current, maximum, percent`, each nil when the server sent no such reading.
 - `hs.UI.chat.Timestamps(slot)` and `hs.UI.chat.SetTimestamps(slot, format)` (flat `hs.ChatTimestamps` and
@@ -579,6 +581,10 @@ API 1.13 adds:
   bar's settings are read from changes: the pack's settings (`ui.SetSetting`, a character's file loaded), the
   character's UI.ini and the paging rules. A pack that keeps what it read reads again only when it changed; a bar's
   shown state is the window's own and is not counted.
+- `hs.UI.character.PulsingSong()` (flat `hs.PulsingSong`), a Hailstone extension: `spellId, name` for the local
+  bard's repeating song after the initial cast, or nil during the initial cast, after the song ends and outside the
+  zone. The spell-bar refresh confirms that the song pulses; when the server sends none, the client goes by the cast
+  ETA for an eligible song it still tracks.
 
 Check `API.version.minor >= 13` (or feature-check the method) before relying on them.
 

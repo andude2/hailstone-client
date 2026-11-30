@@ -1,9 +1,10 @@
 -- Item slots in the modern style: an icon tile with the stack count, a quick tooltip, and the game's slot logic
 -- (the same clicks classic's slots deliver): left click picks up, drops or swaps (Shift: the whole stack, Ctrl:
 -- one), a quick right click uses the item (inspect, open a bag, cast a clicky), holding the right button shows the
--- item's display until it is let go. A slot of the character's own (opts.held) takes its left click on the release,
--- as the game's CInvSlot::HandleLButtonUp does: holding the left button on it half a second (HandleLButtonHeld), or
--- dragging off it, puts a hotbutton for it on the cursor instead ("leftheld"), to be let go of over a hot bar.
+-- item's display until it is let go. Alt + left click shows the item's display too, without picking it up. A slot
+-- of the character's own (opts.held) takes its left click on the release, as the game's CInvSlot::HandleLButtonUp
+-- does: holding the left button on it half a second (HandleLButtonHeld), or dragging off it, puts a hotbutton for
+-- it on the cursor instead ("leftheld"), to be let go of over a hot bar.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local tools = dofile("lib/itemtools.lua")
@@ -148,9 +149,10 @@ end
 
 -- items.Slot(id, x, y, size, s, item, placeholder, where, onClick [, opts])
 --   item: hs.Item(...) or nil; placeholder: a short name drawn in an empty slot ("Head"); where: the tooltip's place
---   onClick(button [, outside]): "left", "leftheld" (with opts.held; true when a hotbutton went on the cursor) or a
---   right-button phase. opts: selected (a ring the window sets), held (the left click on release, the hold or a drag
---   "leftheld"), compare (a function giving hs.Compare*'s table for the slot's item, asked only while hovered)
+--   onClick(button [, outside]): "left" (with Alt held: "rightheld", the item's display), "leftheld" (with
+--   opts.held; true when a hotbutton went on the cursor) or a right-button phase. opts: selected (a ring the window
+--   sets), held (the left click on release, the hold or a drag "leftheld"), compare (a function giving hs.Compare*'s
+--   table for the slot's item, asked only while hovered)
 -- items.HELD and items.SELECTED: opts tables for a caller to pass rather than a new one each slot each frame.
 items.HELD = { held = true }
 items.SELECTED = { selected = true }
@@ -184,7 +186,7 @@ function items.Slot(id, x, y, size, s, item, placeholder, where, onClick, opts)
   T.HoverFx(x, y, x + size, y + size, s, 6)
   if ui.IsItemClicked(ui.Mouse.Left) then
     if ui.GetIO().alt then
-      if item then onClick("rightheld") end
+      if item then onClick("rightheld") end -- Alt: the item's display, not a pick-up
     elseif opts.held then
       leftPress = { key = key, start = ui.GetTime(), seen = ui.GetTime(), tried = false, made = false }
     else

@@ -8,14 +8,10 @@
 
 namespace hailstone::platform {
 ChildProcesses::~ChildProcesses() {
-    for (const auto& c : children_) SDL_DestroyProcess(c.process); // the SDL object only, not the program
+    for (const Child& c : children_) SDL_DestroyProcess(c.process); // the SDL object only, not the program
 }
 
-bool ChildProcesses::start(const std::vector<std::string>& args, std::string& error) {
-    return start_tracked("", args, error);
-}
-
-bool ChildProcesses::start_tracked(std::string name, const std::vector<std::string>& args, std::string& error) {
+bool ChildProcesses::start(const std::vector<std::string>& args, std::string& error, int* id) {
     std::vector<const char*> argv;
     for (const auto& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
@@ -39,7 +35,15 @@ bool ChildProcesses::start_tracked(std::string name, const std::vector<std::stri
     if (!p) error = SDL_GetError();
     SDL_DestroyProperties(props);
     if (!p) return false;
-    children_.push_back({p, std::move(name)});
+    children_.push_back({p, next_id_});
+    if (id) *id = next_id_;
+    ++next_id_;
+    return true;
+}
+
+bool ChildProcesses::start_tracked(std::string name, const std::vector<std::string>& args, std::string& error) {
+    if (!start(args, error)) return false;
+    children_.back().name = std::move(name);
     return true;
 }
 
@@ -47,19 +51,20 @@ void ChildProcesses::stop_all(bool force) {
     for (const auto& c : children_) SDL_KillProcess(c.process, force);
 }
 
-void ChildProcesses::poll() {
-    std::erase_if(children_, [this](Child& c) {
+std::vector<std::pair<int, int>> ChildProcesses::poll() {
+    std::vector<std::pair<int, int>> ended;
+    std::erase_if(children_, [&](const Child& c) {
         // SDL 3.2 caches the exit code on the first wait. A wait that also
         // requests the code would zero it for a background process.
         if (!SDL_WaitProcess(c.process, false, nullptr)) return false;
-        if (!c.name.empty()) {
-            int code = -1;
-            SDL_WaitProcess(c.process, false, &code);
-            exited_.push_back({c.name, code});
-        }
+        int code = -1;
+        SDL_WaitProcess(c.process, false, &code);
+        if (!c.name.empty()) exited_.push_back({c.name, code});
         SDL_DestroyProcess(c.process);
+        ended.emplace_back(c.id, code);
         return true;
     });
+    return ended;
 }
 
 std::vector<ChildProcesses::Exited> ChildProcesses::take_exited() {

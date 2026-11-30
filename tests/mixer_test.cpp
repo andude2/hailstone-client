@@ -955,3 +955,31 @@ TEST_CASE("Audio system: audio.mute_in_background silences the output without th
     audio.set_focused(true);
     CHECK(audio.mixer().master() == 0.0f);
 }
+
+TEST_CASE("SoundLibrary: file_now never reads on the asking thread; it queues the read and answers once it is done") {
+    test::ScratchDir dir("sound_file_now");
+    std::ofstream(dir.path() / "emitter.mp3", std::ios::binary) << "emitter bytes";
+    GameDir game(dir.path());
+    SoundLibrary library(game);
+    std::vector<std::string> jobs;
+    library.hold_worker(true);
+    library.set_job_log(&jobs);
+    bool pending = false;
+    CHECK_FALSE(library.file_now("EMITTER.mp3", pending));
+    CHECK(pending);
+    CHECK_FALSE(library.file_now("emitter.mp3", pending)); // asked again: still queued, once
+    CHECK(pending);
+    CHECK_FALSE(library.file_now("absent.mp3", pending));
+    CHECK(pending);
+    library.hold_worker(false);
+    library.wait_idle();
+    CHECK(std::count(jobs.begin(), jobs.end(), "emitter.mp3") == 1);
+    auto bytes = library.file_now("emitter.mp3", pending);
+    CHECK_FALSE(pending);
+    REQUIRE(bytes);
+    CHECK(bytes->size() == std::string("emitter bytes").size());
+    CHECK(library.file_now("emitter.mp3", pending) == bytes); // kept, not read again
+    CHECK_FALSE(library.file_now("absent.mp3", pending));      // missing: remembered, not pending
+    CHECK_FALSE(pending);
+    library.set_job_log(nullptr);
+}

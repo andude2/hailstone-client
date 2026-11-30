@@ -506,6 +506,7 @@ int GameConnection::spell_landing_slot(std::uint32_t spell, std::optional<std::u
         ctx.mana = static_cast<std::int32_t>(profile_->mana);
         ctx.now_ms = static_cast<std::uint32_t>(now_ms());
         ctx.pvp_rules = pvp_rules_;
+        ctx.emu_stacking = emu_stacking_;
         slot = game::buff_landing_slot(spell, ctx);
     });
     return slot;
@@ -893,6 +894,10 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     };
     MemorizeHandler q(spells_, *spell_table_, profile_ ? profile_->class_ : 0, scribed, memorized, forgotten, total,
                       *this, m, now);
+    auto& cast = spells_.casting;
+    // Confirm the finish before the refresh clears the gem slot or starts the next melody cast.
+    if (m.scribing == kMemSpellBar && cast.song_pulse_start_ms && m.slot == cast.slot && m.spell_id == cast.spell)
+        cast.song_pulse_start_ms = now_ms();
     const auto scribing = static_cast<std::int32_t>(m.scribing);
     gems::handle_op_memorize_spell(scribing, static_cast<std::int32_t>(m.slot), static_cast<std::int32_t>(m.spell_id),
                                    static_cast<std::int32_t>(m.reduction), now, spells_.pending, q);
@@ -900,6 +905,18 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
         spells_.memorize_sent_gem = -1;
         spells_.scribing.reset();
     }
+}
+
+void GameConnection::track_bard_song_pulse() {
+    auto& cast = spells_.casting;
+    if (cast.slot >= game::kSpellGems) return;
+    const auto* spell = spell_table_->get(cast.spell);
+    // Which songs pulse is the server's rule (EQEmu IsPulsingBardSong: no mana, no recast, not a 0xFFFF duration, no
+    // swarm pet or familiar), used here for the cast bar's display only. The spell-bar refresh confirms it when one
+    // comes; zones with melody disabled can omit it, so the cast ETA starts the pulse for a song this rule takes.
+    if (spell && bard_song(*spell) && spell->mana <= 0 && spell->recast_time == 0 && spell->duration_cap != 0xffff &&
+        !spell->has_effect(game::SPA_PET_SWARM) && !spell->has_effect(game::SPA_FAMILIAR))
+        cast.song_pulse_start_ms = cast.eta_ms;
 }
 
 void GameConnection::stop_spell_cast(std::uint32_t spell) {
@@ -1051,6 +1068,8 @@ void GameConnection::stop_cast() {
     if (state_ != ConnectionState::InZone) return;
     // Cmd_stopcast @0x4e8970: non-bards ask the server and wait for its OP_ManaChange.
     if (!spells_.casting.casting() && spells_.pending == 0) return;
+    // EQEmu can stop an already repeating song without acknowledging the request.
+    spells_.casting.song_pulse_start_ms.reset();
     send_zone(encode_stop_cast_request());
 }
 
@@ -1405,6 +1424,10 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
         break;
     case Op::InterruptCast:
         if (auto ic = decode_interrupt_cast(p)) {
+            // A song-end message can arrive on its own when a bard starts an item cast.
+            if (ic->spawn_id == me && (ic->message_id == 12686 || ic->message_id == 12687))
+                spells_.casting.song_pulse_start_ms.reset();
+            // OP_ManaChange ends the cast itself.
             spells_.others.erase(ic->spawn_id);
             if (ic->spawn_id == me && spells_.casting.casting()) {
                 const int gem = spells_.casting.slot;
@@ -1580,6 +1603,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     ctx.velocity = velocity_;
     ctx.now_ms = static_cast<std::uint32_t>(now);
     ctx.pvp_rules = pvp_rules_;
+    ctx.emu_stacking = emu_stacking_;
     ctx.faded_counter_spas = faded_counter_spas_;
     if (new_zone_) ctx.zone_type = new_zone_->time_type;
     game::HitLandingResult r = game::land_spell(

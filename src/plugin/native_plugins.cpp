@@ -82,7 +82,8 @@ static_assert(sizeof(HailstoneFollowProfile) == 56 && sizeof(HailstoneMountProfi
 static_assert(sizeof(HailstoneFollowStatus) == 24 && offsetof(HailstoneFollowStatus, target_incarnation) == 16);
 static_assert(sizeof(HailstoneBinaryMeasurement) == 56 && offsetof(HailstoneBinaryMeasurement, sha256) == 24);
 static_assert(sizeof(HailstoneMerchantSellContext) == 32);
-static_assert(sizeof(HailstoneWorldFrame) == 136 && offsetof(HailstoneWorldFrame, now_ms) == 24);
+static_assert(offsetof(HailstoneWorldFrame, submit_decal) == 136 && offsetof(HailstoneWorldFrame, now_ms) == 24);
+static_assert(sizeof(void*) != 8 || sizeof(HailstoneWorldFrame) == 144);
 static_assert(sizeof(HailstoneWorldAnchor) == 32 && sizeof(HailstoneWorldVertex) == 28);
 static_assert(sizeof(HailstoneWorldSurfacePatch) == 64 && sizeof(HailstoneWorldSurfacePatchResult) == 576 &&
               offsetof(HailstoneWorldSurfacePatchResult, region_xy) == 64);
@@ -172,6 +173,7 @@ struct NativePlugins::Impl {
     Hooks::Owner owner = 0;
     std::vector<std::unique_ptr<Loaded>> loaded;
     WorldGeometryHost world_geometry;
+    Hooks::Owner world_callback_owner = 0;
     WorldPlacementHost world_placement;
     std::vector<Hooks::Owner> world_owners;
     std::vector<Info> failures; // the last load error by name
@@ -1633,9 +1635,13 @@ int h_get_spawns_data_bulk(void* h, unsigned char* data, int32_t datamax)
         if ((spawn.player_state & 0x0C) != 0)           flags |= HS_BULK_SPAWN_AGGRESSIVE; // this is checking 0x4 and 0x8 at the same time.
         if (spawn.anon == 1)                            flags |= HS_BULK_SPAWN_ANON;
         if (spawn.buyer)                                flags |= HS_BULK_SPAWN_BUYER;
-        if (spawn.stand_state == STANDSTATE_DEAD || spawn.is_corpse) flags |= HS_BULK_SPAWN_DEAD; // a corpse lies (115), never STANDSTATE_DEAD
-        if (spawn.stand_state == STANDSTATE_DUCK)       flags |= HS_BULK_SPAWN_DUCKING;
-        if (spawn.stand_state == STANDSTATE_FEIGN)      flags |= HS_BULK_SPAWN_FEIGNING;
+        // Dead as ${Spawn.Dead} gives it: a corpse, which is what a spawn becomes when it dies (OP_Death, or a
+        // spawn record of a corpse). Its stand state is EQEmu's death appearance, 115, the same value as feigning,
+        // so a corpse has no posture flags; 120 (MQ's STANDSTATE_DEAD) is dead too.
+        const bool corpse = spawn.is_corpse;
+        if (corpse || spawn.stand_state == STANDSTATE_DEAD) flags |= HS_BULK_SPAWN_DEAD;
+        if (!corpse && spawn.stand_state == STANDSTATE_DUCK)  flags |= HS_BULK_SPAWN_DUCKING;
+        if (!corpse && spawn.stand_state == STANDSTATE_FEIGN) flags |= HS_BULK_SPAWN_FEIGNING;
         if (spawn.gm)                                   flags |= HS_BULK_SPAWN_GM;
         if (spawn.summoned)                             flags |= HS_BULK_SPAWN_SUMMONED;
         if (spawn.fly_mode == 2)                        flags |= HS_BULK_SPAWN_LEVITATION;
@@ -1644,8 +1650,8 @@ int h_get_spawns_data_bulk(void* h, unsigned char* data, int32_t datamax)
         if (std::fabs(spawn.speed_run) > 0.0f)          flags |= HS_BULK_SPAWN_MOVING;
         if (game::Spawn::IsNamed(&spawn))               flags |= HS_BULK_SPAWN_NAMED;
         if (spawn.anon == 2)                            flags |= HS_BULK_SPAWN_ROLEPLAYING;
-        if (spawn.stand_state == STANDSTATE_SIT)        flags |= HS_BULK_SPAWN_SITTING;
-        if (spawn.stand_state == STANDSTATE_STAND)      flags |= HS_BULK_SPAWN_STANDING;
+        if (!corpse && spawn.stand_state == STANDSTATE_SIT)   flags |= HS_BULK_SPAWN_SITTING;
+        if (!corpse && spawn.stand_state == STANDSTATE_STAND) flags |= HS_BULK_SPAWN_STANDING;
         if ((spawn.player_state & 0x20) != 0)           flags |= HS_BULK_SPAWN_STUNNED;
         if (spawn.targetable)                           flags |= HS_BULK_SPAWN_TARGETABLE;
         if (spawn.trader)                               flags |= HS_BULK_SPAWN_TRADER;
@@ -1816,6 +1822,13 @@ int h_world_anchor(void* h, std::uint64_t frame, std::uint32_t epoch,
 int h_world_submit(void* h, const HailstoneWorldSubmission* submission) {
     auto& l = Loaded::of(h);
     return world_allowed(l) && l.host->world_geometry.submit(l.owner, submission) ? 1 : 0;
+}
+
+int h_world_submit_decal(void* h, const HailstoneWorldDecal* decal) {
+    if (on_lent_thread()) return 0;
+    auto& l = Loaded::of(h);
+    return l.host->world_callback_owner == l.owner && world_allowed(l) &&
+        l.host->world_geometry.submit_decal(l.owner, decal) ? 1 : 0;
 }
 
 int h_world_placement_start(void* h) {
@@ -3790,6 +3803,7 @@ void NativePlugins::world_frame(HailstoneWorldFrame frame, WorldQueries queries)
     auto& m = *impl_;
     if (m.world_geometry.active()) world_unavailable();
     m.world_owners.clear();
+    if (frame.capabilities & HAILSTONE_WORLD_DECALS) frame.submit_decal = main_only<h_world_submit_decal>;
     m.world_geometry.begin(frame, std::move(queries));
     if (!m.world_geometry.active()) return;
     std::vector<Hooks::Owner> candidates;
@@ -3801,10 +3815,12 @@ void NativePlugins::world_frame(HailstoneWorldFrame frame, WorldQueries queries)
         auto* l = it->get();
         const auto context = m.world_geometry.frame();
         l->world_ready = true;
+        m.world_callback_owner = owner;
         const bool ok = guarded(*l, "world_frame", [&] {
             l->hooks.world_frame(&context);
             return true;
         });
+        m.world_callback_owner = 0;
         if (ok && world_allowed(*l)) m.world_owners.push_back(owner);
         else {
             l->world_ready = false;
@@ -3818,8 +3834,16 @@ const std::vector<OwnedWorldBatch>& NativePlugins::world_batches() const {
     return impl_->world_geometry.batches();
 }
 
+const std::vector<OwnedWorldDecal>& NativePlugins::world_decals() const {
+    return impl_->world_geometry.decals();
+}
+
 void NativePlugins::world_recorded(std::size_t batch, std::uint32_t vertices) {
     impl_->world_geometry.recorded(batch, vertices);
+}
+
+void NativePlugins::world_decal_recorded(std::size_t index) {
+    impl_->world_geometry.recorded_decal(index);
 }
 
 void NativePlugins::world_finish(bool submitted, bool presented) {

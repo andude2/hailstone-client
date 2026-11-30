@@ -412,6 +412,12 @@ local ICONS = {
     line(-0.2, -0.38, -0.2, -0.85) line(0.2, -0.38, 0.2, -0.85)
     line(0, 0.32, 0, 0.9)
   end,
+  boxset = function() -- the Box Set window: three game windows stacked
+    rect(-0.85, -0.85, 0.25, -0.15, 0.1)
+    rect(-0.55, -0.45, 0.55, 0.25, 0.1)
+    rect(-0.25, -0.05, 0.85, 0.65, 0.1)
+    line(-0.25, 0.12, 0.85, 0.12)
+  end,
   script = function() -- the Lua scripts window: a console with a prompt
     rect(-0.85, -0.7, 0.85, 0.7, 0.15)
     polyv(false, -0.5, -0.3, -0.15, 0, -0.5, 0.3)
@@ -439,7 +445,7 @@ local BY_TEXT = {
   ["Blocked Pet Buffs"] = "blockedpet", ["Auras"] = "auras", ["Character"] = "character",
   ["Inventory"] = "inventory", ["Advanced Inventory"] = "advinventory", ["Options"] = "options", ["Camp & Quit"] = "camp",
   ["Layout Profiles"] = "hotkeys",
-  ["Report a Bug"] = "bug", ["Web Browser"] = "globe", ["Lua Scripts"] = "script", ["Ability Book"] = "abilitybook", ["Aggro Meter"] = "aggro",
+  ["Report a Bug"] = "bug", ["Web Browser"] = "globe", ["Lua Scripts"] = "script", ["Box Set"] = "boxset", ["Ability Book"] = "abilitybook", ["Aggro Meter"] = "aggro",
   ["Help"] = "help", ["Everquest Help"] = "help", ["Mail"] = "mail", ["Mercenaries"] = "mercenary",
   ["NPC Journal"] = "npcjournal", ["PvP Stats"] = "pvp", ["Storyline"] = "story", ["Tribute"] = "tribute",
   ["Bazaar Search"] = "bazaar", ["Barter Search"] = "barter", ["Looking for Group"] = "lfgroup",

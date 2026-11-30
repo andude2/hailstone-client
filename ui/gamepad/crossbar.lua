@@ -93,10 +93,10 @@ local function slot(set, n, cx, cy, size, alpha, held)
     local top = y0 + size * info.cooldown
     ui.DrawRectFilled(x0, top, x1, y1, 0, 0, 0, 0.55 * alpha, r)
     ui.DrawLine(x0, top, x1, top, C.accent[1], C.accent[2], C.accent[3], 0.8 * alpha, T.px(2))
-    if info.left >= 1000 then
-      local secs = (info.left + 999) // 1000
+    local text = T.cooldownText(info.left)
+    if text then
       T.font(size >= T.px(64) and 18 or 14)
-      T.textIn(x0, y0, x1, textBottom, secs >= 60 and string.format("%dm", (secs + 59) // 60) or tostring(secs), C.text, 0.5, alpha)
+      T.textIn(x0, y0, x1, textBottom, text, C.text, 0.5, alpha)
       T.unfont()
     end
   end

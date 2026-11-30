@@ -163,10 +163,13 @@ add_library(hailstone_engine STATIC
   src/mq/lua_mq.cpp
   src/mq/lua_mq_web.cpp
   src/mq/lua_hailstone.cpp
+  src/mq/lua_mq_actors.cpp
+  src/mq/actor_value.cpp
   src/plugin/native_plugins.cpp
   src/plugin/native_nameplates.cpp
   src/plugin/world_geometry.cpp
   src/render/world_geometry_renderer.cpp
+  src/render/world_decal_renderer.cpp
   src/plugin/plugin_tcp.cpp
   src/plugin/ui_bridge.cpp
   src/plugin/lua_value.cpp
@@ -190,6 +193,7 @@ add_library(hailstone_engine STATIC
   src/platform/mapped_file.cpp
   src/platform/udp_socket.cpp
   src/platform/tcp_socket.cpp
+  src/platform/zmq_pubsub.cpp
   src/net/session_codec.cpp
   src/net/session.cpp
   src/net/reliable_channel.cpp
@@ -273,6 +277,8 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_achievements.cpp
   src/net/social_packets.cpp
   src/net/chat_server.cpp
+  src/net/actor_bus.cpp
+  src/net/actor_mesh.cpp
   src/game/social.cpp
   src/game/server_ext.cpp
   src/game/server_ext_chain.cpp
@@ -323,6 +329,9 @@ add_library(hailstone_engine STATIC
   src/core/asset_folder_choice.cpp
   src/core/server_profile.cpp
   src/core/character_files.cpp
+  src/core/box_sets.cpp
+  src/core/box_status.cpp
+  src/core/character_copy.cpp
   src/core/character_import_source.cpp
   src/core/character_import_transaction.cpp
   src/core/atomic_file.cpp
@@ -358,6 +367,8 @@ add_library(hailstone_engine STATIC
   src/app/bug_report.cpp
   src/app/startup_error.cpp
   src/app/login_launch.cpp
+  src/app/box_launcher.cpp
+  src/app/client_app_box.cpp
   src/app/login_token_session.cpp
   src/app/updater.cpp
   src/app/update_install.cpp
@@ -774,6 +785,11 @@ if(NOT MSVC)
   target_compile_definitions(hailstone_lua PRIVATE $<$<PLATFORM_ID:Linux>:LUA_USE_LINUX> $<$<PLATFORM_ID:Darwin>:LUA_USE_MACOSX>)
 endif()
 target_link_libraries(hailstone_engine PUBLIC hailstone_lua hailstone_web_protocol)
+# The actors' mesh (platform/zmq_pubsub.h): libzmq when HAILSTONE_ACTORS_ZMQ is on (cmake/Dependencies.cmake).
+if(HAILSTONE_ACTORS_ZMQ)
+  target_link_libraries(hailstone_engine PRIVATE libzmq-static)
+  target_compile_definitions(hailstone_engine PRIVATE HAILSTONE_HAVE_ZMQ=1 ZMQ_STATIC)
+endif()
 target_compile_options(hailstone_engine PRIVATE ${HAILSTONE_WARNINGS})
 if(HAILSTONE_CLANG_TIDY)
   set_target_properties(hailstone_engine PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
@@ -864,6 +880,8 @@ hailstone_add_shaders(hailstone_shaders
   shaders/spell_fx.frag
   shaders/target_ring.vert
   shaders/target_ring.frag
+  shaders/world_decal.vert
+  shaders/world_decal.frag
   shaders/world_geometry.vert
   shaders/world_geometry.frag
   shaders/underwater.vert
@@ -1034,7 +1052,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/pictures/ DESTINATION pictures)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/flora/ DESTINATION flora)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fonts/ DESTINATION fonts) # with their OFL licences (THIRD_PARTY.md)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the login screen's What's new
-# The licence (GPL-2.0-or-later, NOTICE.md) and the third-party notices travel with the binary.
+# The licence (GPL-2.0-only, NOTICE.md) and the third-party notices travel with the binary.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
 if(HAILSTONE_MOLTENVK_DYLIB)
@@ -1228,8 +1246,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/automation_test.cpp
     tests/headless_app_test.cpp
     tests/autoexec_test.cpp
-    tests/box_refocus_test.cpp
+    tests/box_launcher_test.cpp
+    tests/box_sets_test.cpp
     tests/mq_lua_test.cpp
+    tests/actors_test.cpp
     tests/mq_script_path_test.cpp
     tests/mq_event_pattern_test.cpp
     tests/lua_social_test.cpp
@@ -1275,6 +1295,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/layout_extras_test.cpp
     tests/settings_files_test.cpp
     tests/character_files_test.cpp
+    tests/character_copy_test.cpp
     tests/character_import_source_test.cpp
     tests/character_import_transaction_test.cpp
     tests/character_import_test.cpp
@@ -1386,6 +1407,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/hot_button_drag_test.cpp
     tests/ui_keyboard_capture_test.cpp
     tests/inventory_hot_button_test.cpp
+    tests/item_inspect_click_test.cpp
     tests/bag_windows_test.cpp
     tests/pet_hot_buttons_test.cpp
     tests/lua_slot_info_test.cpp
@@ -1393,6 +1415,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/app_frame_work_test.cpp
     tests/frame_bench_test.cpp
     tests/frame_pace_test.cpp
+    tests/config_save_debounce_test.cpp
+    tests/zone_entry_test.cpp
     tests/alt_currency_ui_test.cpp
     tests/useful_npcs_test.cpp
     tests/guide_path_test.cpp

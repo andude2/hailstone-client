@@ -603,13 +603,24 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(ini.str().find("pw2") == std::string::npos);
     CHECK(ini.str().find("[Account:main]") != std::string::npos);
 
-    // The box set: only accounts with a saved password can go.
-    in.accounts[0].box = true;
+    // A box set plays only when every account in it that is on has a saved password, and no launch runs.
     in.accounts[0].character = "Mainchar";
+    BoxSet pair;
+    pair.name = "Pair";
+    pair.entries = {{"main", "World A", "Mainchar", "", true, false}};
+    in.box.sets.sets = {pair};
+    in.box.selected = 0;
     CHECK(ui::box_ready(in));
-    in.accounts[1].box = true;
+    in.box.sets.sets[0].entries.push_back({"alt", "", "", "", true, false});
     CHECK_FALSE(ui::box_ready(in)); // alt has no saved password
-    in.accounts[1].box = false;
+    CHECK(ui::box_missing_passwords(in) == std::vector<std::string>{"alt"});
+    in.box.sets.sets[0].entries[1].on = false; // left out: it can play
+    CHECK(ui::box_ready(in));
+    in.box_launching = true;
+    CHECK_FALSE(ui::box_ready(in));
+    in.box_launching = false;
+    in.box.online = {"main"};
+    CHECK(ui::box_online(in, "MAIN"));
     REQUIRE(ui::store_login_settings(in, cfg));
     CHECK(note_account_character("box-server", "ALT", "World A", "Altchar", servers.path)); // any case
     CHECK_FALSE(note_account_character("box-server", "alt", "World A", "Altchar", servers.path)); // no change
@@ -628,7 +639,6 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(out.username == "alt");
     CHECK(out.password.empty()); // alt's is not kept
     REQUIRE(out.accounts.size() == 2);
-    CHECK(out.accounts[0].box);
     CHECK(out.accounts[0].character == "Mainchar");
     CHECK(out.accounts[1].character == "Altchar");
     CHECK(out.accounts[1].world == "World A");
@@ -647,8 +657,7 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(quick[1].last); // alt was used last, and entered Altchar on World A
     CHECK(out.quick_selected == 1);
     CHECK(ui::default_quick_character(out) == 1);
-    REQUIRE(ui::box_accounts(out).size() == 1);
-    CHECK(ui::box_accounts(out)[0].username == "main");
+    CHECK(out.box.sets.sets.empty()); // (none saved, and no old box ticks)
     ui::pick_account(out, "MAIN");
     CHECK(out.username == "main");
     CHECK(out.password == "hunter2");

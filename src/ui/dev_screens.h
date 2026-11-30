@@ -16,6 +16,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/box_sets.h"
 #include "core/server_profile.h"
 #include "game/item_links.h"
 #include "platform/credentials.h"
@@ -156,6 +157,7 @@ struct AddonsView {
     std::string why_off;
     std::string link;        // the link field, as typed
     bool inspecting = false; // a link's manifest is being fetched
+    bool moving = false;     // add-ons' files are being installed or removed: removing and switching wait
     StatusLine status;
     std::optional<AddonOfferView> offer;
     std::vector<AddonRowView> rows; // installed, then by hand, then the server's
@@ -170,6 +172,51 @@ struct AddonsView {
     std::string store_error;
     std::vector<AddonStoreItemView> store;
 };
+
+// The box set screen's (core/box_sets.h): the picked server's sets as the player edits them (each change returns
+// BoxSetsChanged, which saves them), and what its buttons hand the client.
+struct BoxSetsView {
+    BoxSets sets;
+    int selected = -1; // index into sets.sets (-1: none)
+    // The accounts (lower case) whose box window runs now (a fresh status file, core/box_status.h), refreshed every
+    // few seconds on the login screen: the settings copy leaves their characters alone.
+    std::vector<std::string> online;
+    std::string copy_backup; // the last settings copy, described ("" none): Undo can go
+    StatusLine status;       // what the last copy, password or import did
+    // BoxCopy: the selected set's entry copied from, the entries copied to, core/character_copy.h CopyPart bits.
+    int copy_from = -1;
+    std::vector<int> copy_to;
+    unsigned copy_parts = 0;
+    // BoxPasswords: the password saved for these accounts (wiped once saved).
+    std::vector<std::string> password_for;
+    std::string password;
+};
+
+// A box set's launch as its window shows it (app/box_launcher.h): a row a window, in the set's order.
+struct BoxLaunchRow {
+    std::string username;
+    std::string character; // the one it plays (its status's, else the set's)
+    std::string world;
+    std::string tag;
+    std::string state; // core/box_status.h box_state_name
+    std::string note;
+    bool self = false;    // this window
+    bool running = false; // its process runs (this window's: always)
+    int launches = 0;
+};
+
+struct BoxLaunchView {
+    std::string set; // "" no launch
+    std::vector<BoxLaunchRow> rows;
+    int waiting = 0;  // not started yet
+    int loading = 0;  // logging in or loading
+    int in_world = 0;
+    int failed = 0;   // crashed or back at the login screen
+    bool queued = false; // something still waits to start (Stop can go)
+};
+
+// What the launch's buttons ask (hs.BoxLaunchDo); the row is UiHost::box_launch_index.
+enum class BoxLaunchAction { None, Focus, Relaunch, Skip, Close, Stop, CloseAll, Clear };
 
 // The fields are the picked saved server's (core/server_profile.h), as the player edits them; Save or Login
 // writes them back to its servers/<id>/server.ini.
@@ -230,12 +277,17 @@ struct LoginView {
     // server and the account) until a login has gone through once (login.first_login_done), and only while no saved
     // server keeps an account (load_login_settings). A successful login clears it (finish_first_start).
     bool first_start = false;
+    BoxSetsView box; // the picked server's box sets
+    // Whether a launch is running from this window (BoxLaunchView): a second one cannot start meanwhile.
+    bool box_launching = false;
 };
 
 // Save, Delete (asked again first) and OpenAssets are for the picked server; picking another and New are done
 // in the view (select_profile, new_profile), and SelectProfile tells the client to use the new server's game files.
 // UseGameFolder and BrowseGameFolder change the game files.
-// LoginBox logs in the box set (box_accounts()); AccountsChanged: a box tick or character was edited (save the
+// LoginBoxHeadless logs the picked box set's first account in here and launches the rest headless (headless_available);
+// LaunchCrew and LoginWithCrew launch crew.ini without, or with, this window's own login. AccountsChanged: an
+// account's world or character was edited (save the
 // server quietly); ForgetAccount: account_choice is to be forgotten (forget_account()); PlayCharacter: log in to
 // quick_characters()[quick_selected]'s account, play its world and enter it. UpdateDownload downloads the release
 // update.version (or tries a failed download again), UpdateRestart installs it and starts it, UpdateSkip does not
@@ -248,14 +300,17 @@ struct LoginView {
 // this run, Never for good on this server. AddonBrowse fetches the store's list (again with choice_on);
 // AddonStoreLook opens the install card of the store item whose source is addons.choice; AddonStart starts the
 // installed tool addons.choice. ResumeToken asks the app to consume its returned ticket for this endpoint.
+// BoxSetsChanged: box.sets was edited (save them); BoxPlay plays box.sets' selected set; BoxCopy copies settings
+// (box.copy_*); BoxCopyUndo undoes the last copy; BoxPasswords saves box.password for box.password_for.
 enum class LoginAction {
-    None, Submit, Quit, Save, Delete, OpenAssets, SelectProfile, UseGameFolder, BrowseGameFolder, LoginBox,
+    None, Submit, Quit, Save, Delete, OpenAssets, SelectProfile, UseGameFolder, BrowseGameFolder,
     LoginBoxHeadless, LoginWithCrew, LaunchCrew,
     AccountsChanged, ForgetAccount, PlayCharacter, MusicChanged,
     UpdateDownload, UpdateRestart, UpdateSkip, UpdateNotes, OpenProject,
     AddonInspect, AddonInstall, AddonCancel, AddonUpdate, AddonRemove, AddonAuto, AddonFolder, AddonPage, AddonCheck,
     AddonRevoke, AddonAskAgain, AddonSuggestLook, AddonSuggestLater, AddonSuggestNever, AddonBrowse, AddonStoreLook,
-    AddonStart, ResumeToken, AddonEnabled
+    AddonStart, ResumeToken, AddonEnabled,
+    BoxSetsChanged, BoxPlay, BoxCopy, BoxCopyUndo, BoxPasswords
 };
 
 // A row of the login screen's Characters list: a character one of the server's accounts was seen to have.
@@ -287,10 +342,16 @@ std::vector<QuickCharacter> quick_characters(const LoginView& view);
 int default_quick_character(const LoginView& view);
 // Whether the view's keyring can keep passwords.
 bool can_save_passwords(const LoginView& view);
-// The box set: the accounts ticked, in the list's order.
-std::vector<SavedAccount> box_accounts(const LoginView& view);
-// Whether every account of the box set has a saved password (and there is one): Log in all can go.
+// The picked box set (nullptr: none).
+const BoxSet* selected_box_set(const LoginView& view);
+BoxSet* selected_box_set(LoginView& view);
+// The selected set's entries that are on and whose account has no saved password (empty: it can play).
+std::vector<std::string> box_missing_passwords(const LoginView& view);
+// Whether the selected set can play: it has an entry that is on, each such one's password is saved, and no launch
+// runs from this window.
 bool box_ready(const LoginView& view);
+// The account's box window runs now (BoxSetsView::online).
+bool box_online(const LoginView& view, std::string_view username);
 // The picked server's address as the keyring knows it (platform::credential_server).
 std::string credential_server(const LoginView& view);
 // After a login the server took: keeps the typed password in the keyring when the account is to save it. False

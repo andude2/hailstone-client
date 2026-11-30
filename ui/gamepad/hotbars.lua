@@ -87,10 +87,10 @@ local function tile(window, n, i, x0, y0, size)
     local top = y0 + size * info.cooldown
     ui.DrawRectFilled(x0, top, x1, y1, 0, 0, 0, 0.55, r)
     ui.DrawLine(x0, top, x1, top, C.accent[1], C.accent[2], C.accent[3], 0.8, T.px(2))
-    if info.left >= 1000 then
-      local secs = (info.left + 999) // 1000
+    local text = T.cooldownText(info.left)
+    if text then
       T.font(15)
-      T.textIn(x0, y0, x1, textBottom, secs >= 60 and string.format("%dm", (secs + 59) // 60) or tostring(secs), C.text, 0.5)
+      T.textIn(x0, y0, x1, textBottom, text, C.text, 0.5)
       T.unfont()
     end
   end

@@ -8,6 +8,7 @@
 
 #include "app/updater.h"
 #include "app/frame_pace.h"
+#include "app/config_save_debounce.h"
 #include "platform/process.h"
 #include "core/step_clock.h"
 #include "core/worker_pool.h"
@@ -17,7 +18,7 @@
 #include "app/addon_suggest.h"
 #include "app/ability_bulk.h"
 #include "app/window_icon.h"
-#include "app/box_refocus.h"
+#include "app/box_launcher.h"
 #include "app/window_desc.h"
 #include "app/automation.h"
 #include "app/progress_ui.h"
@@ -32,6 +33,7 @@
 #include "app/server_links.h"
 #include "app/world_geometry_queries.h"
 #include "render/world_geometry_renderer.h"
+#include "render/world_decal_renderer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -281,6 +283,10 @@ public:
     // may still reach what the hs.* functions hold (ui_host_, ui_api_, the views), which members declared after it would
     // already have destroyed.
     ~ClientApp() {
+        try {
+            flush_config(); // a run() that threw (a lost device) still keeps the last Options change
+        } catch (...) {
+        }
         retire_world_geometry();
         if (automation_) automation_->shutdown();
         automation_.reset();
@@ -520,6 +526,8 @@ public:
         aenv.script_autoload = drive_mode_ ? std::string() : config_.get("scripts.autoload").value_or("");
         aenv.connection = [this] { return conn_.get(); };
         aenv.server_name = [this] { return char_view_.server_name; };
+        aenv.actors_network = config_.get("actors.network").value_or("local") != "off";
+        aenv.account_name = [this] { return login_view_.username; };
         aenv.server_profile = [this] { return server_profile_.id; };
         aenv.profile_name = [this] { return server_profile_.name; };
         // The .cfg files' server and character layers (app/autoexec.h): the folders the character's files use.
@@ -888,9 +896,28 @@ private:
     void start_login();
     void start_token_login(bool named_server, const std::filesystem::path& eqhost);
     void start_session_login();
-    // The login screen's Log in box: saves the server, starts a Hailstone for each box account after the first
-    // (--server --account --character) and logs this window in to the first (client_app_login.cpp).
-    void start_box_login();
+    // The box sets (client_app_box.cpp). start_box_set plays the login screen's picked set: saves the server, then
+    // logs this window in to its first entry (unless the set keeps this window as the launcher) and queues the
+    // rest, each a Hailstone of its own (--server --account --character --world --box-child).
+    void start_box_set();
+    void box_sets_changed();
+    void box_copy_settings();
+    void box_copy_undo();
+    void box_save_passwords();
+    // Once a frame: the launch's windows (their processes, their status files), the next start, the panel's view
+    // and its buttons; on the login screen, which accounts' windows run.
+    void update_box_launch();
+    void start_box_window(std::size_t i, Clock::time_point now);
+    void box_launch_action(ui::BoxLaunchAction action, int index);
+    // Once a frame in a box window: its status file and the launcher's commands; its login tried again.
+    void update_box_child();
+    BoxStatus own_box_status() const;
+    // A box window's login the login server did not answer (net::login_error_kind `kind`): tried again after a
+    // growing wait. False when it is not (not a box window, another error, or tried enough).
+    bool box_login_retry(std::string_view kind);
+    // The headless crew (client_app_login.cpp, docs/headless.md): "Crew only" launches the supervisor from crew.ini
+    // without logging this window in, "Log in + crew.ini" logs in as well (start_login_with_crew), and the
+    // launcher card shows what is available (refresh_headless_launcher).
     void start_box_login_headless();
     void start_login_with_crew();
     void refresh_headless_launcher();
@@ -1317,6 +1344,7 @@ private:
     // The account names and home folder a report takes out of its files (BugReport::accounts, home).
     void add_private_names(BugReport& report) const;
     void report_last_crash();
+    void poll_crash_note(); // takes a crash report note's save once done, and starts the one waiting
     bool print_screen_takes_screenshot() const;
     // The spawns PlayerZoneClient::IsInvisible hides for Hide Traders and Hide Buyers (GameConnection::market_hidden),
     // gathered each frame: not drawn, named or clicked.
@@ -1381,6 +1409,14 @@ private:
         }
         vk_.set_scene_options(scene, shader_dir_);
     }
+    // hailstone.ini a moment after the Options window's last change (app/config_save_debounce.h): the settings
+    // apply at once, the file is written from the frame loop once the changes stop, and at once before anything that
+    // needs it written (quit, a character's settings taken up or left).
+    void save_config_soon() { config_save_.mark(Clock::now()); }
+    void flush_config() {
+        if (config_save_.take_pending()) config_.save(config_path_);
+    }
+    ConfigSaveDebounce config_save_;
     std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
     std::optional<render::Upscaler> upscaler_at_start_; // and display.upscaler
     // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
@@ -1503,6 +1539,7 @@ private:
     };
     std::vector<PlateEntry> plates_;
     std::size_t plate_count_ = 0;
+    std::string plate_market_prefix_; // draw_nameplates: a player's market words, its storage kept from plate to plate
     std::vector<game::PlateBox> plate_boxes_;
     std::vector<float> plate_alpha_;
     std::vector<std::size_t> plate_order_;
@@ -1559,10 +1596,26 @@ private:
     Clock::time_point server_hint_at_{};
     std::vector<std::string> worlds_noted_; // the worlds the login server listed, as set_listed_worlds() last had them
     platform::ChildProcesses box_clients_; // the box set's other windows
+    // The box set launched from this window (app/box_launcher.h, client_app_box.cpp): its queue, its server, the
+    // folder of its windows' status files (core/box_status.h), and the view its panel shows.
+    BoxLauncher box_launcher_;
+    std::string box_server_id_;
+    std::filesystem::path box_dir_;
+    Clock::time_point box_poll_at_{};
+    Clock::time_point box_online_at_{};
+    ui::BoxLaunchView box_launch_view_;
+    // A box window's own side (--box-child --account): its status file, what it wrote last and when, when it last
+    // looked for a command, and its login's retries when the login server does not answer.
+    std::filesystem::path box_child_dir_;
+    BoxStatus box_child_written_;
+    Clock::time_point box_child_beat_at_{};
+    Clock::time_point box_child_cmd_at_{};
+    std::optional<Clock::time_point> box_retry_at_;
+    int box_retries_ = 0;
+    bool box_entering_ = false; // its character was entered: loading until the zone is in
     // The crew file this window last launched headless (launch_crew_file: crew.ini, or the box
     // set's run/box-crew.ini); "/crew launch <name>" restarts one member from it (--crew --only).
     std::filesystem::path crew_file_;
-    BoxRefocus box_refocus_;               // takes the focus back once they have opened (app/box_refocus.h)
     platform::ChildProcesses tools_;       // the tool add-ons the player started (left running when Hailstone quits)
     // The updater (app/client_app_update.cpp, docs/updater.md): null when updates are off for this run.
     std::unique_ptr<Updater> updater_;
@@ -1687,6 +1740,8 @@ private:
     std::filesystem::path bug_capture_;              // the bug report window's screenshot (cache/), empty: none
     std::optional<BugReport> crash_report_;          // the last run's crash, as reported at this start
     std::optional<SavedBugReport> crash_saved_;      // its file; reset when the player closes the window
+    std::future<std::optional<SavedBugReport>> crash_note_saving_; // the report written again with the note
+    std::optional<std::string> crash_note_pending_;  // a note to write in once that is done
     float fps_ = 0.0f;                               // the frame rate draw_ui last had, for bug reports
     bool screenshot_this_frame_ = false; // take_screenshot() ran this frame (the key and the key map's both)
     bool overlay_loaded_ = false; // the game files read last came from a server assets folder with files
@@ -1781,6 +1836,8 @@ private:
     assets::CharacterArchiveCache characters_{true};
     std::unique_ptr<render::ActorRenderer> actor_renderer_; // character models; boxes for the rest
     std::unique_ptr<render::WorldGeometryRenderer> world_geometry_renderer_;
+    std::unique_ptr<render::WorldDecalRenderer> world_decal_renderer_;
+    std::vector<std::size_t> world_decals_recorded_;
     std::uint32_t world_epoch_ = 1, world_collision_revision_ = 1, world_floor_generation_ = 0;
     std::uint64_t world_animation_time_ = 0;
     WorldSceneKey world_scene_;
@@ -1879,6 +1936,10 @@ private:
     void update_flora_cover();
     std::function<bool(const glm::vec3&)> flora_cover(glm::vec2 lo, glm::vec2 hi) const;
     render::SceneLighting frame_lighting_{}; // this frame's lighting, for the flames' haze and depth terms
+    // display.find_trail_style as set (apply_settings, set_display_option), not read from the config every frame.
+    game::FindTrailStyle find_trail_style_ = game::FindTrailStyle::Navigation;
+    // update_level_effects: the emitters, actor renderer and spell points its callbacks were last set with.
+    std::tuple<const void*, const void*, const void*> level_effects_wired_{};
     std::unique_ptr<SpellParticles> spell_particles_;       // spell stage particles (app/spell_particles.h)
     std::unique_ptr<SpellBolts> spell_bolts_;               // the modern lighting's bolts and comets (app/spell_bolts.h)
     std::unique_ptr<render::TargetRingRenderer> target_ring_renderer_; // the target ring, made on first use

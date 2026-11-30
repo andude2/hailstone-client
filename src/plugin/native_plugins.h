@@ -117,7 +117,9 @@ public:
     bool world_wanted() const;
     void world_frame(HailstoneWorldFrame frame, WorldQueries queries);
     const std::vector<OwnedWorldBatch>& world_batches() const;
+    const std::vector<OwnedWorldDecal>& world_decals() const;
     void world_recorded(std::size_t batch, std::uint32_t vertices);
+    void world_decal_recorded(std::size_t index);
     void world_finish(bool submitted, bool presented);
     void world_unavailable();
     bool world_placement_aiming() const;

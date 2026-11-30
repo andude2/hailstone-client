@@ -119,7 +119,9 @@ XMI sequences are selected by zero-based index; an index past the file's sequenc
 
 **Loading.** Music files of the global and zone entries are read ahead on the sound library's worker
 (`SoundLibrary::set_resident_files`), so a track start never reads a large MP3 or opens a `snd*.pfs` on the game
-thread; the mixer decodes streams outside its lock. Decoded waves not used since the previous zone change are freed at
+thread. A track asked for before its read is done, or one no list named (an emitter's), is queued on the worker
+(`SoundLibrary::file_now`) and starts a frame or so later, once read; the game thread never waits for the archive index
+or a read. The mixer decodes streams outside its lock. Decoded waves not used since the previous zone change are freed at
 a zone change, except global waves and ones still playing (`SoundLibrary::drop_idle_waves`).
 
 ### Global music

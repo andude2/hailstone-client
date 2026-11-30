@@ -12,8 +12,10 @@
 --   Server settings the server's name, address, port, its own files folder, Save and Delete
 --   More (Y)        the box set, the game files, the texture pack, the add-ons, About Hailstone (What's new, its
 --                   GitHub page), the music and Quit
---   Box set         each account ticked or not (the first ticked plays in this window, each other in a new one) and
---                   what it plays (a character, or character select on a world), Forget; Play N accounts
+--   Box sets        the server's box sets (core/box_sets.h): the set played, each character in it on or left out
+--                   and what it plays (five a page), how the windows start, whether this window plays too; Play.
+--                   The sets are made, tagged, copied and their settings copied on the mouse's (Modern) screen
+--   Box set playing the launch (hs.BoxLaunch): each window's state; A brings it to the front or starts it again
 --   Add-ons         a GitHub link to an add-on (docs/addons.md) and its install card, the store (every add-on of the
 --                   add-on index: A on one installs it through its card), then every script and plugin: A on one
 --                   lists what can be done with it and what it may do (the server's own: nothing that removes or
@@ -36,7 +38,7 @@ local NAME = "Login"
 local WIDTH = 1180
 local ROW_H, GAP = 64, 10
 local st = {
-  page = "main",      -- "setup", "main", "account", "server", "more", "boxset", "addons", "notes"
+  page = "main",      -- "setup", "main", "account", "server", "more", "boxset", "boxlaunch", "addons", "notes"
   setupStep = 1,      -- the Setup page's step (1 game files, 2 server, 3 account)
   edit = nil,         -- the keys up: { field, title, buf, password, digits, noBlank, back, submit, done }
   pick = nil,         -- a list to choose from: { title, items = { { label, sub, fn, current, disabled } }, back }
@@ -735,92 +737,162 @@ local function serverPage(v, x0, y, x1, w)
   return y + px(72)
 end
 
--- What an account plays in a box login: its character (and that one's world), else character select on a world.
-local function boxPlays(a)
-  if a.character ~= "" then
-    for _, c in ipairs(a.characters) do
-      if c.name == a.character and (a.world == "" or c.world == a.world) then
+-- What a box set's entry plays: its character (and that one's world), else character select on a world.
+local function accountOf(v, name)
+  for _, a in ipairs(v.accounts) do if a.username:lower() == name:lower() then return a end end
+end
+
+local function boxPlays(v, e)
+  if e.character ~= "" then
+    local a = accountOf(v, e.username)
+    for _, c in ipairs(a and a.characters or {}) do
+      if c.name == e.character and c.world == e.world then
         return c.name .. (c.level > 0 and ("  ·  " .. c.level .. " " .. c.classes) or ""), c.world
       end
     end
-    return a.character, a.world
+    return e.character, e.world
   end
-  return "Character select", a.world ~= "" and a.world or "The world played last"
+  return "Character select", e.world ~= "" and e.world or "The world played last"
 end
 
-local function boxPlaysList(v, a, back)
+local function boxPlaysList(v, i, e, back)
   local items = {}
-  for _, c in ipairs(a.characters) do
+  local a = accountOf(v, e.username)
+  for _, c in ipairs(a and a.characters or {}) do
     local sub = (c.level > 0 and ("Level " .. c.level .. " " .. c.classes .. "  ·  ") or "") .. c.world
-    items[#items + 1] = { label = c.name, sub = sub, current = a.character == c.name and a.world == c.world,
-      fn = function() API.pregame.LoginDo("character", a.username, c.name) end }
-  end
-  items[#items + 1] = { label = "Character select", sub = "On the world played last",
-    current = a.character == "" and a.world == "",
-    fn = function()
-      API.pregame.LoginDo("world", a.username, "")
-      API.pregame.LoginDo("character", a.username, "")
-    end }
-  for _, wname in ipairs(v.worlds) do
-    items[#items + 1] = { label = "Character select", sub = "On " .. wname, current = a.character == "" and a.world == wname,
+    items[#items + 1] = { label = c.name, sub = sub, current = e.character == c.name and e.world == c.world,
       fn = function()
-        API.pregame.LoginDo("world", a.username, wname)
-        API.pregame.LoginDo("character", a.username, "") -- (the world alone picks its character: none here)
+        API.pregame.LoginDo("boxEntrySet", i, "world", c.world)
+        API.pregame.LoginDo("boxEntrySet", i, "character", c.name)
       end }
   end
-  openPick("What " .. a.username .. " plays", items, back)
+  items[#items + 1] = { label = "Character select", sub = "On the world played last",
+    current = e.character == "" and e.world == "",
+    fn = function() API.pregame.LoginDo("boxEntrySet", i, "world", "") end }
+  for _, wname in ipairs(v.worlds) do
+    items[#items + 1] = { label = "Character select", sub = "On " .. wname, current = e.character == "" and e.world == wname,
+      fn = function() API.pregame.LoginDo("boxEntrySet", i, "world", wname) end }
+  end
+  openPick("What " .. e.username .. " plays", items, back)
 end
+
+-- How the set's windows are spaced as they start, as a few choices (the mouse's screen sets each number).
+local SPACING = {
+  { "ready", 2, 3, "Wait until ready, 2 at once" }, { "ready", 4, 3, "Wait until ready, 4 at once" },
+  { "ready", 8, 2, "Wait until ready, 8 at once" }, { "delay", nil, 3, "Every 3 seconds" },
+  { "delay", nil, 10, "Every 10 seconds" }, { "delay", nil, 30, "Every 30 seconds" },
+}
+
+local function spacingText(set)
+  if set.pacing == "ready" then return string.format("Wait until ready, %d at once", set.maxLoading) end
+  return string.format("Every %d second%s", set.delay, set.delay == 1 and "" or "s")
+end
+
+local BOX_ROWS = 5
+local BOX_STATE = {
+  waiting = "Waiting", starting = "Starting", loggingIn = "Logging in", retrying = "Trying again",
+  serverSelect = "Picking the world", characterSelect = "Character select", entering = "Entering the world",
+  inWorld = "In the world", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
+}
 
 local function boxPage(v, x0, y, x1, w)
   local rh, gap = px(ROW_H), px(GAP)
   local busy = v.busy
-  y = lines("Tick the accounts to play. The first plays in this window; each other opens a Hailstone window of its own "
-    .. "and enters its character.", x0, y, x1) + gap
-  local first = nil
-  for _, a in ipairs(v.accounts) do if a.box and not first then first = a.username end end
-  local shown = math.min(#v.accounts, 6)
-  local fw, tw = px(130), px(360)
-  for i = 1, shown do
-    local a = v.accounts[i]
+  local set = v.boxSets[v.boxSet]
+  local launch = API.pregame.BoxLaunch()
+  -- the set
+  P.at(x0, y)
+  if P.field(F, "##boxsetpick", "Set", set and set.name or "None yet", w, rh,
+        { chevron = #v.boxSets > 0, labelW = 110, disabled = busy or #v.boxSets == 0,
+          note = #v.boxSets == 0 and "Make sets on the mouse's login screen (or import one there)" or nil }) then
+    local items = {}
+    for i, bs in ipairs(v.boxSets) do
+      items[#items + 1] = { label = bs.name, sub = #bs.entries .. " characters", current = i == v.boxSet,
+        fn = function()
+          API.pregame.LoginDo("boxSetPick", i)
+          st.boxFirst = 0
+        end }
+    end
+    openPick("Box sets", items, "##boxsetpick")
+  end
+  y = y + rh + gap
+  if launch then
     P.at(x0, y)
-    local note = not a.canBox and "Needs a saved password: log in with it once with Save my password on"
-      or a.box and (a.username == first and "Plays in this window" or "Opens a new window") or "Not playing"
-    if P.toggle(F, "##box" .. i, a.username, a.box, a.canBox and tw or (w - fw - gap), rh,
-          { disabled = busy or not a.canBox, note = note }) then
-      API.pregame.LoginDo("box", a.username, not a.box)
-    end
-    if a.canBox then
-      ui.SameLine(0, gap)
-      local what, where = boxPlays(a)
-      if P.field(F, "##plays" .. i, "Plays", what, w - tw - fw - 2 * gap, rh,
-            { labelW = 90, chevron = true, note = where, disabled = busy }) then
-        boxPlaysList(v, a, "##plays" .. i)
-      end
-    end
-    ui.SameLine(0, gap)
-    if P.button(F, "##forget" .. i, "Forget", fw, rh, { disabled = busy, align = 0.5 }) then
-      st.confirm = { "Forget " .. a.username .. "? Its saved password leaves the keyring.", function()
-        API.pregame.LoginDo("forget", a.username)
-        F:want(nil)
-      end }
+    if P.field(F, "##boxlaunch", "Playing", string.format("%d of %d in the world", launch.inWorld, #launch.rows), w, rh,
+          { chevron = true, labelW = 110, note = launch.set }) then
+      st.page = "boxlaunch"
+      st.boxLaunchFirst = 0
+      F:want("##bl1")
     end
     y = y + rh + gap
   end
-  if #v.accounts > shown then
-    T.font(17)
-    T.text(x0, y, (#v.accounts - shown) .. " more accounts: the mouse's login screen lists them all", C.faint)
-    local _, th = ui.CalcTextSize("Ag")
-    T.unfont()
-    y = y + th + gap
+  if not set then return y end
+  -- its entries, BOX_ROWS a page
+  local n = #set.entries
+  st.boxFirst = math.max(0, math.min(st.boxFirst or 0, math.max(0, n - BOX_ROWS)))
+  local fw = px(360)
+  for k = 1, math.min(BOX_ROWS, n - st.boxFirst) do
+    local i = st.boxFirst + k
+    local e = set.entries[i]
+    P.at(x0, y)
+    local note = not e.passwordSaved and "No saved password" or e.online and "Playing now" or (e.on and "Plays" or "Left out")
+    if P.toggle(F, "##box" .. k, e.username, e.on, fw, rh, { disabled = busy, note = note }) then
+      API.pregame.LoginDo("boxEntrySet", i, "on", not e.on)
+    end
+    ui.SameLine(0, gap)
+    local what, where = boxPlays(v, e)
+    if P.field(F, "##plays" .. k, "Plays", what, w - fw - gap, rh,
+          { labelW = 90, chevron = true, note = where, disabled = busy }) then
+      boxPlaysList(v, i, e, "##plays" .. k)
+    end
+    y = y + rh + gap
   end
+  if n > BOX_ROWS then
+    local bw = (w - gap) / 2
+    P.at(x0, y)
+    if P.button(F, "##boxprev", "Previous", bw, rh, { disabled = st.boxFirst == 0, align = 0.5 }) then
+      st.boxFirst = math.max(0, st.boxFirst - BOX_ROWS)
+    end
+    ui.SameLine(0, gap)
+    if P.button(F, "##boxnext", string.format("Next  (%d-%d of %d)", st.boxFirst + 1, math.min(n, st.boxFirst + BOX_ROWS), n),
+          bw, rh, { disabled = st.boxFirst + BOX_ROWS >= n, align = 0.5 }) then
+      st.boxFirst = st.boxFirst + BOX_ROWS
+    end
+    y = y + rh + gap
+  end
+  -- how it starts
+  local hw = (w - gap) / 2
+  P.at(x0, y)
+  if P.field(F, "##boxspacing", "Start", spacingText(set), hw, rh, { chevron = true, labelW = 90, disabled = busy }) then
+    local items = {}
+    for _, o in ipairs(SPACING) do
+      items[#items + 1] = { label = o[4], current = spacingText(set) == o[4], fn = function()
+        API.pregame.LoginDo("boxSetOption", "pacing", o[1])
+        if o[2] then API.pregame.LoginDo("boxSetOption", "maxLoading", o[2]) end
+        API.pregame.LoginDo("boxSetOption", "delay", o[3])
+      end }
+    end
+    openPick("How the windows start", items, "##boxspacing")
+  end
+  ui.SameLine(0, gap)
+  if P.toggle(F, "##boxlauncher", "This window plays too", not set.launcher, hw, rh,
+        { disabled = busy, note = set.launcher and "It stays here and starts the others" or "It plays the first" }) then
+    API.pregame.LoginDo("boxSetOption", "launcher", not set.launcher)
+  end
+  y = y + rh + gap
+  if #v.boxMissing > 0 then
+    y = lines(#v.boxMissing .. " account(s) without a saved password: log in with each once with Save my password "
+      .. "on, or save them on the mouse's login screen.", x0, y, x1) + gap
+  end
+  if v.boxStatus.text ~= "" then y = lines(v.boxStatus.text, x0, y, x1) + gap end
   y = y + px(8)
   P.at(x0, y)
-  local n = v.boxCount
-  local label = n == 0 and "Tick the accounts to play" or n == 1 and "Play 1 account" or ("Play " .. n .. " accounts")
+  local label = v.boxLaunching and "A box set is playing" or v.boxCount == 0 and "Tick the characters to play"
+    or ("Play " .. set.name .. " (" .. v.boxCount .. ")")
   local bw = (w - gap) / 2
   if P.button(F, "##loginbox", label, w - bw - gap, px(72), { primary = v.boxReady, disabled = busy or not v.boxReady,
         glyph = "start", align = 0.5 }) then
-    API.pregame.LoginDo("loginBox")
+    API.pregame.LoginDo("boxPlay")
   end
   ui.SameLine(0, gap)
   if P.button(F, "##back", "Back", bw, px(72), { glyph = "b", align = 0.5 }) then
@@ -838,6 +910,56 @@ local function boxPage(v, x0, y, x1, w)
   return y + px(72)
 end
 
+-- The launch's windows (hs.BoxLaunch): A brings one to the front, or starts one that ended again.
+local function boxLaunchPage(v, x0, y, x1, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local launch = API.pregame.BoxLaunch()
+  if not launch then
+    st.page = "boxset"
+    F:want("##boxsetpick")
+    return y
+  end
+  local n = #launch.rows
+  st.boxLaunchFirst = math.max(0, math.min(st.boxLaunchFirst or 0, math.max(0, n - 6)))
+  for k = 1, math.min(6, n - st.boxLaunchFirst) do
+    local i = st.boxLaunchFirst + k
+    local r = launch.rows[i]
+    P.at(x0, y)
+    if P.field(F, "##bl" .. k, r.character ~= "" and r.character or r.username, BOX_STATE[r.state] or r.state, w, rh,
+          { labelW = 300, note = r.note ~= "" and r.note or nil }) then
+      if r.running then API.pregame.BoxLaunchDo("focus", i)
+      elseif not r.self then API.pregame.BoxLaunchDo("relaunch", i) end
+    end
+    y = y + rh + gap
+  end
+  local bw = (w - 3 * gap) / 4
+  P.at(x0, y)
+  if P.button(F, "##blprev", "Previous", bw, rh, { disabled = st.boxLaunchFirst == 0, align = 0.5 }) then
+    st.boxLaunchFirst = math.max(0, st.boxLaunchFirst - 6)
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##blnext", "Next", bw, rh, { disabled = st.boxLaunchFirst + 6 >= n, align = 0.5 }) then
+    st.boxLaunchFirst = st.boxLaunchFirst + 6
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##blstop", "Stop starting", bw, rh, { disabled = not launch.queued, align = 0.5 }) then
+    API.pregame.BoxLaunchDo("stop")
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##blclose", "Close all", bw, rh, { align = 0.5 }) then
+    st.confirm = { "Close every other window? In the world they camp to the desktop.", function()
+      API.pregame.BoxLaunchDo("closeAll")
+    end }
+  end
+  y = y + rh + gap
+  P.at(x0, y)
+  if P.button(F, "##back", "Back", w, px(72), { glyph = "b", align = 0.5 }) then
+    st.page = "boxset"
+    F:want("##boxlaunch")
+  end
+  return y + px(72)
+end
+
 local function noop() end
 
 local function morePage(v, x0, y, x1, w)
@@ -845,12 +967,12 @@ local function morePage(v, x0, y, x1, w)
   local busy = v.busy
   if canBox(v) then
     P.at(x0, y)
-    local ticked = v.boxCount > 0 and (v.boxCount == 1 and "1 account ticked" or (v.boxCount .. " accounts ticked"))
-      or "None ticked"
-    if P.field(F, "##boxset", "Box set", ticked, w, px(76),
-          { chevron = true, note = "Several accounts at once, each in its own window", disabled = busy }) then
+    local set = v.boxSets[v.boxSet]
+    local ticked = set and (set.name .. "  ·  " .. v.boxCount .. " playing") or "None yet"
+    if P.field(F, "##boxset", "Box sets", ticked, w, px(76),
+          { chevron = true, note = "Characters that play together, each in its own window", disabled = busy }) then
       st.page = "boxset"
-      F:want("##box1")
+      F:want("##boxsetpick")
     end
     y = y + px(76) + gap + px(12)
   end
@@ -1000,7 +1122,7 @@ local function addonsPage(v, x0, y, x1, w)
   else
     y = lines(a.whyOff, x0, y, x1) + gap
   end
-  if a.inspecting or a.status.text ~= "" then y = y + P.status(a.status, a.inspecting, x0, y, x1) + gap end
+  if a.inspecting or a.moving or a.status.text ~= "" then y = y + P.status(a.status, a.inspecting or a.moving, x0, y, x1) + gap end
 
   local o = a.offer
   if o then
@@ -1261,6 +1383,7 @@ local function hints(v)
   if st.page == "setup" and st.setupStep < 3 then return HINTS_OTHER end -- (Start logs in from the account step)
   if st.page == "server" or st.page == "account" or st.page == "setup" then return HINTS_SERVER end
   if st.page == "boxset" then return HINTS_BOX end
+  if st.page == "boxlaunch" then return HINTS_OTHER end
   return HINTS_OTHER
 end
 
@@ -1297,8 +1420,15 @@ local function shortcuts(v)
   end
   -- (the keyboard's Enter and Escape: only while this window has the focus and nothing is being typed)
   local keys = W.focused() and not ui.GetIO().typing
+  if st.page == "boxlaunch" then
+    if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
+      st.page = "boxset"
+      F:want("##boxlaunch")
+    end
+    return
+  end
   if st.page == "boxset" then
-    if P.press("start") and v.boxReady and not v.busy then API.pregame.LoginDo("loginBox") end
+    if P.press("start") and v.boxReady and not v.busy then API.pregame.LoginDo("boxPlay") end
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
       st.page = "more"
       F:want("##boxset")
@@ -1374,14 +1504,14 @@ ui.window(NAME, function()
     local test = ui.GetSetting("test.login") or ""
     if test == st.tested then test = "" else st.tested = test end
     if test == "server" or test == "more" or test == "notes" or test == "account" then st.page = test
-    elseif test == "boxset" and canBox(v) then st.page = test
+    elseif (test == "boxset" or test == "boxlaunch") and canBox(v) then st.page = test
     elseif test:match("^setup") then st.page, st.setupStep = "setup", tonumber(test:sub(6)) or 1
     elseif test == "addons" then API.pregame.LoginSet("addonsOpen", true)
     elseif test == "keys" then openEdit({ field = "username", title = "Username", text = v.username, back = "##user", byPad = true })
     elseif test == "servers" and not v.transient then openPick("Server", serverList(v), "##server") end
   end
   if v.transient and (st.page == "server" or st.page == "setup") then st.page = "main" end
-  if st.page == "boxset" and not canBox(v) then st.page = "more" end
+  if (st.page == "boxset" or st.page == "boxlaunch") and not canBox(v) then st.page = "more" end
   if st.page == "account" and #v.characters == 0 then st.page = "main" end -- (the account is on Main then)
   -- the add-ons page follows view.addons.open (the client keeps it, as the other pack's card)
   if v.addons.open and st.page ~= "addons" then st.page = "addons"
@@ -1404,7 +1534,8 @@ ui.window(NAME, function()
     T.unfont()
     local sub = st.page == "server" and ("Server settings  ·  " .. serverName(v))
       or st.page == "more" and "More options" or st.page == "addons" and "Add-ons"
-      or st.page == "notes" and "What's new" or st.page == "boxset" and "Box set"
+      or st.page == "notes" and "What's new" or st.page == "boxset" and "Box sets"
+      or st.page == "boxlaunch" and "Box set playing"
       or st.page == "setup" and ("Welcome  ·  step " .. st.setupStep .. " of 3")
       or st.page == "account" and ("Log in  ·  " .. serverName(v)) or serverName(v)
     T.font(22)
@@ -1436,6 +1567,8 @@ ui.window(NAME, function()
       bottom = accountPage(v, x0, y, x1, w)
     elseif st.page == "boxset" then
       bottom = boxPage(v, x0, y, x1, w)
+    elseif st.page == "boxlaunch" then
+      bottom = boxLaunchPage(v, x0, y, x1, w)
     elseif st.page == "setup" then
       bottom = setupPage(v, x0, y, x1, w)
     else

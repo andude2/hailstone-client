@@ -379,6 +379,16 @@ function T.Button(id, x0, y0, x1, y1, s, label, opts)
 end
 
 -- ---------------------------------------------------------------- formats
+-- A hotbar tile has room for one unit.
+function T.CooldownText(ms)
+  if ms < 1000 then return nil end
+  local hour = 3600000
+  if ms >= 2 * hour then return ((ms + hour // 2) // hour) .. "h" end
+  local sec = (ms + 999) // 1000
+  if sec >= 60 then return ((sec + 59) // 60) .. "m" end
+  return tostring(sec)
+end
+
 function T.Duration(ms)
   if not ms or ms < 0 or ms >= 100 * 3600000 then return "" end -- permanent, or long enough to be (an aura)
   local sec = math.floor(ms / 1000)
