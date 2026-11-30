@@ -996,21 +996,35 @@ TEST_CASE("TLO: GameTime advances between packets and carries the game calendar"
     ctx.conn = world.conn.get();
     auto parse = [&](std::string_view text) { return mq::parse_macro_data(ctx, text); };
     CHECK(parse("${GameTime}") == "NULL");
+    // The server's hour is 1..24 with hour h meaning h - 1 o'clock (as /time prints it), so the packet's
+    // 12:35 is 11:35 AM: the TLO reports the clock hour, 0..23, as MacroQuest's Hour does.
+    world.conn->receive_zone_packet_for_test(net::encode(net::TimeOfDay{12, 35, 11, 7, 4009}));
+    CHECK(parse("${GameTime}") == "11:35");
+    CHECK(parse("${GameTime.Time24}") == "11:35");
+    CHECK(parse("${GameTime.Hour}:${GameTime.Minute}") == "11:35");
+    CHECK(parse("${GameTime.Day}/${GameTime.Month}/${GameTime.Year}") == "11/7/4009");
+    CHECK(parse("${GameTime.Night}") == "FALSE");
     world.conn->receive_zone_packet_for_test(net::encode(net::TimeOfDay{18, 59, 28, 12, 3200}));
-    CHECK(parse("${GameTime}") == "18:59");
+    CHECK(parse("${GameTime}") == "17:59");
     CHECK(parse("${GameTime.Night}") == "FALSE");
     clock.advance(std::chrono::milliseconds{2999});
-    CHECK(parse("${GameTime.Time24}") == "18:59");
+    CHECK(parse("${GameTime.Time24}") == "17:59");
     clock.advance(std::chrono::milliseconds{1});
-    CHECK(parse("${GameTime}") == "19:00");
-    CHECK(parse("${GameTime.Time24}") == "19:00");
-    CHECK(parse("${GameTime.Hour}:${GameTime.Minute}") == "19:0");
+    CHECK(parse("${GameTime}") == "18:00");
+    CHECK(parse("${GameTime.Time24}") == "18:00");
+    CHECK(parse("${GameTime.Hour}:${GameTime.Minute}") == "18:0");
     CHECK(parse("${GameTime.Day}/${GameTime.Month}/${GameTime.Year}") == "28/12/3200");
+    CHECK(parse("${GameTime.Night}") == "FALSE");
+    clock.advance(std::chrono::milliseconds{60 * 3000}); // one game hour: night from 19:00
+    CHECK(parse("${GameTime}") == "19:00");
     CHECK(parse("${GameTime.Night}") == "TRUE");
-    clock.advance(std::chrono::milliseconds{6 * 60 * 3000});
-    CHECK(parse("${GameTime}") == "01:00");
+    clock.advance(std::chrono::milliseconds{5 * 60 * 3000});
+    CHECK(parse("${GameTime}") == "00:00");
     CHECK(parse("${GameTime.Day}/${GameTime.Month}/${GameTime.Year}") == "1/1/3201");
     CHECK(parse("${GameTime.Night}") == "TRUE");
+    clock.advance(std::chrono::milliseconds{6 * 60 * 3000}); // to 06:00: night is over
+    CHECK(parse("${GameTime}") == "06:00");
+    CHECK(parse("${GameTime.Night}") == "FALSE");
 }
 
 TEST_CASE("spawn search: random text parses and searches without fault") {

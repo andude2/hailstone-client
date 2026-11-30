@@ -530,7 +530,7 @@ An AA the player owns. Its plain value is its ability (group) id.
 | `plugin` | its name when loaded, else NULL | `IsLoaded`, `Name` |
 | `debuff` | `Count` | `Count` (all four), `Poisoned`, `Diseased`, `Cursed`, `Corrupted`: counters, summed over every buff; `Silenced`: bool, a buff silences (SPA 96) |
 | `time` | `hh:mm:ss` | `Hour`, `Minute`, `Second`, `Day`, `Month`, `Year`, `DayOfWeek` (1 Sunday), `Date` (`MM/DD/YYYY`), `Time24`, `SecondsSinceMidnight`, `Night` (before 6:00 or from 19:00) |
-| `gametime` | `hh:mm` | `Hour`, `Minute`, `Day`, `Month`, `Year`, `Night`, `Time24` |
+| `gametime` | `hh:mm` | `Hour` (0..23, the clock hour `/time` shows: the server's hour h, 1..24, is h − 1 o'clock), `Minute`, `Day`, `Month`, `Year`, `Night` (before 6:00 or from 19:00), `Time24` |
 | `navigation` | `Active` | `Active`, `Paused`, `MeshLoaded`, `MeshComplete`, `TilesBuilt`, `TilesTotal`, `Destination`, `Remaining`, `PathExists[dest]`, `PathLength[dest]` (-1 for no path), `Velocity` (the player's speed, units a second); docs/navigation.md "The Navigation TLO" |
 | `stick` | `ON` or `OFF` | `Active`, `Status` (`ON`, `PAUSED` or `OFF`), `Distance`, `StickTarget` (spawn id, 0 none), `StickTargetName`, `Stopped` (within the stick's distance), `Behind` (and at the spawn's back); docs/navigation.md |
 | `auratype` | its name | `ID` (its number, 1-based), `Name`, `SpawnID` (the aura's spawn), `Find[text]` (where the text first appears in the name, 1-based, any case). MacroQuest's `Remove` method is not supported: `/removeaura <name>` removes one |

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- MacroQuest's `${GameTime}` (and its `Hour` and `Time24`) tells the same time as `/time`: the server's hour 12 is 11 AM, so the TLO now gives hour 11 (0..23, as MacroQuest's `Hour` does) where it gave 12 before. `Night` is read from that clock hour too, so night now runs from 19:00 to 06:00 of the time `${GameTime}` shows. A script that compared `GameTime.Hour` against the server's raw 1..24 hour needs its hour one less.
 - Headless clients start the player's Lua scripts listed in `scripts.autoload`, subject to the server's script rules, just like graphical clients.
 - Headless clients join the local Lua actors mesh by default, like graphical clients, and identify messages with their login account. Set `actors.network = off` in `hailstone.ini` to keep their scripts local.
 - The bazaar search results, the point merchants' goods and dragging an item out of an inventory slot use Alt as the modifier, as RoF2 does: Alt + click inspects or previews, and Alt + drag puts a hot button for the slot instead of the item on the cursor. They took Shift or Ctrl by mistake.

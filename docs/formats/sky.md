@@ -123,6 +123,8 @@ The calendar clock that `/time` and the `GameTime` TLO show runs at the same rat
 - It adds 20 × the whole real seconds since the packet (a 32-bit product) to the date with carries: hours 1..24, days
   1..28, months 1..12, a year past 9999 cleared.
 - `/time` prints `%#x - %#I %p` with the weekday (day − 1) % 7 from Sunday, so every game month starts on a Sunday.
+- Both read hour h as h − 1 o'clock: the `GameTime` TLO's string, `Hour` and `Time24` use the clock hour 0..23
+  (MacroQuest's `Hour` is 0..23 too), so `/time`'s 11 AM is the TLO's hour 11, not the packet's 12.
 
 Checked: `EQWorldData::AdvanceTime` @0x7dbff0, `EQWorldData::CurrentGameTime` @0x7dc130.
 

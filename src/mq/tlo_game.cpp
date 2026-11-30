@@ -1808,12 +1808,15 @@ void register_misc_types() {
         return V::boolean(t.tm_hour < 6 || t.tm_hour >= 19);
     });
 
-    // GameTime: Norrath's clock, advancing between OP_TimeOfDay packets.
+    // GameTime: Norrath's clock, advancing between OP_TimeOfDay packets. The packet's hour runs 1..24 with
+    // hour h meaning h - 1 o'clock (as /time prints it, game::format_game_time); the TLO reports the clock
+    // hour 0..23, as MacroQuest's Hour does, so ${GameTime} and /time agree.
+    auto clock_hour = [](const net::TimeOfDay& t) { return ((static_cast<int>(t.hour) - 1) % 24 + 24) % 24; };
     Type& gt = const_cast<Type&>(*g.gametime);
-    gt.to_value = [](const Context& c, const Value&) -> V {
+    gt.to_value = [clock_hour](const Context& c, const Value&) -> V {
         const auto t = c.conn ? c.conn->current_time_of_day() : std::nullopt;
         if (!t) return V::nil();
-        return V::string(std::format("{:02}:{:02}", t->hour, t->minute));
+        return V::string(std::format("{:02}:{:02}", clock_hour(*t), t->minute));
     };
     auto gf = [](const char* name, auto fn) {
         add(g.gametime, name, [fn](const Context& c, const Value&, std::string_view) -> V {
@@ -1821,13 +1824,13 @@ void register_misc_types() {
             return t ? fn(*t) : V::nil();
         });
     };
-    gf("Hour", [](const net::TimeOfDay& t) { return V::integer(t.hour); });
+    gf("Hour", [clock_hour](const net::TimeOfDay& t) { return V::integer(clock_hour(t)); });
     gf("Minute", [](const net::TimeOfDay& t) { return V::integer(t.minute); });
     gf("Day", [](const net::TimeOfDay& t) { return V::integer(t.day); });
     gf("Month", [](const net::TimeOfDay& t) { return V::integer(t.month); });
     gf("Year", [](const net::TimeOfDay& t) { return V::integer(t.year); });
-    gf("Night", [](const net::TimeOfDay& t) { return V::boolean(t.hour < 6 || t.hour >= 19); });
-    gf("Time24", [](const net::TimeOfDay& t) { return V::string(std::format("{:02}:{:02}", t.hour, t.minute)); });
+    gf("Night", [clock_hour](const net::TimeOfDay& t) { const int h = clock_hour(t); return V::boolean(h < 6 || h >= 19); });
+    gf("Time24", [clock_hour](const net::TimeOfDay& t) { return V::string(std::format("{:02}:{:02}", clock_hour(t), t.minute)); });
 }
 
 // ---------------------------------------------------------------- the members E3 reads (MacroQuest's meanings)

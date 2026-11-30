@@ -1590,6 +1590,10 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - MQ's `SerializeProto` takes any key sol2 calls a `uint32_t` (`k.is<uint32_t>()`, then `as<uint32_t>()`). Whether
     that is true of -1 or 2.5, and what number they become, depends on how MQ builds sol2 (`SOL_SAFE_NUMERICS`).
   - Settle: send `{[-1]='a', [2.5]='b'}` between two MQ scripts and print the keys that arrive.
+- **`GameTime.Night`'s morning edge.** `player` (`mq/tlo_game.cpp`) MacroQuest's docs call night 7:00 PM to
+  6:59 AM, which ends it at 07:00; Hailstone ends it at 06:00, the edge its `time` type's `Night` already used.
+  Now: before 6:00 or from 19:00 of the clock hour `GameTime.Hour` gives (0..23). Settle: `${GameTime.Night}`
+  at 06:xx game time in MacroQuest.
 - **Actors: a call to an address with no mailbox.** `player` (`net/actor_bus.cpp`)
   - Now: the call fails with `RoutingFailed`.
   - MQ's client hands such a message to its pipe client, which drops it, so the callback seems never to be called.
