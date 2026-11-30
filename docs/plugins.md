@@ -531,6 +531,8 @@ line, and the script runs on, as in MQ. `mq.exit` in a handler ends the script.
 **Between clients.** Each client publishes on a ZeroMQ socket bound to a free loopback port, and writes a presence
 file, `actors/<uuid>.peer`, holding its process, port, account, server and character. The file is written when the
 client starts and again when one of those changes; nothing rewrites it to say the client is still there.
+Graphical and headless clients both read `actors.network` from the shared `hailstone.ini` setting. Headless clients
+identify themselves with the login account and the server and character they are playing.
 
 - **Liveness.** While it runs, a client holds an OS lock on `actors/<uuid>.lock`, which the system lets go when the
   process ends, a crash included. A `.peer` whose lock no one holds is a client gone: the first client to see it

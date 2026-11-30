@@ -1010,6 +1010,7 @@ int run_headless(HeadlessOptions options) {
     // the character's config folder by it — so an empty answer silently
     // disables both, as an empty profile would in the graphical client.
     const std::string server_label = ticket.server_name;
+    const std::string account_label = options.user;
     AutomationEnv env;
     env.install_dir = platform::install_dir();
     env.data_dir = platform::data_dir();
@@ -1020,6 +1021,11 @@ int run_headless(HeadlessOptions options) {
     };
     env.profile_name = [&server_label] { return server_label; };
     env.connection = [&conn] { return conn.get(); };
+    Config startup_config;
+    startup_config.load(default_config_path());
+    env.script_autoload = startup_config.get("scripts.autoload").value_or("");
+    env.actors_network = startup_config.get("actors.network").value_or("local") != "off";
+    env.account_name = [&account_label] { return account_label; };
     Config ability_config;
     ActionsUi ability_actions(ability_config, {});
     UiHost ability_host;

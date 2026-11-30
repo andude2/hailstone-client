@@ -349,6 +349,10 @@ logs the pending consent once and the plugin stays unloaded; allow it from
 the graphical client on that server first. A player's own plugins (such as
 HSMono in `plugins/`) need no consent and load by the usual
 `plugins.autoload` rules — headless loads every allowed one (`"*"`).
+Player Lua scripts named in `hailstone.ini`'s `scripts.autoload` are also
+started by headless when the server's rules allow them, matching the
+graphical client. The setting is shared by all characters in this Hailstone
+folder.
 
 ## Not wired yet (scaffold)
 
