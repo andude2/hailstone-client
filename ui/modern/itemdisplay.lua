@@ -1,8 +1,8 @@
 -- Item displays: replace the game's ItemDisplayWindow (and its copies ItemDisplayWindow#2..#6: the game shows
--- several at once). The item's information as one scrolling card: the icon and the name in the colour the game
+-- several at once). The item's fixed header shows the icon and the name in the colour the game
 -- gives it (green: you can equip it, red: you cannot), the flags as chips, the class / race / deity / slot lines as
--- captioned rows, the stat grid in its own columns (they fold into fewer as the window narrows, the heroic bonuses
--- beside their values, the game's tooltips on the names), and the description with its effects. Everything is the
+-- captioned rows. The scrolling body shows the stat grid in the stock window's three columns (heroic bonuses beside
+-- their values and the game's tooltips on the names) and the description with its effects. Everything is the
 -- game's text (CItemDisplayWnd's children: the info lines, IDW_Row<r>Col<c>Stat / Value, IDW_Heroic<n>, the
 -- description STML); the Modified switch is the window's own button. The augment sockets are the window's socket
 -- rows (UpdateAugmentSlots) with its buttons. Hailstone's item comparison (docs/item-compare.md) puts each stat's
@@ -82,8 +82,10 @@ local function captioned(lines)
   return rows
 end
 
--- The stat grid by its columns: { { stat, value, color, tooltip, heroic, key } or false (a blank row between two
--- blocks) ... } per column, blanks only between cells. key: the comparison's key for the row (the window's
+-- The stat grid by the game's columns and rows: cols[c] = { cells = { [row] = { stat, value, color, tooltip, heroic,
+-- key } }, last = the last row with a cell }, the columns the item uses (an empty one keeps its place). A cell keeps
+-- the row the window built it at, so the first block (Size, AC, damage...) and the stats under it line up across the
+-- columns as CItemDisplayWnd lays them out (16 pixels a row). key: the comparison's key for the row (the window's
 -- IDW_Row<r>Col<c>Key, Hailstone's), on the first row of that stat only (haste can take several), else nil.
 local function statColumns(win)
   -- the heroic labels sit beside their values (hs.ChildRect: x by column, y by row, 16 pixels a row)
@@ -101,23 +103,20 @@ local function statColumns(win)
   end
   local cols, seen = {}, {}
   for c = 1, 3 do
-    local list, gap = {}, false
+    local cells, last = {}, 0
     for r = 1, ROWS do
       local ids = CELL_IDS[c][r]
       local sid, vid, kid = ids[1], ids[2], ids[3]
       local stat = API.windows.ChildShown(win, sid) ~= false and trim(W.Text(win, sid)) or ""
       if stat ~= "" then
-        if gap and #list > 0 then list[#list + 1] = false end
-        gap = false
         local key = W.Text(win, kid)
         if key == "" or seen[key] then key = nil else seen[key] = true end
-        list[#list + 1] = { stat:gsub(":$", ""), trim(W.Text(win, vid)), childColor(win, vid, C.text),
+        cells[r] = { stat:gsub(":$", ""), trim(W.Text(win, vid)), childColor(win, vid, C.text),
           API.windows.ChildTooltip(win, sid) or "", heroic[r * 4 + c], key }
-      else
-        gap = true
+        last = r
       end
     end
-    if #list > 0 then cols[#cols + 1] = list end
+    if last > 0 then cols[c] = { cells = cells, last = last } end
   end
   return cols
 end
@@ -161,27 +160,22 @@ end
 local CMP_KIND = { good = "good", bad = "bad", mixed = "gold", muted = "muted", text = "text" }
 local function kindColor(kind) return C[CMP_KIND[kind] or "text"] or C.text end
 
--- One "name  value +heroic  change" line of a stat column, `w` wide. deltas: the comparison's changes by key
--- (compare_lines.lua byKey), or nil; the change for the row's stat goes at the right, its before and after in the
--- row's tooltip.
-local function statLine(cell, w, s, deltas)
+-- One "name  value +heroic  change" line of a stat column, `w` wide. `reserve` is the column's room for the heroic
+-- after the value, so every value keeps one right edge whether its row has a heroic or not (+345 hangs right of the
+-- 127, as the stock window's IDW_Heroic<n> does). deltas: the comparison's changes by key (compare_lines.lua
+-- byKey), or nil; the change for the row's stat goes at the column's right, its before and after in the tooltip.
+local function statLine(cell, w, s, deltas, reserve)
   local x, y = ui.GetCursorScreenPos()
   local _, th = T.TextSize("Ag", T.font.small)
   ui.Dummy(w, th + 3 * s)
   local hov = ui.IsItemHovered()
   if hov then ui.DrawRectFilled(x - 3 * s, y, x + w + 3 * s, y + th + 3 * s, C.ink[1], C.ink[2], C.ink[3], 0.05, 4 * s) end
   T.Text(x, y + 1 * s, cell[1], C.muted, T.font.small)
-  local right = x + w
+  local base = x + w - reserve
+  T.Text(base, y + 1 * s, cell[2], cell[3], T.font.small, "right")
+  if cell[5] and cell[5][1] ~= "" then T.Text(base, y + 1 * s, cell[5][1], cell[5][2], T.font.small, "left") end
   local ch = deltas and cell[6] and deltas[cell[6]]
-  if ch then
-    local dw = T.Text(right, y + 1 * s, CL.signed(ch.key, ch.delta), kindColor(CL.kind(ch)), T.font.small, "right")
-    right = right - dw - 6 * s
-  end
-  if cell[5] and cell[5][1] ~= "" then
-    local hw = T.Text(right, y + 1 * s, cell[5][1], cell[5][2], T.font.small, "right")
-    right = right - hw - 4 * s
-  end
-  T.Text(right, y + 1 * s, cell[2], cell[3], T.font.small, "right")
+  if ch then T.Text(x + w, y + 1 * s, CL.signed(ch.key, ch.delta), kindColor(CL.kind(ch)), T.font.small, "right") end
   if hov then
     local tip = cell[4]
     if ch then tip = (tip ~= "" and (tip .. "\n") or "") .. "Yours: " .. CL.change(ch) end
@@ -190,44 +184,43 @@ local function statLine(cell, w, s, deltas)
 end
 
 local function statGrid(cols, s, width, deltas)
-  if #cols == 0 then return end
-  local gap = 18 * s
-  local fit = math.max(1, math.min(#cols, math.floor((width + gap) / (150 * s + gap))))
-  local groups = cols
-  if fit < #cols then
-    -- fewer columns than the game's: its columns one after the other, split evenly (a block keeps its gap)
-    local flat = {}
-    for i, col in ipairs(cols) do
-      if i > 1 then flat[#flat + 1] = false end
-      for _, cell in ipairs(col) do flat[#flat + 1] = cell end
-    end
-    groups = {}
-    local per = math.ceil(#flat / fit)
-    for i, cell in ipairs(flat) do
-      local g = math.min(fit, (i - 1) // per + 1)
-      groups[g] = groups[g] or {}
-      local list = groups[g]
-      if cell or #list > 0 then list[#list + 1] = cell end
+  local last = 0
+  for c = 1, 3 do if cols[c] then last = math.max(last, cols[c].last) end end
+  if last == 0 then return end
+  -- The stock window's three columns, each cell at its row: the first block and the stats under it line up across
+  -- the columns, and a column keeps its place as the window narrows (it is never folded into another's order).
+  local gap = 12 * s
+  local cw = (width - 2 * gap) / 3
+  -- Each column's room for its widest heroic label, kept on the rows without one: the values keep one right edge.
+  local reserve = { 0, 0, 0 }
+  for c = 1, 3 do
+    local col = cols[c]
+    if col then
+      for r = 1, col.last do
+        local cell = col.cells[r]
+        if cell and cell[5] and cell[5][1] ~= "" then
+          reserve[c] = math.max(reserve[c], T.TextSize(cell[5][1], T.font.small) + 4 * s)
+        end
+      end
     end
   end
-  local n = #groups
-  local cw = (width - gap * (n - 1)) / n
   local x0, y0 = ui.GetCursorScreenPos()
-  local bottom = y0
   local _, th = T.TextSize("Ag", T.font.small)
-  for g, list in ipairs(groups) do
-    local gx = x0 + (g - 1) * (cw + gap)
-    ui.SetCursorScreenPos(gx, y0)
-    for i, cell in ipairs(list) do
-      if cell then statLine(cell, cw, s, deltas)
-      elseif i < #list then ui.Dummy(cw, th * 0.5) end
-      ui.SetCursorScreenPos(gx, select(2, ui.GetCursorScreenPos()))
+  local rowH = th + 3 * s
+  for c = 1, 3 do
+    local col = cols[c]
+    if col then
+      local gx = x0 + (c - 1) * (cw + gap)
+      for r = 1, col.last do
+        local cell = col.cells[r]
+        if cell then
+          ui.SetCursorScreenPos(gx, y0 + (r - 1) * rowH)
+          statLine(cell, cw, s, deltas, reserve[c])
+        end
+      end
     end
-    local _, y = ui.GetCursorScreenPos()
-    bottom = math.max(bottom, y)
-    if g > 1 then ui.DrawLine(gx - gap / 2, y0 + 2 * s, gx - gap / 2, y - 2 * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1) end
   end
-  ui.SetCursorScreenPos(x0, bottom)
+  ui.SetCursorScreenPos(x0, y0 + last * rowH)
   ui.Dummy(width, 0)
 end
 
@@ -363,8 +356,14 @@ local function comparisonFor(win, item)
   if index > #c.slots then index = 1 end
   if not k.parts or k.index ~= index or k.cols ~= item.cols then
     local skip = {}
-    for _, col in ipairs(item.cols) do
-      for _, cell in ipairs(col) do if cell and cell[6] then skip[cell[6]] = true end end
+    for c = 1, 3 do
+      local col = item.cols[c]
+      if col then
+        for r = 1, col.last do
+          local cell = col.cells[r]
+          if cell and cell[6] then skip[cell[6]] = true end
+        end
+      end
     end
     k.parts = CL.parts(c, index, { full = true, skip = skip })
     k.deltas = CL.byKey(k.parts.slot)
@@ -455,7 +454,7 @@ local function body(win, w, h, s)
   local descRaw = W.Text(win, "ItemDescription")
   local item = readItem(win, mod, descRaw, tex, u0, v0)
   local lines = item.lines
-  -- header: the icon, the name in the game's colour, the flags
+  -- Fixed header: icon, name, flags and restrictions.
   local x, y = ui.GetCursorScreenPos()
   local icon = 44 * s
   if tex == false then tex = nil end
@@ -488,9 +487,7 @@ local function body(win, w, h, s)
     if ui.Button("Transfer evolving experience##evolve", -1, 0) then API.evolving.OpenFromDisplay(win) end
   end
 
-  -- the rest scrolls
-  ui.BeginChild("##idbody", 0, 0, false)
-  local cw = ui.GetContentRegionAvail()
+  -- Keep the item restrictions visible while the details scroll.
   local info = item.info
   if #info > 0 then
     local capW = 0
@@ -509,11 +506,14 @@ local function body(win, w, h, s)
       ui.SetCursorScreenPos(rx, ny + 1 * s)
     end
   end
+  ui.BeginChild("##idbody", 0, 0, false)
+  local cw = ui.GetContentRegionAvail()
   local cols = item.cols
   local cmp = comparisonFor(win, item)
-  if #cols > 0 or cmp then W.Heading("Stats") end
+  local hasGrid = next(cols) ~= nil
+  if hasGrid or cmp then W.Heading("Stats") end
   if cmp then comparisonHeader(win, cmp, s) end
-  if #cols > 0 then statGrid(cols, s, cw, cmp and cmp.deltas) end
+  if hasGrid then statGrid(cols, s, cw, cmp and cmp.deltas) end
   if cmp then comparisonRest(cmp, s, cw) end
   if mod ~= "" and API.windows.ChildShown(win, "IDW_ModButton") ~= false then
     -- the window's Modified button: its label says which values the grid shows

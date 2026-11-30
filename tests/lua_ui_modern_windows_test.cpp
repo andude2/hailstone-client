@@ -271,3 +271,74 @@ TEST_UI_API_ATTACH(hs)
         CHECK(box_text() == "5");
     });
 }
+
+TEST_CASE("Modern UI: Item restrictions stay outside the scrolling stats") {
+    ModernPack pack("lua_ui_item_header_test", "itemdisplay.lua");
+    if (!pack.ok) return;
+    pack.write("lib/hud.lua", R"lua(
+local color = { 1, 1, 1, 1 }
+return {
+  T = {
+    color = { text = color, muted = color }, font = { large = 3, small = 3 },
+    Icon = function() end, HoverFx = function() end,
+    Text = function(_, _, text) B[text] = B.inBody end,
+    TextSize = ui.CalcTextSize,
+  },
+  Dialog = function(screen, title, _, draw)
+    if screen ~= "ItemDisplayWindow" then return end
+    ui.SetNextWindowSize(380, 440, ui.Cond.Always)
+    ui.Begin(title)
+    draw(0, 0, 360, 400, 1)
+    ui.End()
+  end,
+}
+)lua");
+    pack.write("lib/widgets.lua", R"lua(
+return {
+  Text = hs.UI.windows.Text,
+  Shown = function() return false end,
+  Heading = function(text) B[text] = B.inBody end,
+}
+)lua");
+    pack.write("lib/compare_lines.lua", "return {}");
+    pack.write("lib/stml.lua", "return {}");
+    pack.write("a_eq.lua", R"lua(
+B = { inBody = false }
+local text = {
+  IDW_ItemInfo1 = "Test sword", IDW_ItemInfo2 = "",
+  IDW_ItemInfo3 = "Class: WAR", IDW_ItemInfo4 = "Race: HUM", IDW_ItemInfo5 = "Primary",
+  IDW_Row1Col1Stat = "AC:", IDW_Row1Col1Value = "7",
+}
+hs = {
+  InGame = function() return true end,
+  ChildShown = function(_, id) return text[id] ~= nil end,
+  ChildArt = function() end, ChildColor = function() end,
+  ChildRect = function() end, ChildTooltip = function() end,
+  ItemDisplayCanTransfer = function() return false end,
+  WindowText = function(_, id) return text[id] or "" end,
+  Option = function() return 0 end,
+}
+TEST_UI_API_ATTACH(hs)
+local beginChild, endChild, textColored = ui.BeginChild, ui.EndChild, ui.TextColored
+ui.BeginChild = function(id, ...)
+  if id == "##idbody" then B.inBody = true end
+  return beginChild(id, ...)
+end
+ui.EndChild = function(...)
+  B.inBody = false
+  return endChild(...)
+end
+ui.TextColored = function(r, g, b, a, text, ...)
+  B[text] = B.inBody
+  return textColored(r, g, b, a, text, ...)
+end
+)lua");
+    pack.run([](const auto& frames, const auto& eval, lua_State*) {
+        frames(2);
+        for (const char* text : {"Class", "WAR", "Race", "HUM", "Slots", "Primary"}) {
+            CHECK(eval((std::string("B['") + text + "']").c_str()) == "false");
+        }
+        CHECK(eval("B.Stats") == "true");
+        CHECK(eval("B.AC") == "true");
+    });
+}

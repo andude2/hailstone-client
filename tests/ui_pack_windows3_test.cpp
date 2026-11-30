@@ -3240,6 +3240,130 @@ TEST_CASE("UI packs (modern): an item display draws the shown item's stats, and 
     ImGui::DestroyContext(ctx);
 }
 
+// The stock window's grid: three columns, each cell at the row BuildItemInfo put it at. A narrow window used to fold
+// the columns into fewer and reorder them; this keeps Size in the first column and AC/HP in the second, with the
+// stats under them starting on one row.
+TEST_CASE("UI packs (modern): the item display keeps the stock grid's three columns") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_item_grid_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        net::Item it;
+        it.id = 1001;
+        it.name = "Test Plate";
+        it.classes = 0xffff;
+        it.races = 0xffff;
+        it.equip_slots = 1u << 13;
+        it.no_rent = 1;
+        it.size = 2;
+        it.weight = 10;
+        it.rec_level = 5;
+        it.req_level = 1;
+        it.ac = 101;
+        it.hp = 1002;
+        it.mana = 503;
+        it.endurance = 254;
+        it.astr = 15;
+        it.heroic_str = 3;
+        it.asta = 14;
+        it.aint = 13;
+        it.awis = 12;
+        it.aagi = 11;
+        it.adex = 16;
+        it.acha = 17;
+        it.mr = 28;
+        it.heroic_mr = 4;
+        it.fr = 29;
+        it.cr = 30;
+        it.dr = 31;
+        it.pr = 32;
+        it.sv_corruption = 33;
+        it.attack = 40;
+        it.regen = 41;
+        it.mana_regen = 42;
+        it.end_regen = 43;
+        it.spell_shield = 44;
+        it.shielding = 45;
+        it.damage_shield = 46;
+        it.dot_shield = 47;
+        it.avoidance = 48;
+        it.accuracy = 49;
+        it.stun_resist = 50;
+        it.strike_through = 51;
+        std::vector<net::Item> displays{it};
+        std::vector<std::uint64_t> ids{1};
+        s.host.item_displays = &displays;
+        s.host.item_display_ids = &ids;
+        lua_State* L = s.lua.state();
+        // Every text's place as it is drawn (the second, unshadowed draw overwrites the shadow's).
+        REQUIRE(luaL_dostring(L, R"(
+            test_marks = {}
+            local draw = ui.DrawText
+            ui.DrawText = function(x, y, r, g, b, a, text)
+              if type(text) == "string" and text ~= "" then
+                test_marks[text] = { x = x, y = y, w = ui.CalcTextSize(text) }
+              end
+              return draw(x, y, r, g, b, a, text)
+            end)") == LUA_OK);
+        s.frames(2);
+        struct Mark { double x = 0, y = 0, w = 0; };
+        auto mark = [&](const char* id) {
+            const std::string code = std::string("return test_marks[hs.WindowText('ItemDisplayWindow', '") + id + "')]";
+            INFO(code);
+            REQUIRE(luaL_dostring(L, code.c_str()) == LUA_OK);
+            std::optional<Mark> out;
+            if (lua_istable(L, -1)) {
+                Mark m;
+                lua_getfield(L, -1, "x");
+                m.x = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "y");
+                m.y = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "w");
+                m.w = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                out = m;
+            }
+            lua_settop(L, 0);
+            return out;
+        };
+        auto at = [&](const char* id) {
+            auto m = mark(id);
+            REQUIRE(m.has_value()); // the cell is drawn
+            return m.value_or(Mark{});
+        };
+        const Mark size = at("IDW_Row1Col1Stat"), ac = at("IDW_Row1Col2Stat"), hp = at("IDW_Row2Col2Stat");
+        const Mark str = at("IDW_Row6Col1Stat"), magic = at("IDW_Row6Col2Stat"), attack = at("IDW_Row6Col3Stat");
+        // the columns in the game's order (Size, AC, Attack): each one starts further right
+        CHECK(size.x < ac.x);
+        CHECK(ac.x < attack.x);
+        CHECK(size.x == doctest::Approx(str.x)); // the stats stay in the first column
+        CHECK(ac.x == doctest::Approx(magic.x));
+        // the first block and the stats under it share their rows across the columns
+        CHECK(size.y == doctest::Approx(ac.y));
+        CHECK(hp.y > size.y);
+        CHECK(str.y == doctest::Approx(magic.y));
+        CHECK(magic.y == doctest::Approx(attack.y));
+        CHECK(str.y > hp.y);
+        // one value edge in a column whether the row has a heroic (+3 and +4 hang right of the value)
+        const Mark sizev = at("IDW_Row1Col1Value"), strv = at("IDW_Row6Col1Value");
+        const Mark acv = at("IDW_Row1Col2Value"), magicv = at("IDW_Row6Col2Value");
+        CHECK(sizev.x + sizev.w == doctest::Approx(strv.x + strv.w));
+        CHECK(acv.x + acv.w == doctest::Approx(magicv.x + magicv.w));
+        CHECK(at("IDW_Heroic1").x >= strv.x + strv.w);
+        CHECK(strv.x + strv.w < acv.x);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Modern bag tooltip shows the carried item's remaining recast") {
     test::ScratchDir scratch("ui_pack_item_recast_test");
     const auto dir = scratch.path();

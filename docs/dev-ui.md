@@ -428,7 +428,7 @@ Helper: `lib/trade_common.lua`.
 - **BankWnd** and **BigBankWnd** (`bank.lua`): rewrapping slots, a dimming search, shared bank, banked coin.
 - **GuildBankWnd**: bank and deposit tables with the permission filter.
 - **QuantityWnd**: number box, 1 / Half / All, where the game puts it.
-- **ItemDisplayWindow**..#6: one scrolling card: flag chips (Collectible and No Destroy too), class / race / deity / slot lines, a stat grid that folds as it narrows, heroic bonuses, description.
+- **ItemDisplayWindow**..#6: a fixed header with the icon, name, flag chips (Collectible and No Destroy too), and class / race / deity / slot lines. The scrollable body contains the stat grid in the stock window's three columns (each cell at the row the game gives it), heroic bonuses, augment sockets and the description.
 - **LootWnd**: filled slots as tiles, Loot All.
 - **SkillsWindow**: sortable, searchable list.
 

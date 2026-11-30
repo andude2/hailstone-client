@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Modern Item inspection keeps Class, Race, Slots and deity restrictions visible while you scroll the item stats and details.
+- Modern item inspection lays the stats out in the stock window's three columns, at the rows the game gives them, instead of folding and reordering them when the window is narrow.
+
 - A server's command rules that block `/say` now also hold chat typed without a command, which goes to say; EQEmu's `#` commands still go through.
 - An add-on's `/emote` and social emotes (`/wave`, `/bow` ...) now echo in the window your emote filter picks, like the add-on's raid or group announcements, instead of Plugins and Scripts.
 - Chat shows your own raid announcements from Dicewatch and other add-ons in the tab assigned to raid chat. Group, guild and say announcements from add-ons follow their channel filters too.
