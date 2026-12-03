@@ -2265,69 +2265,6 @@ void click_managed_frame_row(RolePackRig& rig, const std::string& id, ImGuiMouse
     rig.frames(2);
 }
 
-namespace {
-
-constexpr const char* kManagedFrameDrawHook = R"lua(
-  unitBars, unitText, unitHits = {}, {}, {}
-  local load, text, invisible = dofile, ui.DrawText, ui.InvisibleButton
-  local filled, castBar = ui.DrawRectFilled, nil
-  dofile = function(path)
-    local module = load(path)
-    if path == 'lib/theme.lua' then
-      local bar = module.Bar
-      module.Bar = function(key, x0, y0, x1, y1, scale, fraction, ...)
-        local entry = {fraction=fraction, width=(x1-x0)/scale, height=(y1-y0)/scale, fills=0}
-        unitBars[key] = entry
-        if key == 'cast.player.cast' or key == 'cast.window.cast' then castBar = entry end
-        bar(key, x0, y0, x1, y1, scale, fraction, ...)
-        castBar = nil
-      end
-    end
-    return module
-  end
-  ui.DrawRectFilled = function(...)
-    if castBar then castBar.fills = castBar.fills + 1 end
-    return filled(...)
-  end
-  ui.DrawText = function(x, y, r, g, b, a, value, ...)
-    unitText[#unitText + 1] = tostring(value)
-    return text(x, y, r, g, b, a, value, ...)
-  end
-  ui.InvisibleButton = function(id, ...)
-    local hit = invisible(id, ...)
-    local x0, y0, x1, y1 = ui.GetItemRect()
-    unitHits[id] = {(x0+x1)/2, (y0+y1)/2}
-    return hit
-  end
-  return true
-)lua";
-
-void reset_managed_frame_draw(RolePackRig& rig) {
-    REQUIRE(rig.run("unitBars, unitText, unitHits = {}, {}, {}; return true") == "true");
-    rig.frames(1);
-}
-
-void click_managed_frame_row(RolePackRig& rig, const std::string& id, ImGuiMouseButton button) {
-    auto* L = rig.lua->state();
-    lua_getglobal(L, "unitHits");
-    lua_getfield(L, -1, id.c_str());
-    CAPTURE(id);
-    REQUIRE(lua_istable(L, -1));
-    lua_rawgeti(L, -1, 1);
-    lua_rawgeti(L, -2, 2);
-    const auto x = static_cast<float>(lua_tonumber(L, -2));
-    const auto y = static_cast<float>(lua_tonumber(L, -1));
-    lua_pop(L, 4);
-
-    auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(x, y);
-    rig.frames(2);
-    io.AddMouseButtonEvent(button, true);
-    rig.frames(1);
-    io.AddMouseButtonEvent(button, false);
-    rig.frames(2);
-}
-
 } // namespace
 
 TEST_CASE("Unit Frame Manager: Cast timing follows the live spell and renders in one frame") {
