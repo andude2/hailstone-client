@@ -3534,6 +3534,16 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
             helm.id = 1001;
             helm.name = "Iron Helm";
             helm.hp = 60;
+            // Broad stats with a heroic: the modern grid must keep each change clear of the value and the
+            // heroic beside it, and widen past its 380 default to hold name, value, heroic and change.
+            helm.ac = 101;
+            helm.astr = 15;
+            helm.heroic_str = 3;
+            helm.mr = 28;
+            helm.attack = 40;
+            helm.clairvoyance = 1234;
+            helm.spell_dmg = 1235;
+            helm.heal_amt = 1236;
             helm.effects[net::kEffectProc].effect = -1;
             helm.effects[net::kEffectProc].name = "Frost & Fire";
             std::vector<net::Item> displays{helm};
@@ -3543,8 +3553,34 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
             lua_State* L = s.lua.state();
             REQUIRE(luaL_dostring(L, R"(
                 test_seen = {}
+                test_marks, test_itemw = {}, 0
                 local dt, tc, tw = ui.DrawText, ui.TextColored, ui.TextWrapped
-                ui.DrawText = function(...) local a = { ... } test_seen[tostring(a[#a])] = true return dt(...) end
+                ui.DrawText = function(...)
+                  local a = { ... }
+                  test_seen[tostring(a[#a])] = true
+                  if type(a[#a]) == "string" and a[#a] ~= "" then
+                    test_marks[a[#a]] = { x = a[1], y = a[2], w = ui.CalcTextSize(a[#a]) }
+                    if a[#a] == "+50" then test_itemw = (ui.GetWindowSize()) end -- the item body's width
+                  end
+                  return dt(...)
+                end
+                -- "clear" when the change on the heroic STR row starts at or right of the heroic's right edge
+                function test_heroic_clear()
+                  local hm = test_marks[hs.WindowText("ItemDisplayWindow", "IDW_Heroic1")]
+                  local row -- the STR row, by its comparison key (its number depends on the first block)
+                  for r = 1, 26 do
+                    if hs.WindowText("ItemDisplayWindow", "IDW_Row" .. r .. "Col1Key") == "str" then row = r end
+                  end
+                  local c2 = row and test_marks[hs.WindowText("ItemDisplayWindow", "IDW_Row" .. row .. "Col2Stat")]
+                  if not hm or not c2 then return "missing" end
+                  for t, m in pairs(test_marks) do
+                    if m ~= hm and math.abs(m.y - hm.y) < 2 and m.x >= hm.x and m.x + m.w <= c2.x + 1
+                        and t:match("^[+-]%d") then
+                      return m.x >= hm.x + hm.w and "clear" or "overlap"
+                    end
+                  end
+                  return "nodelta"
+                end
                 ui.TextColored = function(...) local a = { ... } test_seen[tostring(a[5])] = true return tc(...) end
                 ui.TextWrapped = function(t, ...) test_seen[tostring(t)] = true return tw(t, ...) end)") ==
                     LUA_OK);
@@ -3569,6 +3605,13 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 
             if (pack == std::string("modern")) {
+                // The changes have room of their own: clear of the heroic on their row, and the window drawn
+                // wider than its 380 default while they show (test_itemw: the scrolling body's width, 360 at
+                // the default size).
+                REQUIRE(luaL_dostring(L, "return test_heroic_clear(), test_itemw") == LUA_OK);
+                CHECK(std::string(lua_tostring(L, -2)) == "clear");
+                CHECK(lua_tonumber(L, -1) > 370);
+                lua_settop(L, 0);
                 // The tooltip: the verdict under the name, the HP change beside the item's HP, the rest as "+n NAME".
                 REQUIRE(luaL_dostring(L, R"(
                     test_seen = {}

@@ -906,6 +906,13 @@ void GameConnection::destroy_held() {
     in.satchel_in_trader = held && held->is_bag() && held->bag_type == 0x33 && trader_.window_open && trader_.trader;
     in.fast_destroy = client_option(game::ClientOption::FastItemDestroy);
     game::DestroyResult r = game::destroy_held_decision(in);
+    // A question asked on a drive mirror would be dropped (ask(): the mirror shows the source's questions, and
+    // the next drive state would replace a local one), so a destroy that must ask first is relayed whole: the
+    // headless decides again on its own cursor and asks there, and the answer comes back as for its questions.
+    // DestroyNow needs no relay of its own: destroy_cursor() relays.
+    if (r.decision == game::DestroyDecision::SatchelRefused || r.decision == game::DestroyDecision::Confirm) {
+        if (relay_control_action(DriveAction{.kind = DriveActionKind::DestroyHeld})) return;
+    }
     switch (r.decision) {
     case game::DestroyDecision::Nothing:
         return;

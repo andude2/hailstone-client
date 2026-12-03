@@ -63,6 +63,8 @@ enum class DriveActionKind : std::uint8_t {
     AATrainButton = 40,
     AAActivate = 41,
     AASetPercent = 42,
+    DestroyHeld = 43,
+    AbandonTask = 44,
 };
 
 struct DriveAction {

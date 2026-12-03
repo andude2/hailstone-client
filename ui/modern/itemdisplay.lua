@@ -160,18 +160,23 @@ end
 local CMP_KIND = { good = "good", bad = "bad", mixed = "gold", muted = "muted", text = "text" }
 local function kindColor(kind) return C[CMP_KIND[kind] or "text"] or C.text end
 
+-- Per window: the design width the stat grid needs while it shows comparison changes (statGrid measures it, the
+-- window's grow below widens to it), or nil when the grid shows none.
+local gridNeed = {}
+
 -- One "name  value +heroic  change" line of a stat column, `w` wide. `reserve` is the column's room for the heroic
 -- after the value, so every value keeps one right edge whether its row has a heroic or not (+345 hangs right of the
--- 127, as the stock window's IDW_Heroic<n> does). deltas: the comparison's changes by key (compare_lines.lua
+-- 127, as the stock window's IDW_Heroic<n> does); `changeReserve` is the same room for the widest change, kept
+-- after the heroic so the change never lands on it. deltas: the comparison's changes by key (compare_lines.lua
 -- byKey), or nil; the change for the row's stat goes at the column's right, its before and after in the tooltip.
-local function statLine(cell, w, s, deltas, reserve)
+local function statLine(cell, w, s, deltas, reserve, changeReserve)
   local x, y = ui.GetCursorScreenPos()
   local _, th = T.TextSize("Ag", T.font.small)
   ui.Dummy(w, th + 3 * s)
   local hov = ui.IsItemHovered()
   if hov then ui.DrawRectFilled(x - 3 * s, y, x + w + 3 * s, y + th + 3 * s, C.ink[1], C.ink[2], C.ink[3], 0.05, 4 * s) end
   T.Text(x, y + 1 * s, cell[1], C.muted, T.font.small)
-  local base = x + w - reserve
+  local base = x + w - changeReserve - reserve
   T.Text(base, y + 1 * s, cell[2], cell[3], T.font.small, "right")
   if cell[5] and cell[5][1] ~= "" then T.Text(base, y + 1 * s, cell[5][1], cell[5][2], T.font.small, "left") end
   local ch = deltas and cell[6] and deltas[cell[6]]
@@ -183,27 +188,45 @@ local function statLine(cell, w, s, deltas, reserve)
   end
 end
 
-local function statGrid(cols, s, width, deltas)
+local function statGrid(cols, s, width, deltas, win)
   local last = 0
   for c = 1, 3 do if cols[c] then last = math.max(last, cols[c].last) end end
-  if last == 0 then return end
+  if last == 0 then gridNeed[win] = nil return end
   -- The stock window's three columns, each cell at its row: the first block and the stats under it line up across
   -- the columns, and a column keeps its place as the window narrows (it is never folded into another's order).
   local gap = 12 * s
   local cw = (width - 2 * gap) / 3
-  -- Each column's room for its widest heroic label, kept on the rows without one: the values keep one right edge.
-  local reserve = { 0, 0, 0 }
+  -- Each column's room for its widest heroic label and its widest change, kept on the rows without one: the
+  -- values keep one right edge, the heroics hang right of them, and the changes keep the column's right edge.
+  -- A column's need (its widest name and value, plus both rooms) sizes the window while changes show: the three
+  -- columns share the width evenly, so the widest column's need times three is the grid's.
+  local reserve, changeReserve = { 0, 0, 0 }, { 0, 0, 0 }
+  local need, anyChange = 0, false
   for c = 1, 3 do
     local col = cols[c]
     if col then
+      local nameValue = 0
       for r = 1, col.last do
         local cell = col.cells[r]
-        if cell and cell[5] and cell[5][1] ~= "" then
-          reserve[c] = math.max(reserve[c], T.TextSize(cell[5][1], T.font.small) + 4 * s)
+        if cell then
+          nameValue = math.max(nameValue,
+            T.TextSize(cell[1], T.font.small) + 6 * s + T.TextSize(cell[2], T.font.small))
+          if cell[5] and cell[5][1] ~= "" then
+            reserve[c] = math.max(reserve[c], T.TextSize(cell[5][1], T.font.small) + 4 * s)
+          end
+          local ch = deltas and cell[6] and deltas[cell[6]]
+          if ch then
+            anyChange = true
+            changeReserve[c] = math.max(changeReserve[c],
+              T.TextSize(CL.signed(ch.key, ch.delta), T.font.small) + 6 * s)
+          end
         end
       end
+      need = math.max(need, nameValue + reserve[c] + changeReserve[c])
     end
   end
+  -- (the dialog's padding and the body's scrollbar sit around the grid; measured this frame, grown to next frame)
+  gridNeed[win] = anyChange and ((3 * need + 2 * gap) / s + 36) or nil
   local x0, y0 = ui.GetCursorScreenPos()
   local _, th = T.TextSize("Ag", T.font.small)
   local rowH = th + 3 * s
@@ -215,7 +238,7 @@ local function statGrid(cols, s, width, deltas)
         local cell = col.cells[r]
         if cell then
           ui.SetCursorScreenPos(gx, y0 + (r - 1) * rowH)
-          statLine(cell, cw, s, deltas, reserve[c])
+          statLine(cell, cw, s, deltas, reserve[c], changeReserve[c])
         end
       end
     end
@@ -513,7 +536,7 @@ local function body(win, w, h, s)
   local hasGrid = next(cols) ~= nil
   if hasGrid or cmp then W.Heading("Stats") end
   if cmp then comparisonHeader(win, cmp, s) end
-  if hasGrid then statGrid(cols, s, cw, cmp and cmp.deltas) end
+  if hasGrid then statGrid(cols, s, cw, cmp and cmp.deltas, win) else gridNeed[win] = nil end
   if cmp then comparisonRest(cmp, s, cw) end
   if mod ~= "" and API.windows.ChildShown(win, "IDW_ModButton") ~= false then
     -- the window's Modified button: its label says which values the grid shows
@@ -547,6 +570,12 @@ for i = 1, INSTANCES do
   local opts = {
     key = window,
     size = size,
+    -- while the grid shows comparison changes, draw no narrower than it needs (the saved size is kept, and the
+    -- window goes back to it for an item with no changes to show)
+    grow = function(dw, dh)
+      local need = gridNeed[window]
+      return need and math.min(math.max(dw, need), 720) or dw, dh
+    end,
     resizable = { 240, 180 },
     place = function(W_, H, w, h, s, x, y) return x + (i - 1) * 28 * s, y + (i - 1) * 28 * s end,
   }

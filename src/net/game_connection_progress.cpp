@@ -1010,6 +1010,10 @@ void GameConnection::ask_abandon_task(std::uint32_t type, std::uint32_t sequence
     // CTaskWnd::WndNotification, TASK_AbandonButton: the selected row's entry (its title, "" without one) in the
     // type's question; ConfirmationDialog(CTaskWnd, 100, ..., 0xc, 10000, task id, 1).
     if (state_ != ConnectionState::InZone) return;
+    // Relayed whole on a drive mirror, as destroy_held's question is: the headless asks on its own connection
+    // (with this selection, which its ConfirmAbandonTask checks) and the mirror answers its question.
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::AbandonTask, .argument = type, .dialog = sequence}))
+        return;
     const game::Task* t = tasks_.find(type, sequence);
     Confirmation c;
     c.id = kConfirmAbandonTask;

@@ -181,6 +181,44 @@ print('references restored')
     CHECK(h.printed_line("references restored"));
 }
 
+TEST_CASE("MQ Lua: repeated spawn scans do not grow the script heap") {
+    Host h;
+    for (std::uint32_t id = 100; id < 300; ++id)
+        h.world.add(id, "a_mob" + std::to_string(id), true, 10, {0, 0, 0});
+    h.write("scan_heap.lua", R"lua(
+local mq = require('mq')
+local hs = require('hailstone')
+local function scan()
+    local n = 0
+    for _, s in ipairs(mq.getAllSpawns()) do
+        if s.Type() == 'NPC' then
+            local a = (s.Name() or ''):lower():gsub('_', ' ')
+            local b = (s.CleanName() or ''):lower():gsub('_', ' ')
+            n = n + #a + #b
+        end
+    end
+    local p = hs.player()
+    return n + (p and p.spawn_id or 0)
+end
+for _ = 1, 100 do scan() end
+collectgarbage('collect')
+collectgarbage('collect')
+local before = collectgarbage('count')
+for _ = 1, 1000 do scan() end
+collectgarbage('collect')
+collectgarbage('collect')
+local after = collectgarbage('count')
+print(string.format('heap before %.0f after %.0f', before, after))
+assert(after < before + 512, 'script heap grew across repeated spawn scans')
+print('scan heap stable')
+)lua");
+    REQUIRE(h.scripts->run("scan_heap", {}));
+    for (int i = 0; i < 100000 && h.scripts->running("scan_heap"); ++i) h.pulses(1);
+    for (const auto& line : h.printed)
+        if (line.starts_with("heap before")) MESSAGE(line);
+    CHECK(h.printed_line("scan heap stable"));
+}
+
 TEST_CASE("MQ Lua: spell data exposes raw display fields") {
     Host h;
     h.write("spell_fields.lua", R"(
@@ -2039,6 +2077,91 @@ mq.delay(100000)
     CHECK(h.printed_line("vec 400 50"));
     CHECK(h.printed_line("num 120 90"));
     CHECK(h.scripts->running("sz"));
+}
+
+TEST_CASE("MQ Lua: a scanning, drawing script's heap stays bounded over frames") {
+    ImGuiFrame frame;
+    Host h;
+    for (std::uint32_t id = 100; id < 300; ++id)
+        h.world.add(id, "a_mob" + std::to_string(id), true, 10, {0, 0, 0});
+    // veeshan.lua's shape: a 100 ms main loop (zone, charm, buffs, spawn scan)
+    // plus an ImGui window drawn every frame.
+    h.write("loop_heap.lua", R"lua(
+local mq = require('mq')
+local hs = require('hailstone')
+local ImGui = require('ImGui')
+local frames, counts, total = 0, {}, 0
+mq.imgui.init('LoopHeap', function()
+    frames = frames + 1
+    ImGui.SetNextWindowSize(300, 250, ImGuiCond.FirstUseEver)
+    local open, visible = ImGui.Begin('Loop Heap', true)
+    if visible then
+        ImGui.Text('Total NPCs now:')
+        ImGui.SameLine()
+        ImGui.TextColored(1, 1, 1, 1, '%d', total)
+        ImGui.Separator()
+        if ImGui.BeginTable('npc_counts', 2, ImGuiTableFlags.Resizable) then
+            ImGui.TableSetupColumn('Group')
+            ImGui.TableSetupColumn('Count')
+            ImGui.TableHeadersRow()
+            for i = 1, 5 do
+                ImGui.TableNextRow()
+                ImGui.TableNextColumn()
+                ImGui.TextColored(1, 0, 0, 1, '%s', 'row ' .. i)
+                ImGui.TableNextColumn()
+                ImGui.Text('%d', counts[i] or 0)
+            end
+            ImGui.EndTable()
+        end
+    end
+    ImGui.End()
+end)
+local function tick()
+    local p = hs.player()
+    local zone = p and p.in_zone and p.spawn_id ~= 0 and mq.TLO.Zone.ShortName()
+    if not zone or zone == '' then return end
+    for i = 1, mq.TLO.Me.MaxBuffSlots() or 0 do
+        local buff = mq.TLO.Me.Buff(i)
+        local name = buff.Name()
+        if name and name:lower():find('experience', 1, true) then
+            local seconds = buff.Duration.TotalSeconds()
+            if seconds and seconds > 100000 then return end
+        end
+    end
+    local worn = mq.TLO.Me.Inventory('charm').Name() or ''
+    if worn ~= '' and mq.TLO.FindItem('=' .. worn)() then return end
+    counts, total = {}, 0
+    for _, s in ipairs(mq.getAllSpawns()) do
+        if s.Type() == 'NPC' then
+            local a = (s.Name() or ''):lower():gsub('_', ' ')
+            local b = (s.CleanName() or ''):lower():gsub('_', ' ')
+            total = total + 1
+            counts[1] = (counts[1] or 0) + ((a:find('mob', 1, true) or b:find('mob', 1, true)) and 1 or 0)
+        end
+    end
+end
+local function heap()
+    collectgarbage('collect')
+    collectgarbage('collect')
+    return collectgarbage('count')
+end
+while frames < 50 do tick(); mq.delay(10) end
+local before = heap()
+local target = frames + 2000
+while frames < target do tick(); mq.delay(10) end
+local after = heap()
+print(string.format('loop heap before %.0f after %.0f frames %d', before, after, frames))
+assert(after < before + 512, 'script heap grew across frames')
+print('loop heap stable')
+)lua");
+    REQUIRE(h.scripts->run("loop_heap", {}));
+    for (int i = 0; i < 200000 && h.scripts->running("loop_heap"); ++i) {
+        h.pulses(1, 10);
+        h.scripts->imgui();
+    }
+    for (const auto& line : h.printed)
+        if (line.starts_with("loop heap before")) MESSAGE(line);
+    CHECK(h.printed_line("loop heap stable"));
 }
 
 TEST_CASE("MQ Lua: a window that destroys itself and fails names itself; the others still draw") {
