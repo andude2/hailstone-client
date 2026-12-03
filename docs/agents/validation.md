@@ -180,3 +180,8 @@ A handoff can say “eight fixture-free CTest shards passed on Linux with CEF
 disabled, and the packet layout case passed under MSVC. The recorded vector
 and live-server checks need a run with the appropriate fixtures and server.”
 Use the actual results for your change.
+
+### Lua UI performance evidence
+
+A new Lua window or a changed per-frame Lua UI path needs the measurements and review evidence in
+[Lua UI performance](../dev-ui.md#lua-ui-performance).

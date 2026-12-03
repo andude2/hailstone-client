@@ -10,6 +10,7 @@
 // corner reached it gives up (Failed) rather than running into a wall for ever.
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,6 +29,12 @@ struct SteerOutput {
     bool jump = false;   // pressed this step
     int strafe = 0;      // -1 left, +1 right
     std::optional<float> pitch; // the look pitch (radians, up positive) while swimming; none: leave it
+    // Hailstone: swimming, with `pitch`: only the up or down push, no forward (as /follow's held swim,
+    // game::FollowSwimStep::vertical_only). /afollow near enough across, but not at the spawn's depth.
+    bool vertical_only = false;
+    // Hailstone: hold CMD_MOVE_DOWN (a levitating body sinks: the buoyancy ProcessControls gives it). Applied
+    // whether or not `active` (/afollow holding near enough across sinks to a levitating spawn's height).
+    bool move_down = false;
     // Hailstone: the player sits and the walk, /stick or /afollow needs to move: stand them up (the sit key's toggle,
     // GameConnection::sit_toggle). Nothing else is steered until they stand.
     bool stand = false;
@@ -75,6 +82,10 @@ public:
     // so it floats over the path's corners: held to their height, the walk circled them and took the slow descent
     // for a stall (its unstick strafes and jumps). A point above still needs its height. Set each step.
     void set_levitating(bool levitating) { levitating_ = levitating; }
+    // Hailstone: on a path walked flat (start's check_height false), the points this says yes to are still reached
+    // only within the height allowances, as on a checked path (/afollow's points in water, so a swimmer goes to the
+    // depth the spawn swam at). Kept across replace(); none (the default): flat is flat everywhere.
+    void set_height_rule(std::function<bool(const glm::vec3&)> rule) { height_rule_ = std::move(rule); }
     // Moves the last point (a goal that is taken again as it moves, Navigator::moveto_spawn).
     void set_end(const glm::vec3& end) {
         if (!points_.empty()) points_.back() = end;
@@ -106,7 +117,9 @@ public:
 
 private:
     void target_changed(double now);
+    bool checks_height_at(const glm::vec3& p) const { return check_height_ || (height_rule_ && height_rule_(p)); }
     FollowerTuning tune_;
+    std::function<bool(const glm::vec3&)> height_rule_; // set_height_rule's
     FollowState state_ = FollowState::Idle;
     std::vector<glm::vec3> points_;
     std::size_t next_ = 0;

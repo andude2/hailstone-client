@@ -491,7 +491,7 @@ public:
     // Adds the functions to the `hs` table on the top of the stack.
     void register_functions(lua_State* L);
     // Once per frame before the scripts run (frame count, per-frame caches).
-    void begin_frame();
+    void begin_frame(bool has_ui_frame = true);
 
     // CTipWnd::Activate(tip, 0) on the context tip window (help\\tips\\ctx*.html; the table at 0xb503ac): false when
     // its options keep it hidden.

@@ -755,6 +755,19 @@ TEST_CASE("Lua plugin: map policy requires UI and malformed plain fields abstain
     CHECK(h.chain.empty());CHECK(h.printed_part("ui"));
 }
 
+TEST_CASE("Lua plugin: block_fast_camp turns the client's Fast Camp off while the script is active") {
+    Host h;
+    net::GameConnection& c = *h.world.conn;
+    h.write("camp.lua", "local hs = require('hailstone')\nhs.set_flag('block_fast_camp')\n");
+    REQUIRE(h.scripts->run("camp", {}));
+    h.scripts->pulse();
+    CHECK(h.chain.block_client_fast_camp(c));
+    CHECK_FALSE(h.chain.solo_adventure(c));
+    REQUIRE(h.scripts->stop("camp"));
+    h.scripts->pulse();
+    CHECK_FALSE(h.chain.block_client_fast_camp(c));
+}
+
 TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers; it stays after its main chunk") {
     Host h;
     net::GameConnection& c = *h.world.conn;
@@ -812,6 +825,11 @@ TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers
     REQUIRE(corpse);
     CHECK(corpse->label == "Corpse");
     CHECK_FALSE(corpse->hover_label);
+    // The maps ask map_hooks every frame: asking leaves nothing on the script's stack, so the hooks still answer.
+    for (int i = 0; i < 200000; ++i) REQUIRE(h.chain.map_hooks(c));
+    rat = h.chain.map_spawn(c, spawns.at(10), d);
+    REQUIRE(rat);
+    CHECK(rat->label == "a_rat01!");
     game::SpellData s7, s8;
     s7.id = 7;
     s8.id = 8;

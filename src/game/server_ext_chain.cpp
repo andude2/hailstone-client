@@ -111,6 +111,9 @@ bool ExtensionChain::map_visible(const net::GameConnection& c, const Spawn& spaw
     const bool denied = each(c, [&](const ServerExtension& e) { return !e.map_visible(c, spawn, purpose); });
     return !denied;
 }
+bool ExtensionChain::map_hooks(const net::GameConnection& c) const {
+    return each(c, [&](const ServerExtension& e) { return e.map_hooks(c); });
+}
 MapPolicy ExtensionChain::map_policy(const net::GameConnection& c) const {
     MapPolicy out;
     std::vector<PolicyStamp> stamps;
@@ -315,6 +318,10 @@ bool ExtensionChain::backstab_either_hand(const net::GameConnection& c) const {
 
 bool ExtensionChain::solo_adventure(const net::GameConnection& c) const {
     return each(c, [&](const ServerExtension& e) { return e.solo_adventure(c); });
+}
+
+bool ExtensionChain::block_client_fast_camp(const net::GameConnection& c) const {
+    return each(c, [&](const ServerExtension& e) { return e.block_client_fast_camp(c); });
 }
 
 std::vector<std::uint8_t> ExtensionChain::max_vitals_classes(const net::GameConnection& c,

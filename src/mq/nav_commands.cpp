@@ -485,8 +485,24 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
                 nav->set_paused(false);
                 return;
             }
+            // Hailstone: debug [on|off] (alone, it switches): the trace in the log (NavControl::set_afollow_trace),
+            // the leader's own place as well as a follower's, so their logs can be laid side by side.
+            if (!w.empty() && iequals(w[0], "debug")) {
+                bool on = !nav->afollow_trace();
+                if (w.size() > 1 && iequals(w[1], "on")) on = true;
+                else if (w.size() > 1 && iequals(w[1], "off")) on = false;
+                else if (w.size() > 1) {
+                    say("Usage: /afollow debug [on|off]");
+                    return;
+                }
+                nav->set_afollow_trace(on);
+                say(on ? "[AFollow] Debug trace on: written to the log (afollow trace:), 5 times a second."
+                       : "[AFollow] Debug trace off.");
+                return;
+            }
             if (!w.empty() && iequals(w[0], "help")) {
-                say("[AFollow] /afollow [on] [<distance>] [door|nodoor] [spawn <id>] | off | pause | unpause");
+                say("[AFollow] /afollow [on] [<distance>] [door|nodoor] [spawn <id>] | off | pause | unpause | "
+                    "debug [on|off]");
                 say("[AFollow] Follows your target (or the spawn) the way it walks; your movement keys stop it.");
                 return;
             }

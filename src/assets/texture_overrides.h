@@ -44,6 +44,9 @@ public:
     void set_folder(const std::filesystem::path& folder);
     std::filesystem::path folder() const { return index()->folder; }
     std::size_t size() const { return index()->files.size(); }
+    // Goes up at every set_folder, the same folder again included: what reads more of the pack (m2/, an
+    // extension's) reads it again when this changes.
+    std::uint64_t generation() const { return index()->generation; }
 
     // The file standing in for the game texture `name` (a file name, any case, any extension): the one for the game
     // file's content `hash` first (0: none), then the zone's own, then any. `suffix` picks a variant or map (".n").
@@ -65,12 +68,15 @@ private:
         // "<stem>", "<subfolder>/<stem>" and "#<hash>" (by-hash/), lower case.
         std::unordered_map<std::string, std::filesystem::path> files;
         std::size_t hashed = 0;
+        std::uint64_t generation = 0;
     };
     std::shared_ptr<const Index> index() const {
         std::lock_guard lock(mutex_);
         return index_;
     }
     mutable std::mutex mutex_;
+    std::uint64_t generations_ = 0; // guarded by mutex_
+
     std::shared_ptr<const Index> index_ = std::make_shared<const Index>();
     std::atomic<bool> material_maps_{true};
     std::atomic<std::size_t> applied_{0};

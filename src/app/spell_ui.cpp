@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cstdlib>
 #include <format>
+#include <utility>
 
 #include "core/log.h"
 #include "game/spell_description.h"
@@ -137,6 +138,18 @@ SpellUi::SpellUi(render::VkContext& vk, const GameDir& game) {
 
 SpellUi::~SpellUi() = default;
 
+bool SpellUi::update(net::GameConnection& conn) {
+    const bool toggle = std::exchange(toggle_, false);
+    // CSpellBookWnd's rules are the connection's (game/spell_book.h): opening may be refused, it sits the player
+    // down, and standing up, moving or zoning close it.
+    if (toggle) {
+        if (conn.spell_book_open()) conn.close_spell_book();
+        else conn.open_spell_book();
+    }
+    book_.open = conn.spell_book_open();
+    return toggle;
+}
+
 void SpellUi::draw(net::GameConnection& conn, const game::mechanics::Character* character) {
     const DescriptionPlayer player = description_player(conn, character);
     const auto& st = conn.spell_state();
@@ -146,14 +159,6 @@ void SpellUi::draw(net::GameConnection& conn, const game::mechanics::Character* 
     const std::uint8_t class_id = conn.profile() ? conn.profile()->class_ : 0;
     const int usable = conn.usable_gems();
 
-    // CSpellBookWnd's rules are the connection's (game/spell_book.h): opening
-    // may be refused, it sits the player down, and standing up, moving or
-    // zoning close it.
-    if (toggle_) {
-        toggle_ = false;
-        if (conn.spell_book_open()) conn.close_spell_book();
-        else conn.open_spell_book();
-    }
     book_.open = conn.spell_book_open();
     const SpellWindowsDrawn drawn = spell_windows_drawn(book_.open);
 

@@ -77,6 +77,32 @@ TEST_CASE("build_item_display: info lines, then the grid in its columns and bloc
     CHECK(d.measured[7].empty()); // no deity
 }
 
+TEST_CASE("Item inspection shows the deities allowed by the item mask") {
+    net::Item item;
+    item.name = "Blessed Champion Arrows";
+    game::ItemDisplayContext ctx;
+    ctx.deity_name = [](std::uint32_t deity) -> std::string {
+        switch (deity) {
+        case 396: return "Agnostic";
+        case 201: return "Bertoxxulous";
+        case 215: return "Tunare";
+        case 216: return "Veeshan";
+        default: return {};
+        }
+    };
+
+    item.deity = 0x8000;
+    const auto arrows = game::build_item_display(item, ctx);
+    CHECK(arrows.measured[7] == "Tunare ");
+    CHECK(std::ranges::any_of(arrows.info, [](const auto& line) { return line.text == "Tunare "; }));
+
+    item.deity = 0x10000;
+    CHECK(game::build_item_display(item, ctx).measured[7] == "Veeshan ");
+
+    item.deity = 0x18003;
+    CHECK(game::build_item_display(item, ctx).measured[7] == "Agnostic Bertoxxulous Tunare Veeshan ");
+}
+
 TEST_CASE("Item descriptions show personal and guild tribute favor per item") {
     net::Item item;
     const game::ItemDisplayContext ctx;

@@ -11,9 +11,9 @@
 --   RB  holding an item: drop it on the ground (a click on the world with it: the game's drop rules and question)
 -- Focusing a bag in the bag slots shows its contents below them. Under the coins, the alternate currencies (the stock
 -- Alt. Currency page's AltCurr_PointList, a row selecting its row there): A on one with nothing held claims it onto
--- the cursor as items (Create Item: the quantity dialog, up to a stack), A holding its item puts it back (Reclaim;
--- both OP_AltCurrencyReclaim). While something is held every currency is listed (Display Missing), so one claimed
--- down to 0 still takes its item back.
+-- the cursor as items (Create Item: the quantity dialog, up to a stack), A holding its item or X puts every item of
+-- it carried back (Reclaim; both OP_AltCurrencyReclaim). While something is held every currency is listed (Display
+-- Missing), so one claimed down to 0 still takes its item back.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -180,6 +180,11 @@ local function currencyList(x0, y, x1, y1, holding)
     API.windows.ListClick(INV, CURRENCY_LIST, i - 1, "left")
     API.windows.ClickChild(INV, holding and "AltCurr_ReclaimButton" or "AltCurr_CreateItemButton", "left")
   end)
+  -- X: Reclaim with nothing held, every item of the focused currency carried (the window refuses one with no item)
+  if focused and not holding and W.pressed("x") then
+    API.windows.ListClick(INV, CURRENCY_LIST, focused - 1, "left")
+    API.windows.ClickChild(INV, "AltCurr_ReclaimButton", "left")
+  end
   return focused ~= nil
 end
 
@@ -192,7 +197,7 @@ ui.window("Inventory", function()
   local appearanceAction = appearanceFocused and "Select"
   local hints = destroyQ.confirm and { { "a", "Select" }, { "b", "Cancel" } }
       or holding and { { "a", appearanceAction or (currencyFocused and "Reclaim" or "Place") }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
-      or currencyFocused and { { "a", "Claim" }, { "b", "Close" } }
+      or currencyFocused and { { "a", "Claim" }, { "x", "Reclaim all" }, { "b", "Close" } }
       or { { "a", appearanceAction or "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
   if W.begin("Inventory", { w = 1700, h = 980, title = "Inventory", hints = hints }) then
     if not W.confirm(destroyQ) then

@@ -495,6 +495,10 @@ public:
         if (!run(h().mount_profile, &raw) || !l_ || !active() || l_->unload_pending || !l_->can(kCapExtend) || raw.size < sizeof(raw) || raw.instant_acceleration > 1) return std::nullopt;
         return game::MountProfile{raw.instant_acceleration != 0};
     }
+    // The plugin answers only through these hooks (map_visible's and map_spawn's own guards).
+    bool map_hooks(const net::GameConnection&) const override {
+        return l_ && ((active() && l_->can(kCapUi | kCapExtend) && h().map_visible) || h().map_spawn);
+    }
     bool map_visible(const net::GameConnection& c, const game::Spawn& s, std::uint32_t purpose) const override {
         if (!l_ || !active() || !l_->can(kCapUi | kCapExtend) || !h().map_visible) return true;
         const auto value = spawn_struct(c, s);
@@ -656,6 +660,11 @@ public:
         return flag(HAILSTONE_FLAG_BACKSTAB_EITHER_HAND);
     }
     bool solo_adventure(const net::GameConnection&) const override { return flag(HAILSTONE_FLAG_SOLO_ADVENTURE); }
+    bool block_client_fast_camp(const net::GameConnection&) const override {
+        // Unlike the switches above, also checked here: the chain skips only an inactive plugin, and one whose
+        // unload is pending or that lost 'extend' must not go on overriding the player's saved Fast Camp.
+        return active() && !l_->unload_pending && l_->can(kCapExtend) && flag(HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP);
+    }
     std::vector<std::uint8_t> max_vitals_classes(const net::GameConnection&, std::uint8_t class_id) const override {
         std::uint32_t mask = l_ && h().vitals_classes ? run(h().vitals_classes, class_id) : 0;
         if (!mask) return {class_id};

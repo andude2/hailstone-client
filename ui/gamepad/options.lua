@@ -332,6 +332,20 @@ local PAGES = {
     local r = optionRow("UI scale", "ui_scale", { "Automatic", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %" },
       { 0, 75, 100, 125, 150, 175, 200, 250 })
     if r then rows[#rows + 1] = r end
+    local refresh = API.settings.Option("ui_refresh_fps")
+    if refresh ~= nil then
+      rows[#rows + 1] = { "UI Refresh Rate", refresh == 0 and "Uncapped" or (refresh .. " FPS"), function(dir)
+        local next = refresh
+        if refresh == 0 then
+          if dir < 0 then next = 120 end
+        elseif refresh == 120 and dir > 0 then
+          next = 0
+        else
+          next = math.max(15, math.min(120, refresh + dir * 5))
+        end
+        if next ~= refresh then API.settings.SetOption("ui_refresh_fps", next) end
+      end, option = "ui_refresh_fps", ext = true }
+    end
     rows[#rows + 1] = { section = "section:nameplates" }
     -- A third field true marks a Hailstone extension (Modern's tooltip for it starts "Hailstone:"); the row shows a
     -- Hailstone tag after its label, since Gamepad rows have no tooltips.
@@ -343,7 +357,8 @@ local PAGES = {
         { "Show extended spell data", "show_extended_spell_data", true }, { "Buff timers", "show_buff_timer" }, { "Song timers", "show_song_timer" },
         { "Compare items with what you wear", "item_compare", true }, { "Upgrade / downgrade verdict", "item_compare_verdict", true },
         { "Context menus", "context_menus", true }, { "Player right-click menu", "player_menu", true },
-        { "Right-click to consider", "right_click_consider" }, { "More hot button states", "hotbutton_extras", true },
+        { "Right-click to consider", "right_click_consider" }, { "Right-click corpse consider", "right_click_corpse_consider" },
+        { "More hot button states", "hotbutton_extras", true },
         { "Offer layouts to new characters", "offer_layout_copy", true } }) do
       local x = optionRow(o[1], o[2], "bool")
       if x then
@@ -412,12 +427,16 @@ local PAGES = {
         { "Proc cast animations", "cast_animation_fallback", true },
         { "Auto-inventory fills pack stacks first", "pack_stacks_first", true },
         { "Put down items while casting", "cast_put_down", true },
+        { "Hot buttons while casting", "buttons_while_casting", true },
         { "Use tell windows", "use_tell_windows" },
         { "Attack until XTarget clear", "attack_until_xtarget_clear", true },
         { "Auto Target Attackers", "auto_target_xtarget", true }, { "Face target on attack", "face_on_attack", true },
         { "Red-con attack guard", "red_con_attack_guard" },
         { "Fast camp", "fast_camp", true } }) do
       local x = optionRow(o[1], o[2], "bool")
+      if x and o[2] == "fast_camp" and API.settings.Option("fast_camp_blocked") == 1 then
+        x[2], x[3], x.disabled = "Disabled on this server", nil, true
+      end
       if x then
         x.ext = o[3] == true
         rows[#rows + 1] = x

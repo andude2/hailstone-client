@@ -15,6 +15,7 @@ namespace hailstone::app {
 
 class SocialUi {
 public:
+    void update(net::GameConnection& conn);
     void draw(net::GameConnection& conn);
     void toggle_guild() { guild_.open = !guild_.open; }
     void toggle_raid() { raid_.open = !raid_.open; }

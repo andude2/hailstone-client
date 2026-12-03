@@ -29,6 +29,7 @@
 #include "app/drive_control.h"
 #include "app/login_token_session.h"
 #include "app/input_script.h"
+#include "app/ui_refresh_option.h"
 #include "app/zone_settle.h"
 #include "app/server_links.h"
 #include "app/world_geometry_queries.h"
@@ -156,6 +157,7 @@
 #include "app/social_ui.h"
 #include "app/sound_events.h"
 #include "app/actor_emitters.h"
+#include "app/actor_glows.h"
 #include "app/spell_bolts.h"
 #include "app/spell_particles.h"
 #include "app/zone_particles.h"
@@ -847,6 +849,7 @@ public:
         log_memory("startup: spell particles");
         spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
         actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
+        actor_glows_ = std::make_unique<ActorGlows>(vk_, game_, shader_dir_);
         apply_particle_densities();
         weather_renderer_ = std::make_unique<render::WeatherRenderer>(vk_, shader_dir_);
         load_precipitation();
@@ -911,6 +914,7 @@ private:
     void box_launch_action(ui::BoxLaunchAction action, int index);
     // Once a frame in a box window: its status file and the launcher's commands; its login tried again.
     void update_box_child();
+    void end_box_child(); // a box window leaving: its status file goes, so no one counts it as playing
     BoxStatus own_box_status() const;
     // A box window's login the login server did not answer (net::login_error_kind `kind`): tried again after a
     // growing wait. False when it is not (not a box window, another error, or tried enough).
@@ -1139,7 +1143,8 @@ private:
     game::CameraSweep camera_sweep() const;
     // The player's eye: its z plus PlayerClient_GetEyeHeight (game/spawn_heights.h).
     glm::vec3 eye_position() const;
-    void draw_ui(float fps);
+    void draw_ui(float fps, const AbilityView& ability);
+    bool update_in_game_ui(AbilityView& ability);
     // The listener's place, environment and room (audio/listener.h) and the global music selections
     // (audio/music_manager.h), once a frame.
     void update_listener();
@@ -1151,7 +1156,7 @@ private:
     // The floor game::WorldState::ground_npcs measures a spawn against: the zone's and the doors', the higher.
     std::optional<float> grounding_floor(const glm::vec3& p) const;
     void draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                         VkExtent2D extent, float far_plane);
+                         VkExtent2D extent, float far_plane, float dt, double seconds);
     // The 3D target indicator (app/target_ring.cpp, game/target_indicator.h): the ring at the target's feet, drawn
     // over the scene's depth (render/target_ring_renderer.h), so in the scene after begin_translucent (the classic
     // lighting, which has no other use for the copy, takes it when target_ring_shown).
@@ -1475,7 +1480,7 @@ private:
     // CEverQuest::LeftClickedOnPlayer.
     void left_click_spawn(std::uint32_t id);
     // False when the spawn has no right-click action. Only mouse callers enable the Consider shortcut.
-    bool right_click_spawn(std::uint32_t id, bool consider_npc = false);
+    bool right_click_spawn(std::uint32_t id, bool consider_npc = false, bool consider_corpse = false);
     // Doors and ground objects (app/world_objects.h): a left click or the
     // USE key on one, the open tradeskill container, the --auto-door test.
     bool click_world(const PickTarget& hit);
@@ -1945,6 +1950,8 @@ private:
     std::unique_ptr<render::TargetRingRenderer> target_ring_renderer_; // the target ring, made on first use
     std::unique_ptr<ActorEmitters> actor_emitters_;         // the models' and held items' own (app/actor_emitters.h)
     std::vector<ActorEmitters::Actor> actor_emitter_list_;  // this frame's actors that have some
+    std::unique_ptr<ActorGlows> actor_glows_;               // held items' glows, an extension's (app/actor_glows.h)
+    std::vector<ActorEmitters::Actor> actor_glow_list_;     // this frame's actors that have some
     // Hailstone: an actor out of view emits no particles (ActorEmitters::Actor::in_view; display.particle_offscreen_hold,
     // read at start-up), judged against the scene's view as drawn last frame (none yet: every actor in view).
     bool particle_offscreen_hold_ = true;
@@ -1980,6 +1987,7 @@ private:
     bool own_name_ = true; // Hailstone's switch for the player's own name sprite (display.own_name; game::NameSpriteSwitches)
     bool player_menu_ = true; // Hailstone's right-click menu on players (mouse.player_menu; game::opens_player_menu)
     bool right_click_consider_ = true; // mouse.right_click_consider; Hailstone: RoF2 always considers, on is RoF2
+    bool right_click_corpse_consider_ = true; // mouse.right_click_corpse_consider; Hailstone: RoF2 always considers, on is RoF2
     bool con_name_colour_ = true;     // Hailstone: NPC names in their consider colour (display.con_name_colour)
     bool show_invis_undead_ = false; // Hailstone: "[Name]" for known invisibility versus undead (display.show_invis_undead)
     bool plate_overlap_fade_ = true; // Hailstone: a covered name fades (display.plate_overlap_fade)
@@ -2034,6 +2042,7 @@ private:
     bool mouse_invert_y_ = false, mouse_wheel_zoom_ = true;
     int mouse_sensitivity_ = 10;
     int background_fps_ = kBackgroundFpsDefault; // display.background_fps: the frame cap while unfocused (0 as max_fps)
+    int ui_refresh_fps_ = kDefaultUiRefreshFps; // ui.refresh_fps: passive in-game UI draws per second
     // MousePointerSpeedMod (/mousespeed, mouse.pointer_speed): the cursor's speed (platform::Window::set_pointer_speed);
     // test runs (--input-script, --auto-user) never take the desktop's cursor.
     void set_pointer_speed(int speed) {

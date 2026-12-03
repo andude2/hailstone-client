@@ -12,6 +12,7 @@
 
 #include "app/lua_ui.h"
 #include "game/inventory.h"
+#include "net/player_packets.h"
 #include "mock_server/harness.h"
 
 using namespace hailstone;
@@ -139,6 +140,25 @@ TEST_CASE("item inspect: a left click with Alt shows the item's display, not a p
     CHECK(inspected.back() == 5019);
     CHECK(run(L, "return hs.ClickChild('BankWnd', 'BW_BankSlot0', 'left')") == "true");
     CHECK(inspected.size() == 3);
+    CHECK(conn.inventory().cursor() == nullptr);
+    ImGui::GetIO().KeyAlt = false;
+
+    // The inspect container: Alt + left click does nothing there (CInvSlot::HandleLButtonUp @0x695670 returns
+    // before its Alt test), though the slot holds an item. Its items carry only a name and an icon, so the display
+    // would have nothing to show either way; this pins that the click is taken and nothing is shown or picked up.
+    net::InspectAnswer answer;
+    answer.requester = answer.player = conn.world().player_id;
+    answer.names[13] = "Rusty Short Sword";
+    answer.icons.fill(0xffffffffu);
+    answer.icons[13] = 592;
+    conn.receive_zone_packet_for_test(net::encode(answer));
+    REQUIRE(conn.inspect_view());
+    REQUIRE(run(L, "return hs.WindowShown('InspectWnd')") == "true"); // fills the slots from the answer
+    CHECK(run(L, "return hs.SlotItem('InspectWnd', 'InvSlot13').name") == "Rusty Short Sword");
+    const std::size_t before = inspected.size();
+    ImGui::GetIO().KeyAlt = true;
+    CHECK(run(L, "return hs.ClickChild('InspectWnd', 'InvSlot13', 'left')") == "true");
+    CHECK(inspected.size() == before);
     CHECK(conn.inventory().cursor() == nullptr);
     ImGui::GetIO().KeyAlt = false;
 

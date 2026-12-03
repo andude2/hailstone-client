@@ -39,7 +39,7 @@ struct ItemDisplayContext {
     std::uint32_t player_classes = 0; // the classes bit mask (bit 0 Warrior; NMS multiclass may set several)
     // PcZoneClient::CanEquipItem(item, slot, 0) for any possessions slot (the name line's colour).
     std::function<bool(const net::Item&)> can_equip;
-    // CEverQuest::GetDeityDesc(id) for deity ids 201..217.
+    // CEverQuest::GetDeityDesc(id) for deity ids 201..216 and Agnostic (396).
     std::function<std::string(std::uint32_t deity)> deity_name;
     const SpellTable* spells = nullptr;
     // dbstr_us.txt (lore groups: type 7; spell descriptions: type 6).

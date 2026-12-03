@@ -1,6 +1,7 @@
 // The shipped UIs over Dear ImGui, part 2 (part 1, tests/ui_pack_windows_test.cpp, says what they cover).
 #include <doctest/doctest.h>
 
+#include "core/frame_sections.h"
 #include "platform/credentials.h"
 #include "ui_pack_session.h"
 #include "platform/window.h"
@@ -224,7 +225,13 @@ TEST_CASE("UI packs (modern): hot bar settings are read again only after a chang
     )lua"));
     s.frames(3); // the HUD draws: nothing changes, so the record read before is the one kept
     CHECK(run("return rawequal(State.bar(1), first) and State.settings().rangeCue == 'None'"));
+    CHECK(run(R"lua(
+        local globals = State.settings()
+        ui.SetSetting('hud.pos.CompassWindow', '500,500')
+        return rawequal(State.bar(1), first) and rawequal(State.settings(), globals)
+    )lua"));
     CHECK(run("ui.SetSetting('hud.hotbar.1.gap', '9') second = State.bar(1) return second.gap == 9 and not rawequal(second, first)"));
+    CHECK(run("return first.gap == 4"));
     s.frames(2);
     CHECK(run("return rawequal(State.bar(1), second)"));
     CHECK(run("ui.SetSetting('hud.hotbar.global.rangeCue', 'Tint button') return State.settings().rangeCue == 'Tint button'"));
@@ -232,6 +239,225 @@ TEST_CASE("UI packs (modern): hot bar settings are read again only after a chang
     CHECK(run("return State.bar(1).enabled == true"));
     s.api.show("HotButtonWnd", false);
     CHECK(run("return State.bar(1).enabled == false"));
+}
+
+TEST_CASE("UI packs (modern): the hidden Box Set window makes no garbage each frame while the launch is unchanged") {
+    // It runs each frame in the world, shown or not, to open itself while windows wait: hs.BoxLaunch with the last
+    // view's revision answers true while nothing changed, so the view (a table a row) is not built again each frame.
+    test::ScratchDir scratch("ui_pack_boxlaunch_revision");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    ui::BoxLaunchView launch;
+    launch.set = "Box set";
+    for (int i = 0; i < 6; ++i)
+        launch.rows.push_back({"user" + std::to_string(i), "Char" + std::to_string(i), "World", "", "inWorld", "",
+                               i == 0, true, 1});
+    Session s(dir, "modern");
+    s.host.box_launch = &launch;
+    // What the window allocated over `n` frames (frame_sections' "Lua window Box Set", as the Performance window).
+    auto window_bytes = [&](int n) {
+        core::frame_sections::take_bytes();
+        std::size_t total = 0;
+        for (int i = 0; i < n; ++i) {
+            s.frames(1);
+            for (const auto& [name, bytes] : core::frame_sections::take_bytes())
+                if (std::string_view(name) == "Lua window Box Set") total += bytes;
+        }
+        return total;
+    };
+    s.frames(3); // the first view, and the window's own first-frame state
+    CHECK_FALSE(s.api.shown("BoxLaunchWnd"));
+    const std::size_t unchanged = window_bytes(10);
+    s.host.box_launch = nullptr; // no launch: hs.BoxLaunch answers nil, which allocates nothing
+    s.frames(2);
+    const std::size_t none = window_bytes(10);
+    INFO("unchanged launch: " << unchanged << " bytes, no launch: " << none << " bytes, over 10 frames");
+    CHECK(unchanged <= none + 256);
+}
+
+TEST_CASE("UI packs (modern): warmed hot bars and the manager keep Lua allocations bounded") {
+    test::ScratchDir scratch("ui_pack_hotbar_allocations");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    Config config;
+    app::ActionsUi actions(config, dir / "hailstone.ini");
+    Session s(dir, "modern");
+    s.host.actions = &actions;
+    s.host.hot_buttons = &actions.hot_buttons();
+    s.lua.set_entry_scripts({"hotbar_manager.lua", "hotbuttons.lua"});
+    s.api.show("HotButtonWnd", true);
+    for (int bar = 2; bar <= 5; ++bar) s.api.show("HotButtonWnd" + std::to_string(bar), true);
+
+    namespace sections = core::frame_sections;
+    auto measure = [&](const char* mode, bool moving_other_window = false) {
+        CAPTURE(std::string_view(mode));
+        constexpr int sample_frames = 60;
+        s.frames(30);
+        sections::take();
+        sections::take_bytes();
+        for (int frame = 0; frame < sample_frames; ++frame) {
+            if (moving_other_window)
+                REQUIRE(s.lua.set_setting("hud.pos.CompassWindow", frame % 2 ? "500,500" : "501,500"));
+            s.frames(1);
+        }
+        const auto rows = sections::take_bytes();
+        sections::take();
+        REQUIRE(s.lua.load_status().errors.empty());
+        REQUIRE(s.api.replaces("HotbarManagerWindow"));
+        const auto allocation = [&](std::string_view name) {
+            const auto row = std::ranges::find_if(rows, [&](const auto& value) { return value.first == name; });
+            REQUIRE(row != rows.end());
+            return row->second;
+        };
+        CHECK(allocation("Lua window Hotbuttons") < 128 * sample_frames);
+        for (int bar = 2; bar <= 5; ++bar)
+            CHECK(allocation("Lua window Hotbuttons " + std::to_string(bar)) < 128 * sample_frames);
+        CHECK(allocation("Lua window Hotbar Manager") < 256 * sample_frames);
+    };
+    measure("gameplay");
+    measure("moving another HUD window", true);
+    s.api.show("HotbarManagerWindow", true);
+    measure("editor");
+    REQUIRE(luaL_dostring(s.lua.state(), "dofile('lib/hotbar_manager_state.lua').beginPlacement()") == LUA_OK);
+    measure("placement");
+    REQUIRE(luaL_dostring(s.lua.state(), R"lua(
+        local state = dofile('lib/hotbar_manager_state.lua')
+        state.endPlacement(true)
+        assert(dofile('lib/hotbar_manager_bindings.lua').open(1))
+        state.mode = 'bind'
+    )lua") == LUA_OK);
+    measure("bindings");
+}
+
+TEST_CASE("UI packs (modern): switching warmed hotbar pages keeps slot records and reads both key banks once") {
+    test::ScratchDir scratch("ui_pack_hotbar_active_paging");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    game::HotButtonStore store;
+    Session s(dir, "modern");
+    s.host.hot_buttons = &store;
+    s.lua.set_entry_scripts({"hotbuttons.lua"});
+    s.api.show("HotButtonWnd", true);
+    auto spells = std::make_shared<game::SpellTable>();
+    std::string line = "301^Hotbar test spell";
+    for (int i = 2; i < 237; ++i) line += "^0";
+    REQUIRE(spells->parse(line) == 1);
+    s.conn.set_spell_table_for_test(spells);
+    s.conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{0, 301, net::kMemMemorize, 0}));
+    REQUIRE(s.conn.spell_state().gems[0].spell == 301);
+    store.social(0).name = "Alternate social";
+    for (int slot = 0; slot < game::kHotButtons; ++slot) {
+        store.at(0, 0, slot) = {game::HotButtonType::SpellGem, 0, -1, -1, "", 0, "Hotbar test spell"};
+        store.at(0, 1, slot) = {game::HotButtonType::Social, 0, -1, -1, "", 0, "Alternate social"};
+    }
+    store.set_paging_rules(0, {0, {1, -1, -1, -1, -1}});
+    auto* L = s.lua.state();
+    REQUIRE(luaL_dostring(L, R"lua(
+        keyReads, alternateLegends = 0, 0
+        local text = ui.DrawText
+        hs.HotbarBindings = function(op)
+            if op == 'read' then
+                keyReads = keyReads + 1
+                return '', 'Shift+E'
+            end
+        end
+        ui.DrawText = function(x, y, r, g, b, a, label, ...)
+            if label == 'S+E' then alternateLegends = alternateLegends + 1 end
+            return text(x, y, r, g, b, a, label, ...)
+        end
+    )lua") == LUA_OK);
+    auto step = [&](int frame) {
+        store.set_paging_context({frame % 2 != 0});
+        s.frames(1);
+    };
+    for (int frame = 0; frame < 60; ++frame) step(frame);
+    lua_pushinteger(L, 0);
+    lua_setglobal(L, "keyReads");
+    lua_pushinteger(L, 0);
+    lua_setglobal(L, "alternateLegends");
+
+    namespace sections = core::frame_sections;
+    sections::take();
+    sections::take_bytes();
+    constexpr int samples = 60;
+    for (int frame = 0; frame < samples; ++frame) step(frame);
+    for (const auto& error : s.lua.load_status().errors) MESSAGE(error);
+    REQUIRE(s.lua.load_status().errors.empty());
+    lua_getglobal(L, "keyReads");
+    CHECK(lua_tointeger(L, -1) == game::kHotButtons * samples);
+    lua_getglobal(L, "alternateLegends");
+    CHECK(lua_tointeger(L, -1) >= game::kHotButtons * samples);
+    lua_pop(L, 2);
+    const auto rows = sections::take_bytes();
+    sections::take();
+    const auto bar = std::ranges::find_if(rows, [](const auto& row) { return std::string_view(row.first) == "Lua window Hotbuttons"; });
+    REQUIRE(bar != rows.end());
+    CHECK(bar->second < 128 * samples);
+}
+
+TEST_CASE("UI packs (modern): a hotbar colour still draws without allocation after many edits") {
+    test::ScratchDir scratch("ui_pack_hotbar_colour_cache");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    game::HotButtonStore store;
+    Session s(dir, "modern");
+    s.host.hot_buttons = &store;
+    s.lua.set_entry_scripts({"hotbuttons.lua"});
+    s.api.show("HotButtonWnd", true);
+    auto* L = s.lua.state();
+    REQUIRE(luaL_dostring(L, R"lua(
+        local draw = ui.DrawText
+        hs.HotbarBindings = function() return 'Shift+E', '' end
+        ui.DrawText = function(x, y, r, g, b, a, label, ...)
+            if label == 'S+E' and a == 1 then colourR, colourG, colourB = r, g, b end
+            return draw(x, y, r, g, b, a, label, ...)
+        end
+    )lua") == LUA_OK);
+    constexpr const char* colour = "hud.hotbar.1.text.1.textColor";
+    for (unsigned i = 0; i < 140; ++i) {
+        char hex[8];
+        std::snprintf(hex, sizeof(hex), "#%06x", 0x800000u + i);
+        REQUIRE(s.lua.set_setting(colour, hex));
+        s.frames(1);
+    }
+    REQUIRE(s.lua.set_setting(colour, "#08d0b1"));
+    s.frames(20);
+    REQUIRE(luaL_dostring(L, R"lua(
+        assert(math.abs(colourR - 8/255) < 0.0001)
+        assert(math.abs(colourG - 208/255) < 0.0001)
+        assert(math.abs(colourB - 177/255) < 0.0001)
+    )lua") == LUA_OK);
+
+    namespace sections = core::frame_sections;
+    sections::take();
+    sections::take_bytes();
+    constexpr int samples = 60;
+    s.frames(samples);
+    REQUIRE(s.lua.load_status().errors.empty());
+    const auto rows = sections::take_bytes();
+    sections::take();
+    const auto bar = std::ranges::find_if(rows, [](const auto& row) { return std::string_view(row.first) == "Lua window Hotbuttons"; });
+    REQUIRE(bar != rows.end());
+    CHECK(bar->second < 128 * samples);
 }
 
 TEST_CASE("UI packs: clicking the target of target health bar requests and applies the new target") {
@@ -1503,6 +1729,10 @@ TEST_CASE("UI packs: the inventory's alternate currencies draw, and a row select
             REQUIRE(luaL_dostring(L, "hs.ListClick('InventoryWindow', 'AltCurr_PointList', 0, 'left') "
                                      "return (hs.ChildState('InventoryWindow', 'AltCurr_CreateItemButton'))") == LUA_OK);
             CHECK(lua_toboolean(L, -1)); // 31, held: Claim is on
+            lua_settop(L, 0);
+            // Reclaim is on for a currency with an item, none of it carried (CInventoryWnd 0x690100)
+            REQUIRE(luaL_dostring(L, "return (hs.ChildState('InventoryWindow', 'AltCurr_ReclaimButton'))") == LUA_OK);
+            CHECK(lua_toboolean(L, -1));
             lua_settop(L, 0);
             s.frames(2);
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);

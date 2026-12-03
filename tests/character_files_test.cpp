@@ -244,6 +244,6 @@ TEST_CASE("character files: /outputfile may not take the names of the files kept
     CHECK_FALSE(is_kept_character_file("RaidRoster-20261109-1200.txt"));
     CHECK_FALSE(is_kept_character_file("scripts.ini.txt"));
     CHECK_FALSE(is_kept_character_file("ui.txt"));
-    CHECK_FALSE(is_kept_character_file("eqlog.txt")); // a chat log, as the original's fopen would replace
+    CHECK_FALSE(is_kept_character_file("eqlog_Bob_server.txt")); // a chat log, as the original's fopen would replace
 }
 

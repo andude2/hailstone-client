@@ -1164,6 +1164,11 @@ namespace hailstone::game {
 		std::optional<std::uint32_t> physics_step_ms;
 		float speed_heading = 0.0f;  // heading units per tick
 		double update_time = 0.0;    // when position was last set (seconds, steady clock)
+		// Hailstone: where the last position update put it (as `position`, before smooth()'s steps move it on
+		// between updates and land a grounded one on the floor), so /afollow's trail behind a player is recorded
+		// where it really went (app/navigator.cpp): the steps can run on past it and snap back at its next update.
+		// None until an update.
+		std::optional<glm::vec3> update_position;
 		float snap_error = 0.0f;     // how far the last update moved the stepped position (diagnostics)
 		// The spawn record's flymode, then SpawnAppearance 19 (PlayerPhysics_SetFlyMode): 0 ground, 1 flying,
 		// 2 levitating, 3 water, 4 floating, 5 levitating while running. The local player's own mode is worked out

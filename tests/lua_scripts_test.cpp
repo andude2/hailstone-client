@@ -743,6 +743,284 @@ std::vector<std::string> run_modern(const char* chunk) {
 
 } // namespace
 
+TEST_CASE("UI modern unit frames: a failed draft save restores the previous layout") {
+    const char* check = R"lua(
+local storage = "hud.unitFrames.v2"
+local original = "2:Target;Value Ledger;width=318;"
+settings[storage] = original
+local addonKey = "addon:72616964/roster"
+local addonSaved = { preset = "Twin Rails" }
+local native = ui.SetSetting
+local rejectBuiltin = false
+ui.SetSetting = function(key, value)
+  if rejectBuiltin and key == storage then return false end
+  native(key, value)
+  return true
+end
+ui.managed_frames = function()
+  return {{ key = addonKey, title = "Raid Roster", kind = "raid", resources = { "health" }, follow_presets = true }}
+end
+ui.managed_frame_settings = function(key)
+  assert(key == addonKey)
+  return addonSaved
+end
+ui.managed_frame_set_settings = function(key, value)
+  assert(key == addonKey)
+  addonSaved = value or {}
+  return true
+end
+local flushes, failFlush = 0, true
+local diskBuiltin, diskAddon
+ui.FlushSettings = function()
+  flushes = flushes + 1
+  if failFlush then failFlush = false; return false end
+  diskBuiltin, diskAddon = settings[storage], addonSaved
+  return true
+end
+
+local F = dofile("lib/unit_frames.lua")
+F.BeginDraft()
+assert(F.Value("Target", "width") == 318, "the original layout is read")
+assert(F.StagePreset("Target", "Gilded Frames", true))
+local ok, reason = F.ApplyDraft()
+assert(not ok and reason:find("to disk", 1, true), "Apply reports disk failure")
+assert(flushes == 2 and diskBuiltin == original and diskAddon.preset == "Twin Rails" and diskAddon.width == nil,
+  "rollback flushes the previous built-in and add-on settings")
+assert(F.Value("Target", "width") == 318 and F.Preset("Target") == "Value Ledger",
+  "the restored built-in layout is the original")
+assert(F.Preset(addonKey) == "Twin Rails" and F.DraftPreset(addonKey) == "Gilded Frames",
+  "the failed Apply leaves the draft in place")
+
+rejectBuiltin = true
+ok, reason = F.ApplyDraft()
+assert(not ok and reason:find("unit frame settings", 1, true), "Apply reports a rejected built-in setting")
+assert(flushes == 2 and addonSaved.preset == "Twin Rails" and addonSaved.width == nil,
+  "a rejected built-in setting restores the add-on settings without a disk write")
+rejectBuiltin = false
+assert(F.ApplyDraft(), "the same draft can be retried")
+assert(flushes == 3 and diskBuiltin:find("Gilded Frames", 1, true) and diskAddon.preset == "Gilded Frames")
+assert(F.DraftChanges() == 0)
+assert(F.Move("Target", 12, 24) and F.Position("Target").y == 24)
+assert(flushes == 3, "direct frame movement still defers saving")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The host refuses a resource the pack has no bar for (managed_frame.cpp); the pack skips one all the same, so a
+// descriptor that got past it can never make the manager's bar options or preview fail.
+TEST_CASE("UI modern unit frames: an add-on frame's unknown resource is skipped") {
+    const char* check = R"lua(
+local addonKey = "addon:72616964/roster"
+ui.managed_frames = function()
+  return {{ key = addonKey, title = "Raid Roster", kind = "raid", resources = { "health", "rage" }, follow_presets = true }}
+end
+ui.managed_frame_settings = function() return {} end
+local F = dofile("lib/unit_frames.lua")
+F.Frames()
+assert(#F.resources[addonKey] == 1 and F.resources[addonKey][1] == "health", "only the known resource is kept")
+assert(F.Fields(addonKey, "Bars", "rage") == nil and F.Fields(addonKey, "Bars", "health"))
+F.BeginDraft()
+local preview = F.DraftPreview(addonKey)
+assert(preview and preview.bars.health and preview.bars.rage == nil, "the preview builds without the unknown bar")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+TEST_CASE("UI modern unit frames: cached captions follow exact values, formatting, and fallbacks") {
+    const char* check = R"lua(
+local f = dofile("lib/unit_frames.lua")
+local settings = { readout = "Exact + percent", fallback = "Percent", hideFull = false }
+local c = { bars = { health = settings }, groupDigits = true, abbreviate = false }
+local hp = { id = "health", current = 1234567, maximum = 2000000, fraction = .62 }
+assert(f.Readout(c, hp) == "1,234,567 / 2,000,000 (62%)")
+hp.current, hp.fraction = 765432, .38
+assert(f.Readout(c, hp) == "765,432 / 2,000,000 (38%)")
+settings.readout = "Missing"
+assert(f.Readout(c, hp) == "−1,234,568")
+settings.readout = "Current"
+hp.current = -1234567890
+assert(f.Readout(c, hp) == "-1,234,567,890")
+hp.current = 1234567890123
+assert(f.Readout(c, hp) == "1,234,567,890,123")
+c.groupDigits = false
+assert(f.Readout(c, hp) == "1234567890123")
+hp.current, c.abbreviate = 1200, true
+assert(f.Readout(c, hp) == "1.2k")
+hp.maximum = nil
+assert(f.Readout(c, hp) == "38%")
+settings.fallback = "Dash"
+assert(f.Readout(c, hp) == "—")
+settings.hideFull, hp.fraction = true, 1
+assert(f.Readout(c, hp) == nil)
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// Show pulsing bard songs (a Hailstone extension) on Cast starts from the former Player menu's setting and follows
+// it, until the manager sets it for Cast.
+TEST_CASE("UI modern unit frames: the pulsing bard songs toggle starts from the stock setting") {
+    const char* check = R"lua(
+local F = dofile("lib/unit_frames.lua")
+settings["player.showPulsingSongs"] = "1"
+assert(F.Preview("Cast").showPulsingSongs == true, "Cast starts from the legacy setting")
+frame = frame + 1
+settings["player.showPulsingSongs"] = "0"
+assert(F.Preview("Cast").showPulsingSongs == false, "Cast follows the legacy setting while unset")
+assert(F.Edit("Cast", "showPulsingSongs", false), "an explicit choice is kept")
+assert(F.Edit("Cast", "castMode", "Always"))
+frame = frame + 1
+settings["player.showPulsingSongs"] = "1"
+local cast = F.Preview("Cast")
+assert(cast.castMode == "Always" and cast.showPulsingSongs == false,
+  "a choice made in the manager sticks, even one that matched the legacy setting")
+assert(F.IsStock("Cast") and F.Get("Cast") == nil, "visibility edits keep the stock cast appearance")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The former Player menu's Always show cast bar (player.alwaysShowCastBar) has no menu item now: it is Cast's default
+// Show cast bar, until a choice is made under Cast.
+TEST_CASE("UI modern unit frames: the former Always show cast bar is Cast's default") {
+    const char* check = R"lua(
+local F = dofile("lib/unit_frames.lua")
+local Cast = dofile("lib/player_cast.lua")
+local idle = { casting = false, fraction = 0 }
+settings["player.alwaysShowCastBar"] = "1"
+local cast = F.Preview("Cast")
+assert(cast.castMode == "Always" and Cast.Visible(cast, idle), "Cast keeps the empty bar the player chose")
+assert(F.IsStock("Cast") and F.Get("Cast") == nil, "without styling the stock cast row")
+frame = frame + 1
+settings["player.alwaysShowCastBar"] = "0"
+cast = F.Preview("Cast")
+assert(cast.castMode == "Stock" and not Cast.Visible(cast, idle), "and follows the old setting while unset")
+frame = frame + 1
+settings["player.alwaysShowCastBar"] = "1"
+assert(F.Edit("Cast", "castMode", "Stock"), "a choice made under Cast")
+frame = frame + 1
+cast = F.Preview("Cast")
+assert(cast.castMode == "Stock" and not Cast.Visible(cast, idle), "is kept over the old setting")
+assert(settings["player.alwaysShowCastBar"] == "1", "which is never written")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+TEST_CASE("UI modern unit frames: legacy Player cast choices save under Cast") {
+    const char* check = R"lua(
+local storage = "hud.unitFrames.v2"
+local original = "2:Player;Combat Strip;castMode=Always;showPulsingSongs=true;showXp=false;|Cast;Combat Strip;"
+settings[storage] = original
+ui.FlushSettings = function() return true end
+local F = dofile("lib/unit_frames.lua")
+F.BeginDraft()
+local cast = F.Get("Cast")
+assert(cast.castMode == "Always" and cast.showPulsingSongs == true, "the attached Cast uses both saved Player choices")
+assert(F.Value("Player", "castMode") == nil and F.Value("Player", "showPulsingSongs") == nil)
+assert(F.Preset("Player") == "Combat Strip" and F.Value("Player", "showXp") == false)
+assert(F.DraftChanges() == 0 and settings[storage] == original, "loading a legacy layout does not write it")
+assert(F.EditDraft("Target", "width", 320) and F.ApplyDraft())
+local player = assert(settings[storage]:match("Player;[^|]+"))
+local savedCast = assert(settings[storage]:match("Cast;[^|]+"))
+assert(player == "Player;Combat Strip;showXp=false;", "the Player record keeps its unrelated edit")
+assert(savedCast:find("castMode=Always;", 1, true) and savedCast:find("showPulsingSongs=true;", 1, true),
+  "the next save writes the migrated values under Cast")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+TEST_CASE("UI modern unit frames: an explicit Cast choice takes precedence over a legacy Player choice") {
+    const char* check = R"lua(
+local storage = "hud.unitFrames.v2"
+local player = "2:Player;Combat Strip;castMode=Always;showPulsingSongs=true;|"
+settings[storage] = player .. "Cast;Combat Strip;castMode=Never;showPulsingSongs=false;"
+local F = dofile("lib/unit_frames.lua")
+local cast = F.Get("Cast")
+assert(cast.castMode == "Never" and cast.showPulsingSongs == false, "explicit Cast values win, including false")
+
+frame = frame + 1
+settings[storage] = player .. "Cast;Combat Strip;showPulsingSongs=false;"
+cast = F.Get("Cast")
+assert(cast.castMode == "Always" and cast.showPulsingSongs == false, "migration resolves each field independently")
+
+frame = frame + 1
+settings[storage] = player .. "Cast;Combat Strip;dockMode=Detached;castMode=Never;"
+cast = F.Get("Cast")
+assert(cast.dockMode == "Detached" and cast.castMode == "Never" and cast.showPulsingSongs == false,
+  "the old Player choices do not change an already detached Cast")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+TEST_CASE("UI modern unit frames: older Player cast styling follows its stock Cast") {
+    const char* check = R"lua(
+settings["hud.unitFrames.v2"] = "2:Player;Combat Strip;castHeight=11;showCastName=false;"
+local F = dofile("lib/unit_frames.lua")
+local cast = F.Preview("Cast")
+assert(cast.bars.cast.height == 11 and cast.showCastName == false, "Cast keeps legacy Player appearance edits")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The stock Target shows a buff's duration under a minute; a customised Target keeps that by default.
+TEST_CASE("UI modern unit frames: a customised Target shows effect durations by default") {
+    const char* check = R"lua(
+local F = dofile("lib/unit_frames.lua")
+assert(F.Edit("Target", "width", 320) and F.Get("Target").showAuraTimes == true, "Target shows durations")
+assert(F.Edit("Player", "showXp", false) and F.Get("Player").showAuraTimes == false, "Player's default is unchanged")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The manager's draft is in memory only and belongs to one character: after a change of character the manager starts
+// a fresh draft from that character's saved frames.
+TEST_CASE("UI modern unit frames: another character does not take the draft") {
+    const char* check = R"lua(
+local who = "Alpha"
+hs.InGame = function() return true end
+hs.Name = function() return who end
+local F = dofile("lib/unit_frames.lua")
+F.BeginDraft()
+assert(F.EditDraft("Target", "width", 320) and F.DraftChanges() == 1)
+frame = frame + 1
+assert(F.DraftChanges() == 1 and F.DraftValue("Target", "width") == 320, "the same character keeps the draft")
+who = "Beta"
+frame = frame + 1
+assert(F.DraftChanges() == 0 and F.DraftValue("Target", "width") == 300, "another character starts a fresh draft")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// A customised frame's offset is whole design pixels. Dragged with snap off at UI scale 4, one screen pixel a frame is a
+// quarter of one: the drag's running total moves it a design pixel every four.
+TEST_CASE("UI modern HUD: a slow drag moves a customised frame at a large UI scale") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "hud.lua")) return;
+    const char* check = R"lua(
+local hud = dofile("lib/hud.lua")
+local F = dofile("lib/unit_frames.lua")
+local last, active = nil, nil
+ui.Begin = function() return true end
+ui.GetWindowPos = function() return 0, 0 end
+ui.GetScrollY = function() return 0 end
+ui.InvisibleButton = function(id) last = id return false end
+ui.IsItemActive = function() return active ~= nil and last == active end
+ui.IsMouseDown = function() return active ~= nil end
+ui.IsMouseDragging = function() return active ~= nil end
+assert(F.Edit("Player", "x", 10) and F.Edit("Player", "snap", false))
+settings["hud.pos.PlayerWindow"] = "100,100"
+shownWindows["PlayerWindow"] = true
+io_.uiScale = 4
+local opts = { size = function() return 100, 50 end, managed = "Player" }
+local function step() frame = frame + 1 hud.Window("PlayerWindow", "Player", opts, function() end) end
+step()
+active, io_.mouseDX = "##move", 1
+for _ = 1, 4 do step() end
+active, io_.mouseDX = nil, 0
+step()
+io_.uiScale = 1
+return { F.Value("Player", "x") ~= 11 and ("x is " .. tostring(F.Value("Player", "x"))) or nil }
+)lua";
+    for (const auto& f : run_modern(check)) FAIL_CHECK(f);
+}
+
 // With Snap to grid on, dragging a resizable frame's corner puts its right and bottom edges on the nearest grid line,
 // or flush with the screen's edge when that is nearer, with the grid shown (lib/hud.lua over lib/snap.lua). A frame
 // that lays itself out from the drag (opts.onResize: the hot bars, whole buttons) gets the mouse's size unsnapped
@@ -1227,6 +1505,12 @@ TEST_CASE("UI HUD frames: the player and group frames follow the game from frame
         const auto vitals = slurp(ui_dir() / "modern" / "lib" / "vitals.lua");
         REQUIRE(luaL_loadbuffer(L, vitals.data(), vitals.size(), "lib/vitals.lua") == LUA_OK);
         lua_setglobal(L, "load_vitals");
+        const auto unit_frames = slurp(ui_dir() / "modern" / "lib" / "unit_frames.lua");
+        REQUIRE(luaL_loadbuffer(L, unit_frames.data(), unit_frames.size(), "lib/unit_frames.lua") == LUA_OK);
+        lua_setglobal(L, "load_unit_frames");
+        const auto cast = slurp(ui_dir() / "modern" / "lib" / "player_cast.lua");
+        REQUIRE(luaL_loadbuffer(L, cast.data(), cast.size(), "lib/player_cast.lua") == LUA_OK);
+        lua_setglobal(L, "load_player_cast");
         const char* stubs = R"lua(
 local any
 local function self() return any end
@@ -1287,6 +1571,8 @@ dofile = function(name)
   if name == "lib/hud.lua" then return hud end
   if name == "lib/theme.lua" then return T end
   if name == "lib/vitals.lua" then return load_vitals() end
+  if name == "lib/unit_frames.lua" then return load_unit_frames() end
+  if name == "lib/player_cast.lua" then return load_player_cast() end
   return any
 end
 function frame()

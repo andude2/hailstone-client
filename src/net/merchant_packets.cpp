@@ -163,7 +163,7 @@ std::optional<AltCurrencyPacket> decode_alt_currency(const AppPacket& p) {
             for (std::uint32_t k = 0; k < n; ++k) {
                 AltCurrencyEntry e;
                 e.id = r.le<std::uint32_t>();
-                r.le<std::uint32_t>();
+                e.sub_id = r.le<std::uint32_t>();
                 r.le<std::uint32_t>();
                 e.item_id = r.le<std::uint32_t>();
                 e.icon = r.le<std::uint32_t>();
@@ -191,7 +191,7 @@ AppPacket encode_alt_currency_populate(const std::vector<AltCurrencyEntry>& v) {
     w.le(static_cast<std::uint32_t>(v.size()));
     for (const auto& e : v) {
         w.le(e.id);
-        w.le<std::uint32_t>(1);
+        w.le(e.sub_id);
         w.le(e.id);
         w.le(e.item_id);
         w.le(e.icon);
@@ -212,10 +212,10 @@ AppPacket encode_alt_currency_update(const AltCurrencyUpdate& v) {
     return make_packet(Op::AltCurrency, std::move(w));
 }
 
-AppPacket encode_alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in) {
+AppPacket encode_alt_currency_reclaim(const AltCurrencyEntry& currency, std::uint32_t count, bool put_in) {
     ByteWriter w;
-    w.le(currency);
-    w.le<std::uint32_t>(0);
+    w.le(currency.id);
+    w.le(currency.sub_id);
     w.le(count);
     w.le<std::uint32_t>(put_in ? 1 : 0);
     return make_packet(Op::AltCurrencyReclaim, std::move(w));

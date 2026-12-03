@@ -49,10 +49,6 @@ std::string join(const std::vector<std::string>& list) {
     return out;
 }
 
-std::filesystem::path copy_backups_root(std::string_view id, const std::filesystem::path& servers) {
-    return profile_dir(id, servers) / "copy-backups";
-}
-
 } // namespace
 
 void ClientApp::start_box_set() {
@@ -339,6 +335,13 @@ void ClientApp::update_box_child() {
     }
 }
 
+void ClientApp::end_box_child() {
+    // Left behind, the status would say "in the world" until it went stale (kBoxStatusStale), and a Copy settings or
+    // the online list in that time would count the character as playing. A crash still leaves it to go stale.
+    if (opts_.box_child && !opts_.account.empty() && !box_child_dir_.empty())
+        remove_box_status(box_child_dir_, opts_.account);
+}
+
 bool ClientApp::box_login_retry(std::string_view kind) {
     if (!opts_.box_child || opts_.account.empty() || kind != "connect" || box_retries_ >= kBoxMaxRetries)
         return false;
@@ -380,7 +383,7 @@ void ClientApp::box_copy_settings() {
         else to.push_back({e.world, e.character});
     }
     if (to.empty() || b.copy_parts == 0) {
-        b.status = {playing.empty() ? "Nothing to copy to." : "Nothing copied: " + join(playing) + " are playing now.",
+        b.status = {playing.empty() ? "Nothing to copy to." : "Nothing copied: " + join(playing) + (playing.size() == 1 ? " is" : " are") + " playing now.",
                     true};
         return;
     }
@@ -388,7 +391,7 @@ void ClientApp::box_copy_settings() {
     if (auto tm = platform::local_time(std::time(nullptr)))
         stamp = std::format("{:04}{:02}{:02}-{:02}{:02}{:02}", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
                             tm->tm_hour, tm->tm_min, tm->tm_sec);
-    const auto root = copy_backups_root(id, login_view_.servers_dir);
+    const auto root = copy_backups_dir(id, login_view_.servers_dir);
     const CopyReport r = copy_character_settings(id, {from.world, from.character}, to, b.copy_parts, root, stamp,
                                                  login_view_.servers_dir);
     std::string text = std::format("Copied {}'s {} to {} character{} ({} file{}).", from.character,
@@ -407,12 +410,12 @@ void ClientApp::box_copy_undo() {
     ui::BoxSetsView& b = login_view_.box;
     const std::string id = ui::selected_profile_id(login_view_);
     if (id.empty()) return;
-    const auto backup = last_copy_backup(copy_backups_root(id, login_view_.servers_dir));
+    const auto backup = last_copy_backup(copy_backups_dir(id, login_view_.servers_dir));
     if (backup.empty()) return;
     const int n = undo_character_copy(id, backup, login_view_.servers_dir);
     b.status = n < 0 ? ui::StatusLine{"The last copy could not be undone (its backup is kept).", true}
                      : ui::StatusLine{std::format("The last copy is undone ({} file{}).", n, n == 1 ? "" : "s"), false};
-    b.copy_backup = describe_copy_backup(last_copy_backup(copy_backups_root(id, login_view_.servers_dir)));
+    b.copy_backup = describe_copy_backup(last_copy_backup(copy_backups_dir(id, login_view_.servers_dir)));
 }
 
 void ClientApp::box_save_passwords() {

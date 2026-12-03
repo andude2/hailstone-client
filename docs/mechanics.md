@@ -1127,6 +1127,31 @@ walking away closes silently, being teleported away usually shows the line. Both
 
 Hiding the trade or Give window cancels the trade it shows (CTradeWnd::AboutToHide); hiding the other leaves it alone.
 
+#### Trade answers nobody asked for (Hailstone)
+
+Stock EQEmu starts a trade on both sides whenever a player answers a trade request (Handle_OP_TradeRequestAck), even
+when the requester never asked them or is trading with someone else. The restart keeps what is in the requester's
+trade slots for the new partner and drops the coin offered, so a late or forged answer could send the items to a
+player other than the one in the trade window. Hailstone departs from the original here (`GameConnection::handle_commerce`):
+
+- While its own request waits for an answer, a request from someone else is refused as busy (TradeBusy reason 1, 1447).
+  The original's IsOkToTransact does not count a waiting request.
+- Only the answer to its own waiting request opens a trade. Any other answer gets OP_CancelTrade {sender, me}, so the
+  server returns the trade slots' items; when busy, the sender also gets the original's busy tell and 1447 is said. An
+  open trade window closes with it, since the server no longer holds that trade. A request of ours to someone else
+  keeps waiting. The original takes any answer while IsOkToTransact holds.
+
+What the client cannot mend:
+
+- Coin already in the trade when such an answer arrives is lost on the server.
+- The player whose window closed this way is not told by the server; their side of the trade stays open until they
+  cancel it, and their own items come back then.
+- The partner's ready flag (OP_TradeAcceptClick) cannot be checked: EQEmu forwards the sender's packet, which carries
+  the receiver's own id.
+- If two answers reach the server in the opposite order to the client, the trade may still end up with the other one.
+
+The real fix is on the server: Handle_OP_TradeRequestAck should refuse to start a trade the requester did not ask for.
+
 #### Late replies, the bank and sessions
 
 A late open reply cannot show a window out of reach: the tribute master's (CTributeMasterWnd::AboutToShow @0x7878b0)
@@ -1431,13 +1456,21 @@ The setting is on by default and saved in `hailstone.ini` as `mouse.right_click_
 Options > General > Interface. In Gamepad it is under Options > Interface and applies to the mouse. The controller's
 Interact button and the `/click right target` command keep their existing interactions.
 
+A mouse right click on a corpse considers it when looting cannot start locally, such as when it is out of range or
+another loot session is active, as RoF2 does: CEverQuest::RightClickedOnPlayer @0x536d80 falls through to
+Cmd_consider when LootCorpse @0x536720 returns 0. The server replies in chat with the remaining decay time and, for a
+player corpse, resurrection information. A click that sends a loot request continues through the normal loot flow,
+and a loot request the server refuses does not consider. **Right-Click Corpse Consider** (saved as
+`mouse.right_click_corpse_consider`, on by default, in the same menus) switches this off; only that switch is
+Hailstone's.
+
 RoF2 has no such switch: its right click always ends in a consider when nothing else took the click, so the switch
 is Hailstone's. RoF2 also considers in cases this client does not yet:
 
 - a right click on a player that is not a trader considers them, then sends the inspect request when `/toggleinspect`
   is on (this client opens the player menu or inspects);
-- an interaction that fails (a merchant or banker out of range or already open, a guildmaster even after training
-  opens, a corpse the loot request refuses) falls through to the consider;
+- an interaction that fails (a merchant or banker out of range or already open, or a guildmaster even after training
+  opens) falls through to the consider;
 - the USE key goes through the same function with a range check (consider within 20, else eqstr 0x7c); the gamepad's
   Interact and `/click right target` here do not consider.
 
@@ -1567,6 +1600,11 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
   other stand prints 12683.
 - Item, say, and achievement links in chat can be clicked during the countdown without interrupting it. New
   inspection requests stop when the client sends OP_Logout.
+- Group membership, member targeting, roles, mentoring and Group Finder stay usable during the countdown. RoF2's
+  Disband (`CEverQuest::Disband` @0x525840) and Group Finder operate while the camp timer runs. Raid invitations,
+  including those from an expedition or shared task, and leaving a raid also work. These actions send through the
+  current zone until logout and leave the countdown running. On servers that offer exact group and pet vitals,
+  their snapshots stay available and refresh through the countdown.
 - At the end the position history goes (when not riding), then OP_Logout.
 - A zone change ends a camp silently. Checked: EnterZone -> ResetClientStateForZone(1) @0x5319f0 clears 0xddf8a0 and
   0xdd2664.
@@ -1578,6 +1616,8 @@ camps to the desktop again once the next zone shows. A camp the player ended is 
 Enhancement (option `fast_camp`, hailstone.ini `game.fast_camp`, Options > General "Fast Camp", off by default):
 OP_Logout follows OP_Camp at once. A stock EQEmu zone ends a camp cleanly only after its 29 s timer (a GM's at once);
 earlier is a disconnect, leaving the character link dead for `Zone:ClientLinkdeadMS` (90 s by default).
+Servers can suppress the shortcut with `[camping] client_fast_camp = off`, or a server add-on can set
+`HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP` while active. The rule only governs the client's early logout.
 
 Deliberate difference (always on): a mounted player camps from the saddle without sitting; getting off cancels it
 (12683). The original refuses ("You must dismount and be sitting": 12291, or 12292 when sitting). Stock EQEmu's
@@ -1636,9 +1676,14 @@ feet = z - AvatarHeight everywhere:
 A change of the player's AvatarHeight keeps its z (the feet move). At zone-in the player's position is its
 OP_ZoneEntry record's, raised by 2 up to four times while outside the world's regions, else the zone's safe point.
 
-Remote spawns: a moving spawn in flymode 0 is kept at floor + AvatarHeight; one at rest settles onto a floor at most 5
-below or above it (`WorldState::smooth`), so an NPC a poor server map leaves higher stays in the air (see "Grounding
-NPCs").
+Remote spawns: a moving spawn in flymode 0 (or 3) is kept at floor + AvatarHeight; one at rest in flymode 0 settles
+onto a floor at most 5 below or above it (`WorldState::smooth`), so an NPC a poor server map leaves higher stays in
+the air (see "Grounding NPCs"). A flying or levitating spawn (flymode 1, 2 or 5), moving or at rest, is only kept out
+of the floor: it stays at the height its updates give, as the original's Step gives it no gravity (GetEnvCoefficients
+@0x8d09d0 takes gravity in flymode 0, or for a spawn whose +0x90 race check holds). Hailstone's choice: a floating one
+(flymode 4) is kept so too. The original's GetEnvCoefficients puts a mode-4 body's z at the physics manager's floor
+query from 10 under it (or its FloorHeight) at every Step, moving or not; what that answers for another spawn is not
+traced (docs/unknowns.md "Floating spawns").
 
 #### Stopping
 
@@ -1646,8 +1691,25 @@ Another spawn steps on with its last update's SpeedRun and turn rate while the u
 (AdvanceSpawn). A stand state of sitting (110), looting (105) or lying (115) clears both, so it slides to a stop.
 Checked: PlayerZoneClient::ChangePosition @0x5a0bc0's StopMoving.
 
+In a liquid, a player in fly mode 0, 2 or 5 is stepped with that liquid's acceleration and friction, as the local
+body is; with the ground's, a swimmer ran on about 8.5 times too fast between updates. An NPC keeps the ground's, and
+so does a player in fly mode 1, 3 or 4 (the air's, the same numbers). Checked: Step @0x8d11a0 calls
+GetEnvCoefficients @0x8d09d0 for every spawn; a body in fly mode 0 (+4, PlayerPhysics_SetFlyMode @0x8d0910) in a
+liquid takes the liquid's unless it is an NPC (type 1) for which vf9 @0x59dfe0 holds, and it holds for every spawn
+but the controlled player; levitating (2, 5), a player takes the liquid's and an NPC that is not a mount race the
+air's. Hailstone leaves out zone 222's own water (0.02 and 0.85 for BodyWet 5), a levitating mount-race NPC's liquid,
+and, as for every remote spawn, the run push's vertical part (sin(pitch) x SpeedRun, vf3 @0x8d2040): the vertical
+speed is left to the updates.
+
 The local player's body loses them the same way, and loses SpeedRun when a stun starts (the mount's too;
 `GameConnection::speed_stops`). Checked: CharacterZoneClient::StunMe @0x4432c0.
+
+A deliberate change (hailstone.ini `game.send_stop_at_once`, on by default): the position update that says the player
+stopped (its SpeedRun back to 0 from a moving one) goes out at once, not at the next 280 ms slot the original keeps to
+(DoMainLoop @0x53e0c1). Other clients step the player on at its last SpeedRun until an update says otherwise, so they
+saw it run up to 280 ms past where it stopped and then put it back (seen in game with `/afollow`). The glide to a stop
+after it keeps the interval. Off, the stop waits for its slot as the original's does. It only helps for a player on
+Hailstone; one on the original client still runs past its stop when seen from here.
 
 #### Short movements by other players
 

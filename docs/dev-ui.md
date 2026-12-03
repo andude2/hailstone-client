@@ -40,6 +40,8 @@ The client uses [Dear ImGui](https://github.com/ocornut/imgui) (v1.93.0, fetched
 build/hailstone/hailstone --ui-demo login           # start on the login screen
 build/hailstone/hailstone --ui-demo game --zone qeynos2 # in-game overlay over the zone viewer
 build/hailstone/hailstone --ui-demo hotbar-manager --zone qeynos2 # Modern manager and sample bars in an offline zone
+build/hailstone/hailstone --ui-demo buff-song-manager --zone qeynos2 # Modern manager with sample effects
+build/hailstone/hailstone --ui-demo buff-song-hud --zone qeynos2 # The same renderer on the zone HUD
 build/hailstone/hailstone --ui-demo chars --frames 20 --screenshot chars.png   # to screenshots/chars.png
 build/hailstone/hailstone --ui-demo login --ui-scale 1.5 # override the display scale
 ```
@@ -75,7 +77,8 @@ Windows** every window's IDs and tabs. The menu also has the tab's scrollbar and
 the **Window** layout menu. An overflow button lists all tabs when the strip fills.
 
 Moving a tab keeps its filters, output and scroll position. Background tabs flash in their colour every half second
-for five seconds, then stay highlighted until selected. The overflow button takes the highlight colour of a hidden
+for five seconds, then stay highlighted until selected. Later messages to a tab that is already highlighted do
+not start the flash again. The overflow button takes the highlight colour of a hidden
 tab during its highlighted phase. **Highlight New Messages** defaults to on in red. Turning it off for a tab leaves
 the strip and overflow button visually unchanged when that tab receives new messages. Each tab can hide its
 scrollbar. Groups, names, order, selection and tab settings are saved per character. The native model is shared by
@@ -87,7 +90,10 @@ provides no chat, and `ui.cpp_windows=1` can show it alongside the pack for debu
 
 The menu's first rows are the original's, in its order (Window, Scrollbar, New Chat Window, Rename Window, Always
 Chat Here, the tell menus, Filters, Channel, Language, Hit Modes); the tab rows, highlight settings, Font Size, Font,
-Use Tell Windows and Timestamps are Hailstone's and follow. Rename Window renames the frame, Rename Tab the chat window it
+Tab Font Size, Use Tell Windows and Timestamps are Hailstone's and follow. **Tab Font Size** sets the size of the
+window's tab names, or of its name when it has one tab: 10 to 30 px in the UI font's face, 13 by default. It is the
+window's, not a tab's, saved per character with the Modern layout and in layout profiles (`chat.tabFont.<window>`), as
+the chat windows themselves are, and a detached tab's new window starts with it. The strip grows to fit sizes above 16 px. Font Size and Font still set the chat text. Rename Window renames the frame, Rename Tab the chat window it
 shows; both take 15 characters, as the original's. Checked: CChatWindowManager::InitContextMenu @0x6513c0.
 
 The output's text can be selected with the mouse and copied, a Hailstone addition (`ui/modern/lib/textselect.lua`):
@@ -212,7 +218,80 @@ A pack's `ui.ini` holds:
 
 Scripts `dofile` paths relative to their UI's folder (`"lib/theme.lua"`). A new UI is a folder with a `ui.ini` and window scripts over the same `ui.*` and `hs.*` API; it may copy `lib/` from modern or gamepad.
 
+The pack's `dofile` reuses compiled code for frequently loaded Modern libraries (`kReusableLibraries` in
+`src/ui/lua/lua_host.cpp`). Every import still runs the file with fresh local state and returns its own results. An
+import checks the resolved path and file contents for edits. A plugin's `dofile` uses its own folder lookup and
+globals as usual. The library is compiled once per edit inside a maker, `return function(_ENV) return function(...)
+<file> end end`, with Lua's public API alone; each import calls the maker with the globals, which makes a new closure
+of the shared code with an `_ENV` of its own. The wrapper adds no line, so errors name the file's own lines, but a
+traceback shows the library as a function defined at line 1 rather than as a main chunk.
+
 A server or `hailstone.ini` that names `classic` (the removed Classic UI) gets Modern (`ui::find_ui_pack`).
+
+### UI refresh rate
+
+**UI Refresh Rate** is under Options > Display > Interface in Modern and Options > Interface in Gamepad. It
+applies immediately and is shared across characters. The default is 30 FPS, with settings from 15 to 120 FPS
+and an **Uncapped** endpoint. Gamepad changes the rate in 5 FPS steps. In `hailstone.ini`,
+`ui.refresh_fps = 0` selects Uncapped.
+
+The setting caps routine in-game HUD refreshes. Between refreshes, the client composites the existing HUD image at
+full output resolution. Input and immediate interactions can refresh sooner. The scene, camera-relative nameplates,
+and other live overlays continue at their usual cadence. Login, loading, and modal dialogs can redraw every frame.
+The setting is independent of the game frame cap, VSync, and render scale.
+
+### Lua UI performance
+
+Lua windows draw on the frame's time budget, and what they allocate is work for the collector on later frames
+([Lua garbage collection](#lua-garbage-collection)). Read this section before designing, editing or reviewing a Lua
+window or its native draw or bridge path. It is the one place these rules are written down; AGENTS.md and
+CONTRIBUTING.md link here.
+
+**Where the work goes.**
+
+- Back new built-in Lua windows with a shared C++ view. Expose the view and its actions through the existing
+  [`hs.UI` API](ui-api.md#adding-a-new-client-feature). Keep authoritative state and bulk filtering, sorting, formatting
+  and expensive drawing in C++. Let Lua handle layout, styling and input for each pack. Both packs use
+  `hs.UI.map.DrawMinimap` for the map drawing and supply their own controls.
+- Refresh derived data when its inputs change. Reuse native buffers and Lua tables across frames. Use a revision-aware
+  read when the API provides one, or pass retained storage to APIs such as [`hs.UI.chat.Windows(into)`](ui-api.md#chat-tabs-and-windows).
+  Its next fill may overwrite the same records. Keep caches scoped to their owner and invalidate them when the owning
+  window, character session or other source of the data changes.
+- When a window reads native data every frame, prefer native scalars, revision checks or caller-owned records. A native
+  function that builds a fresh Lua table or pushes a long string on each call still adds collector work.
+
+**Steady-state frames.**
+
+- Aim for zero avoidable allocations and minimal work on warmed frames with unchanged inputs, in Lua and C++, and for
+  none at all in hidden callbacks. Keep visible idle draws close to their baseline.
+- Check visibility before building view data, and skip draw-only preparation for hidden windows.
+- Cache labels and formatted text until their displayed values change. Reuse Lua records and draw options, and update
+  static layout data only when its settings, contents or dimensions change.
+- Keep temporary tables, closures, repeated bridge calls and full-list copies out of per-frame loops. Clip long lists so
+  work follows visible rows.
+
+**Measuring.**
+
+- Measure after warm-up with the window closed, with the default HUD visible and with a representative active layout.
+  Measure an open editor separately from the gameplay HUD it configures. Check Modern and Gamepad wherever both have the
+  path, and compare the same inputs and settings before and after.
+- Read the window's `KB/frame` and section time under **Frame sections** in [`/perf`](#the-performance-window), or sample
+  `LuaUi::allocated_bytes()` over repeated draws in a headless UI test. `KB/frame` measures Lua allocation only: profile
+  native allocations where the C++ path changes, and use `--bench` for p95 and p99 frame time when a change can affect
+  FPS. Check `Lua GC major` separately when looking into pauses.
+- For especially hot windows, add a focused allocation regression test when the window can be drawn deterministically
+  ([`tests/lua_gc_test.cpp`](../tests/lua_gc_test.cpp)). Draw the real window through its pack, warm it, clear the
+  counters and sample a fixed number of frames. Confirm that the intended window drew and assert a Lua allocation budget.
+
+**Review evidence.** A pull request that adds a window or changes a per-frame path gives:
+
+- the C++ view's owner, the signals that refresh its derived data and the buffers or records it reuses;
+- warmed per-window `KB/frame` and draw time for stable frames and representative updates, before and after (the
+  absolute numbers for a window without a baseline), and any recurring allocation left with the work that needs it;
+- any measurement that could not be made, the reason and the setup needed to make it.
+
+Reviewers check these numbers before approving. A blocked measurement stays open for the maintainer to settle before
+merge.
 
 ### Modern look and palettes
 
@@ -230,6 +309,26 @@ The palette is Options > Display > Interface > Colour Palette (`palette` in `ui/
 - Testing: `test.palette.cycle=<seconds>` shows each palette in turn.
 
 ### Modern frames and dialogs
+
+#### Unit Frame Manager
+
+In Modern, open **Unit Frame Manager** from the EQ menu or a managed frame's right-click menu. Select a frame or click a bar in the preview to open its settings. Use **Arrange** to drag frames or set anchors and offsets. **Presets & Copy** can stage a preset for all eligible frames or the selected frame, and copy selected settings between frames. **Show saved layout** compares your edits with the current HUD. Use **Apply draft** to save or **Discard draft** to restore the saved settings. The draft is kept in memory only: changes not applied are lost when the manager is closed (it opens on a fresh draft of the saved layout), and a change of character starts a fresh draft from that character's frames.
+
+An add-on frame can provide an **Add-on Settings** view. Its controls and save actions belong to the add-on. Returning to **Design**, **Arrange**, or **Presets & Copy** restores the current layout draft.
+
+**Hailstone Default** restores the built-in appearance. Arrange offsets are saved separately from presets. The stock Player retains its level, class, XP, AA, and attached cast row. The stock Target retains its con, HP, Target of Target, available aggro, and effects. Under **Target → Aggro → Text slots**, **Top other threat** controls whether the customized Target shows that name when the server supplies it.
+
+Player and Party can show exact values when available. Cast can stay attached to Player or use its own movable window. When a spell is interrupted, an always-visible cast bar returns to its empty state immediately. Extended Targets retains its server slot actions and add-on row hooks. Add-ons can [register their own managed windows](plugins.md#unit-frame-manager), including raid rosters. Use `--ui-demo unit-frames` to try the manager with sample data offline.
+
+**Value Ledger** puts current / maximum values in a shared column. Target and Extended Targets use the percentages and threat values the client actually receives. Party resources fall back to percentages when the server sends them without a current or maximum value. **Twin Rails** uses textured side rails around health. **Glass** uses gradients and top and bottom resource strips.
+
+**Class Tiles** stacks tall, class-colored cards with centered percentages. **Combat Strip** arranges compact party cards in a row that wraps on narrower displays. **Gilded Frames** combines a gold border, blue gradient, docked effects, and Target of Target HP beside the main target health bar.
+
+The custom Player, Target and Party windows keep their bar geometry while values and captions change. They lay the bars out again when their settings, width, visible resources or caption slots change.
+
+Every preset includes Target of Target HP when its data is available. Under **Target → Target of Target HP**, **Layout** controls the bar position and size, **Text slots** controls the percentage and name, and **Visibility** controls whether the bar appears.
+
+Under a bar's **Layout**, use **Top edge**, **Bottom edge**, **Left of health**, or **Right of health**. Readouts can sit left of the bar, follow its fill edge, or line up in the value column. Bars that share a row keep their readouts in their own slots. **Soft gradient**, **Diagonal stripes**, and **Pips** are available under **Appearance**.
 
 #### Default layout
 
@@ -315,6 +414,7 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
 
 - **PlayerWindow**: level badge, health / mana / endurance, experience and AA experience. While auto attack is on: a pulsing red ring (`T.Panel`'s `glowWidth`), a red wash and a red level badge.
   In the Modern frame's right-click menu, **Mana readout** and **Endurance readout** each offer **None** (the default), **Percentage**, **Value** (current / maximum), and **Both**. The choices are saved separately in the Modern pack settings (`player.manaReadout` and `player.enduranceReadout`). Hovering either bar still shows its current and maximum values.
+  The Modern frame's right-click menu opens **Cast Frame Settings** in Unit Frame Manager. Under **Cast → Cast progress → Visibility**, **Show cast bar** set to **Always** keeps the empty bar visible between casts. **Show pulsing bard songs** keeps the song name and **Pulsing** visible after the initial cast and while the bard keeps singing. Both are Hailstone extensions: RoF2's CastingWindow shows only during the cast itself. These settings apply whether Cast is attached to Player or has its own window. The former Player menu's choices (`player.alwaysShowCastBar`, `player.showPulsingSongs`) are Cast's defaults: **Show cast bar** starts at **Always** while the first is on, and **Show pulsing bard songs** follows the second, until either is set under Cast. **Stock** shows the bar only while a spell is cast, as **Casting** does.
 
 - **CastingWindow** (`casting.lua`): the Cast Bar, a small borderless frame that replaces the game's CastingWindow while a spell, or an item with a cast time, is being cast: the spell's name over a bar that fills as the cast completes. Its right-click menu has **Always show cast bar** (off by default), which keeps the empty bar visible between casts; the choice is saved in the Modern pack settings (`casting.alwaysShow`, and the older `player.alwaysShowCastBar` is still read).
   **Show pulsing bard songs** (off by default; a Hailstone extension, since RoF2's CastingWindow shows only during the cast itself) keeps the song name and **Pulsing** visible after the initial cast and while the bard keeps singing. It uses the Modern pack setting `player.showPulsingSongs`.
@@ -338,6 +438,8 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   - Alt-right-click the bar for **Show spell names**, **Show window background**, **Show resize bar**, and **Icon size**. Spell names appear beside their gems. Hover a gem for its full name.
   - With **Show resize bar** on, drag the right edge, bottom edge, or bottom-right corner to wrap the tiles into rows and columns. Hiding the grip keeps the chosen wrap. **Reset size** clears the wrap and restores the default icon size and frame scale.
   - The options are saved per character with the Modern layout. Gem clicks and drags keep their usual actions in every layout.
+  - Hold **Alt** to label every memorized gem at once with its gem number and spell name (a Hailstone addition; the original has no such labels). A single column, or two, puts the labels beside the gems, on the side with more room; a row, or two, puts them above and below, stacked where neighbours would overlap. A wider grid's inner rows put them over their gems, cut to the cell. Hovering a gem shows its own label the same way, in place of a tooltip, with the time left to recast under the name while it cools down.
+  - **Tooltip Font Size** in the same menu (right-click the bar between or around the gems, or Alt-right-click it) sets the size of the gems' labels, hovered and Alt, 10 to 30 px; 20 by default.
 
 - **HotButtonWnd**..10, **CastingWindow**, **EQMainWnd**; **CompassWindow** (a heading band).
 
@@ -411,10 +513,14 @@ In a group, right-click a member's name in the Group window, or your own in the 
 
 Rules: docs/mechanics.md "Group roles". The controls use the GroupWindow / PlayerWindow models (`app/lua_ui_hud.cpp`) and the `OP_GroupRoles` sender `/grouproles` uses. `ui.StyleVar.WindowMinSize` is bound for windows under ImGui's 32 px default.
 
-#### Group invite and Auto-Inventory
+#### Group invite, Auto-Inventory and unit frame children
 
 - **Group invite** (`groupinvite.lua`, Hailstone): a popup in the upper middle while an invitation waits, showing the inviter (GroupWindow's `Hailstone_Inviter`) with Accept and Decline (FollowButton, DeclineButton). Its X dismisses that invitation.
 - **Auto-Inventory** (Hailstone, not the original's): a button in the inventory and bank windows (`Hailstone_AutoInventory` on InventoryWindow, BankWnd / BigBankWnd), enabled while the cursor holds an item. It runs `/autoinventory`: a worn slot that takes it, a free general slot, else a bag; "no open slots" otherwise.
+- **Unit frame children** (Hailstone, not the original's; the Unit Frame Manager's frames read them, `app/lua_ui_hud.cpp`, `app/lua_ui_player.cpp`):
+  - GroupWindow `Hailstone_PartyMember1` .. `Hailstone_PartyMember5` (the n-th other member): text `class,level,flags,distance,owner`. Class and level are the visible spawn's (0 for an anonymous or unseen one); `flags` is a sum of 1 leader, 2 mercenary, 4 offline, 8 linkdead, 16 the current target; `distance` is in units with one decimal, -1 when the member is not in view; `owner` is a mercenary's owner, empty otherwise. No text with no such member.
+  - CastingWindow `Hailstone_CastTimeRemaining`: the cast's time left in milliseconds as text, empty when not casting or with no cast time known.
+  - ExtendedTargetWnd `ETW_UnitFrameAggroPct<n>` (slot n from 0): our share of the slot's hate as `"<pct>%"`, only once the server has sent it for that slot (`ETW_AggroPct<n>` shows the stock label).
 
 The groups below are redone too, each window a resizable dialog (or frame) over its game window's children, with a helper library per group.
 
@@ -432,6 +538,8 @@ Helper: `lib/trade_common.lua`.
 - **GuildBankWnd**: bank and deposit tables with the permission filter.
 - **QuantityWnd**: number box, 1 / Half / All, where the game puts it.
 - **ItemDisplayWindow**..#6: a fixed header with the icon, name, flag chips (Collectible and No Destroy too), and class / race / deity / slot lines. The scrollable body contains the stat grid in the stock window's three columns (each cell at the row the game gives it), heroic bonuses, augment sockets and the description.
+- **ItemDisplayWindow**..#6: one scrolling card: flag chips (Collectible and No Destroy too), class / race / deity / slot lines, a stat grid that folds as it narrows, heroic bonuses, description.
+  The deity line uses the item's RoF2 restriction mask. Bit 0 is Agnostic, and bits 1–16 correspond to deity IDs 201–216.
 - **LootWnd**: filled slots as tiles, Loot All.
 - **SkillsWindow**: sortable, searchable list.
 
@@ -717,6 +825,7 @@ Labels and gauges by EQType (`hs.Label`, `hs.Gauge`): the combat timer (label 13
 - `hs.Gauge` and `hs.ChildGauge` return a special value's fill tint as CGaugeWnd::Draw gives it (`gauge_fill`: -2 full in dark red, -110..-10 purple, -2000..-1000 pink); the group frames use it for a member out of zone.
 - `hs.BuffSlot`'s fifth answer is the fade under 19 s (`game::buff_fade`, CBuffWindow::OnProcessFrame).
 - Pass true as `hs.BuffSlot`'s fourth argument to append the pet entity ID and server slot for a removable pet buff. Other buffs append two nils. `hs.WindowButton("PetInfoWindow", child, 3)` requests removal for the current buff at that child.
+- Pass true as `hs.BuffSlot`'s fifth argument to append the nominal duration in milliseconds and the displayed cure counter's type (`P`, `D`, `C` or `Co`). For the player's two trays this reads requested cure counters and hits from the selected slot independently of the stock overlay options. Unknown counters remain absent. The nominal duration is estimated from the spell and recorded level and is bounded by the server's reported remaining time.
 - The modern player frame shows the combat state (PW_CombatStateAnim by `hs.ChildArt`) as a pip on the level badge and the combat timer as a ring.
 
 #### `lua_ui_hud.cpp`
@@ -728,7 +837,7 @@ PlayerWindow, TargetWindow, GroupWindow, BuffWindow, ShortDurationBuffWindow, Ca
 - A right click on an AA button (a social of 120 + group) opens the AA window on that ability (`AAWindow`'s `activate`, CAAWnd::ShowAbility).
 - Bars: key map text top-right. Modern bars go vertical when "Buttons per row" makes them taller than wide; dragging an edge or corner changes it. Gamepad bars go vertical when their page number is clicked (`hotbar.vertical.<window>`).
 - Stackable items show their quantity at the bottom of the hotkey, including the Gamepad crossbar. Item links total the carried stacks of that item, including those in bags. Inventory-slot shortcuts show the current stack in that slot. The cursor and bank are excluded.
-- Hotbar and Gamepad crossbar cooldown labels show the nearest whole hour from two hours remaining, with half hours rounding up. Shorter waits round up to minutes or seconds. The label hides in the last second.
+- Hotbar and Gamepad crossbar cooldown labels show whole hours above two hours remaining, then minutes, then seconds, each rounded up, so a label never shows less time than is left (2h 29m shows `3h`; exactly two hours shows `120m`). The label hides in the last second.
 - **Lock layout** in a Modern bar's menu saves `hud.lockLayout.<window>` per character. It prevents accidental frame moves and resizes, drag and drop in both directions, slot edits, loading or clearing hotbuttons, and changes to button size and bar shape. Buttons still activate and pages still switch. **Lock this frame** and **Lock all frames** govern frame dragging and resizing independently. The row is Hailstone's: RoF2's window lock only stops a move or resize, and its hotbuttons can still be dragged in and out and cleared, as they are here with Lock layout off.
 - The bar menu, settings and icon selection are in `lua_ui_hotbar.cpp` (scripts `ui/modern/iconselection.lua`, `ui/gamepad/iconselection.lua`).
 - `hs.HotButtonChecked` is true for a pet command button ("Pet <command>") while that toggle is on (`game/pet_buttons.h`). `hs.HotButtonState` follows CHotButtonWnd_UpdateButtonStates (`game/hot_button_state.h`, `app/lua_ui_button_state.cpp`).
@@ -736,6 +845,10 @@ PlayerWindow, TargetWindow, GroupWindow, BuffWindow, ShortDurationBuffWindow, Ca
 - `hs.UI.hotbars.PageInfo(bar, page, slot [, into])` reads a 1-based slot on a given page using the same record format. The read leaves the active page alone and skips Lua social face evaluation.
 - `hs.UI.hotbars.Paging(bar)` reports the configured starting page and temporary rules together with the manual `basePage` and the `effectivePage` shared by drawing and activation. `SetPaging(bar, rules [, restoreBasePage])` takes `defaultPage`, `shiftPage`, `ctrlPage`, `altPage`, `combatPage`, and `petPage` in priority order for overrides. Use 0 to disable an override. The optional manual page restores the in-session page during rollback. The setter returns an error string on failure. The character's UI ini and named layout snapshots store the rules.
 - The bundled Hotbar Manager uses `hs.UI.hotbars.FlushLayout()` and `ui.FlushSettings()` to confirm that the character's stock and pack settings reached disk. Both return success and keep pending changes on a write failure.
+- In Modern, open **Buff & Song Bar Manager** from the EQ menu or either tray's frame menu. **Design** styles both trays independently, **Arrange** sets their screen anchors and offsets, and **Presets & Copy** loads either or both bars. **Apply draft** saves each bar in the character's Modern layout. A previously configured tray retains its legacy settings until you apply a draft. Every layout keeps RoF2's fade of an effect's icon under 19 s (CBuffWindow::OnProcessFrame; not a bard's own short song). Once a draft is applied, the tray reads its effects with `hs.BuffSlot`'s `presentationDetails` (a Hailstone extension, `BuffWindow::buff` in `lua_ui_hud.cpp`): each icon's cure counters and limited-use hits come from its own slot (CBuffWindow::PostDraw sums the counters over every effect of the spell), a slot whose counters the server has not sent shows none, and the manager's **Cure counters remaining** and **Limited-use hits remaining** decide whether they show in place of the stock ShowBuffCounters, ShowSongCounters and ShowBuffLimitUse options; a draft starts from those options. A duration bar's full length is `nominalMs`, an estimate for display only (docs/unknowns.md "Buff tray nominal duration"). The draft is kept in memory only, as the Unit Frame Manager's is: closing the manager with its X button while changes are not applied asks to apply or discard them first, but changes not applied are dropped without asking when the window is hidden any other way or the character leaves the world, and the manager opens on a fresh draft of the saved settings. The duration preview can scrub a sample effect without changing any live buff or song. `--ui-demo buff-song-presets` and `--ui-demo buff-song-positions` open the alternate manager screens.
+- Custom duration labels expand the case-sensitive `{slot}`, `{name}`, and `{time}` tokens. Other text is drawn literally. The Live preview and the visible trays share each effect's icon within a frame. Legacy and managed layouts retain their respective counters and hit counts when both presentations are visible.
+- The live trays check visibility before collecting effects. A settings revision prompts a comparison of the relevant layout fields, and each tray keeps its slot records, fitted labels and drawing storage between frames. The manager's **Live effects** preview can request the same slot snapshot.
+  In **Duration Bars → Fill and track**, set **Fill color source** to **Spell status** to use that tray's beneficial and detrimental colors, even when its icon highlights are off. **Use warning color at expiry** can temporarily override either fill source.
 - `hs.UI.hotbars.Context()` reports the live modifier, combat, pet and target state used in layout and paging previews. `SetSetting(bar, key, value)` changes the stock `PercentSize`, `ShowKeyMap`, or `ShowSpinner` setting through the same owner as the hotbar's menu.
 - `hs.UI.hotbars.ActionSpec(bar, page, slot)` returns the saved action identity at a 1-based coordinate. `SwapActions(moves [, validateOnly])` checks every move's `fromSpec` and `toSpec` against its original `from` and `to` coordinate arrays. It applies the validated sequence with one character file write.
 - `hs.BuffSlot(window, child, true)` adds the counter and limit overlays, worked out only when asked. Item tables carry `cooldown` (CInvSlotWnd_Draw; colour `hs.CoolDownColor()`) and, for a live inventory item, `cooldownLeftMs` (the time left).
@@ -960,7 +1073,7 @@ Hailstone's own login, server select, character select and creation screens, dra
   - **`host:port`** typed or pasted in the address (`hs.LoginSet("host", ...)`) puts the port in its own field.
   - For screenshots, `test.login` in `ui/settings/<pack>.txt` opens a card or page as the screen appears, and again
     when it changes. Values: `setup` (`setup2`, `setup3`), `account`, `servers` (Modern), `settings` (Modern;
-    `more` too), `boxset` (Modern: `boxoptions`, `boxcopy`, and `boxplay`, which also plays the set), `addons`; the Gamepad pack also takes `server`, `more`, `notes`, `keys` and `servers`.
+    `more` too), `boxset` (Modern: `boxoptions`, `boxcopy`, and `boxplay`, which also plays the set; `boxcopygo` copies the first character's settings to the rest, `test.boxcopyparts` the parts; `boxundo` undoes the last copy), `addons`; the Gamepad pack also takes `server`, `more`, `notes`, `keys` and `servers`.
 - **Interface per server**: the login screen switches at once to the picked server's interface. `hs.LoginSet("ui", id)` writes only `ui` to a saved server's `server.ini` at once; other fields wait for Save or Log in.
 
 #### `lua_ui_layout.cpp`
@@ -1016,6 +1129,9 @@ Submenus open beside the row that opened them. They start on the right, switch s
 
 Game fonts are built at the display's content scale (or `--ui-scale`), and the packs lay out at that scale (`ui.GetIO().uiScale`). Sizes stored in the UI ini stay unscaled. `ui.GetIO()` returns the same read-only table every call (one per Lua state), with that frame's values; a write raises an error.
 
+`ui.GetIO().fontRevision` changes when the font atlas is rebuilt or the minimum text size changes. Include it when
+caching text measurements or clipping, since changing the face can change glyph widths at the same scale.
+
 #### Window places
 
 `src/ui/ui_ini.{h,cpp}`: at world entry, windows are placed from `servers/<profile>/characters/<world>/<name>/UI.ini` over the game's `defaults.ini`. The game directory's `UI_<name>_<server>.ini` seeds it and is never written.
@@ -1053,6 +1169,8 @@ Besides the average over every frame, the table gives "per run", the average in 
 - With `display.parallel_record` (docs/graphics.md "Worker threads"), per-renderer laps are "... queued" and time only set-up and queuing; recording is in "scene record (opaque)" and "scene record". Off, they are "... draw".
 - The table is rebuilt twice a second (`app::kSectionsRefresh`) and on a filter change, drawing only rows in view: rebuilding every frame cost the time it measured.
 - Sections nest: "Lua UI frame" holds every "Lua window ..." row.
+- The Minimap's row includes "map marker collection", "map view lines", and "map filter geometry". The line
+  draw keeps a nearby candidate list until the view moves beyond its margin or the map lines change.
 - "KB/frame" is what the Lua state allocated in "Lua UI frame" and each window (`LuaUi::allocated_bytes`; `core::frame_sections::add_bytes`): the collector's future work. Short strings (40 bytes or less) are interned and free on reuse; per-frame tables, closures and long strings are what it counts.
 - The Actors row counts instances not posed this frame.
 
@@ -1068,17 +1186,21 @@ Besides the average over every frame, the table gives "per run", the average in 
   the next login; it quits regardless 60 s later). With
   `--no-vsync` the client presents unthrottled for that run too. `tools/perf_track.py` runs it each night (docs/ci.md
   "Nightly performance").
+- The client also logs `bench-ui:` for HUD work, `bench-hud:` for repaint reasons, and `bench-gpu:` for mean GPU pass times. The GPU timings are read
+  when a frame slot can be reused, so they arrive a couple of frames behind the CPU timings.
 
 #### Lua garbage collection
 
 The Lua UI's collector runs in generational mode; `LuaUi::frame`'s first collection after loading switches it and makes the scripts' state the old generation.
 
-- **Minor collections** (each 20 % of heap growth) take the few hundred KB of per-frame garbage the Modern windows make.
+- **Minor collections** (each 20 % of heap growth) reclaim the short-lived objects created during drawing.
 - **Major collections** are the host's: between window draws, `LuaUi::frame` collects in full when the heap reaches three times what was live after the last one (`kGcMajorTrigger`), timed as "Lua GC major" and logged at 8 ms or more.
 - Lua 5.5's own shift to major collections would run untimed inside window draws, so it is pushed to about eleven times the live heap (`LUA_GCPMINORMAJOR` 1000 %). If Lua shifts anyway (lgc.c `checkminormajor`), the next frame collects and returns to minor mode.
 - "What was live" is Lua's `GCmajorminor`, read in `src/ui/lua/lua_gc_live.cpp`, the one file that includes Lua's internals.
 
 This replaced an incremental collector whose catch-up paused frames up to 40 ms.
+
+How to keep a Lua window's allocation down and measure it is in [Lua UI performance](#lua-ui-performance).
 
 #### Settings
 

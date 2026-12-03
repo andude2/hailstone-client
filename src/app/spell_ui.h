@@ -23,9 +23,11 @@ public:
     SpellUi(render::VkContext& vk, const GameDir& game);
     ~SpellUi();
 
+    // Apply a pending book toggle even when the HUD reuses its last image. Returns whether one was consumed.
+    bool update(net::GameConnection& conn);
     // `character` (the stats port) gives the descriptions CalcAffectChange and SpellDuration.
     void draw(net::GameConnection& conn, const game::mechanics::Character* character = nullptr);
-    // Asks the connection to open or close the book on the next draw
+    // Asks the connection to open or close the book on the next update
     // (GameConnection::open_spell_book / close_spell_book).
     void toggle_book() { toggle_ = !toggle_; }
     bool book_open() const { return book_.open; }

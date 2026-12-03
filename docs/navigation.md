@@ -53,6 +53,12 @@ rasterised, so there is no separate tool and no hand-made file.
   It is ground for the mesh, so a path can cross water whose bottom is too deep or too steep to walk ("Water" below).
 - Triangles wholly outside the terrain's box, 200 units round it, are left out (the movement sweep still has them).
   Zones park unused objects at z -32768, which would stretch the heightfield past Recast's span heights.
+- Each tile's heightfield covers only its own triangles' heights. Recast keeps span heights in 13 bits (8191 cells,
+  about 2457 units), and some zones' collision is taller than that (Fortress Mechanotus' invisible walls run from
+  about -8780 to 3105). A tile still taller than that keeps a window round its walkable triangles, padded by the
+  agent's height and climb, and Recast clips the rest. Where the walkable triangles do not fit either, the window is
+  centred on the height that halves their ground area, so tall wall faces, or a wall's small top, do not move it off
+  the floor beside them.
 - A triangle whose record normal faces up within 55 degrees is ground. A triangle facing down is never ground, only an
   obstacle (the sweep skips back faces).
 
@@ -404,11 +410,30 @@ line it took.
 
 - It holds still once the trail left, and the gap to the spawn, is within the distance, and walks on as the spawn
   moves away. A point near the player further along the trail (the spawn came back past) cuts off the loop before it.
-- The trail is walked on the flat: a levitating spawn's points are reached from under it.
+- The trail is walked on the flat: a levitating spawn's points are reached from under it. Its points in the water
+  are not (`PathFollower::set_height_rule`): a swimmer reaches them within 8 of their depth, as a walk over the mesh
+  reaches its corners, so it dives where the spawn dived rather than swimming over it.
+- Near enough across while swimming, it still goes to the spawn's depth (feet to feet, within 1): straight up or
+  down on the spot, without moving forward, as `/follow`'s held swim does (`SteerOutput::vertical_only`). Out of
+  breath, it heads up first.
+- Levitating, it holds the move-down key (`SteerOutput::move_down`) while the trail 4 on is more than 2 under the
+  feet, or, holding near enough across, the spawn is: a spawn that sank by that key is followed at its height,
+  not floated over. A levitating body cannot rise, so a trail or spawn above is left alone.
+- A player's trail is where its position updates put it (`Spawn::update_position`), not where it is drawn.
+  Between updates `WorldState::smooth` steps a remote spawn on from its last one; seen in game, before a swimmer was
+  stepped at the water's pace, that ran it up to 35 ahead of where it was and snapped it back at each update. From
+  the drawn place, the trail ran ahead of the spawn and doubled back, and a snap of more than 100 was taken for a
+  warp.
+- An NPC's or a pet's trail is where it is drawn: EQEmu sends a moving NPC's update when it starts moving, when its
+  speed changes, and otherwise only every 5 seconds, so its updates alone would jump the trail by tens of units at a
+  time, past 100 a warp. So is that of a player standing on a boat (`Spawn::on_vehicle`): it is drawn following the
+  boat, which its own updates do not.
 - The spawn gone (dead, zoned, out of range): the trail is walked to its end, zone lines included, then the follow
   ends with a chat line.
 - The spawn warped (it moved more than 100 at once: a gate, a summon, a teleporter): the trail is walked to where it
-  warped, and the player waits there until it warps too (moves more than 100 at once) or the spawn comes within 100.
+  warped, and the player waits there until it warps too (moves more than 100 at once), the trail's first point after
+  the warp comes within 100 of it, or the spawn itself does. The last joins the trail since the warp where it passes
+  nearest the player.
 - `/afollow off`, the player's own movement keys, a `/nav`, `/moveto` or `/stick`, or a zone change end it.
 - These are Hailstone's choices: MQ2AdvPath was the guide, not the source.
 
@@ -416,6 +441,19 @@ line it took.
 spawn, `/afollow off` stops, `/afollow pause` and `unpause` hold and release it. A distance (at least 1; 10 at first)
 and `door` / `nodoor` (whether it opens doors in its way; `door` at first) are kept for the follows after them, and
 each also starts a follow of the target (E3 sends `/afollow on nodoor <distance>`). `/afollow help` lists them.
+
+`/afollow debug [on|off]` (Hailstone's; alone, it switches) writes a trace to the log, `afollow trace:` lines, five
+times a second and at once when the mode, the walk's next corner, a jump or a strafe changes. Each line has the local
+time to the millisecond (as E3 stamps its chat) and the frame's own clock, what the navigation is doing (`idle`,
+`nav`, `stick`, or for a follow `walk`, `walk start`, `walk grow`, `walk replan`, `hold`, `hold depth`, `hold sink`,
+`wait warp`, `paused`, `sitting`, `cannot move`), the player's feet, velocity (units per physics tick), swimming, head
+under water, air and levitation. While following it adds the spawn's feet as the trail takes them (`leader`: a player's
+from its last update) and as drawn (`drawn`), its fly mode, how far it is across and in height and whether it is in the
+water; the trail's length left, the distance and the trail's points; the walk's next corner (its index, how far across
+and in height, in the water or not, the height of the point a little on that the swim pitches at, the arrival distance,
+the follower's state and whether it is stuck); and the steering (yaw and pitch in degrees, forward, up or down only,
+move-down, jump, strafe). A trail cut short by a later point near the feet is logged as well. Switched on for the
+leader too (it follows nothing), its own place goes in its log, so the two can be laid side by side. Not saved.
 
 `${AdvPath}` (TRUE), `.Active` (TRUE), `.State` (1 following, else 0), `.Status` (0 off, 1 on, 2 paused),
 `.Following`, `.Paused`, `.WaitingWarp`, `.Waypoints` (the trail's points left), `.Length` (its flat length, with the

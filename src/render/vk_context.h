@@ -229,9 +229,21 @@ public:
     std::optional<FrameInfo> begin_frame_commands();
     void begin_scene(const FrameInfo& frame, const glm::vec4& clear_color);
     void begin_overlay(const FrameInfo& frame);
-    // Copies the scene's colour and depth so far (the opaque world) for the water to refract and reflect, then goes
-    // on rendering into the scene target. At most once per frame, inside the scene.
-    void begin_translucent(const FrameInfo& frame);
+    // The screen-space HUD uses the same attachment format as the ordinary overlay. Refresh its transparent image
+    // between these calls, then blend it into the ordinary overlay at the HUD's place in the draw order.
+    bool hud_cache_supported() const {
+        return hud_cache_pipeline_ != VK_NULL_HANDLE && hud_cache_format_ == swapchain_format_ && !hud_cache_failed_;
+    }
+    bool hud_cache_valid() const { return hud_cache_valid_; }
+    // A swapchain rebuild can discard the HUD within begin_frame_commands, after the UI's paint decision.
+    bool hud_cache_refresh_pending() const { return resize_pending_ || surface_watch_ > 0; }
+    void invalidate_hud_cache() { hud_cache_valid_ = false; }
+    bool begin_hud_cache(const FrameInfo& frame);
+    void end_hud_cache(const FrameInfo& frame);
+    void composite_hud_cache(const FrameInfo& frame);
+    // Copies opaque depth for translucent effects, plus colour when visible water needs it, then resumes rendering.
+    // At most once per frame, inside the scene.
+    void begin_translucent(const FrameInfo& frame, bool copy_color = true);
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
     bool begin_depth_projectors(const FrameInfo& frame);
@@ -522,7 +534,7 @@ private:
     void destroy_point_shadow_map();
     void write_water_descriptors();
     void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color);
-    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color);
+    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section);
     bool scene_secondary_ = false; // set_scene_secondary
 
     platform::Window& window_;
@@ -578,6 +590,9 @@ private:
     Image create_target(VkFormat format, VkImageUsageFlags usage, VkSampleCountFlagBits samples,
                         VkImageAspectFlags aspect, VkExtent2D extent = {});
     void destroy_target(Image& image);
+    void begin_overlay_rendering(VkCommandBuffer cmd, VkImageView view, VkAttachmentLoadOp load, float clear_alpha);
+    void create_hud_cache();
+    void destroy_hud_cache();
     // One full-screen triangle of `pipeline` into all of `target` (`extent`), which is left readable by fragment
     // shaders; `push` is the pipeline's push constants.
     void draw_into(VkCommandBuffer cmd, const Image& target, VkExtent2D extent, VkPipeline pipeline,
@@ -636,6 +651,14 @@ private:
     std::array<Image, 2> pictures_{};
     Image generated_;
     Image overlay_;
+    Image hud_cache_; // transparent, at the window's pixel size, retained across real frames
+    VkDescriptorSet hud_cache_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout hud_cache_layout_ = VK_NULL_HANDLE;
+    VkPipeline hud_cache_pipeline_ = VK_NULL_HANDLE;
+    VkFormat hud_cache_format_ = VK_FORMAT_UNDEFINED;
+    bool hud_cache_valid_ = false;
+    bool hud_cache_initialized_ = false; // invalidate_hud_cache discards pixels, not the Vulkan image layout
+    bool hud_cache_failed_ = false;
     std::unique_ptr<FrameGen> frame_gen_;
     std::uint32_t picture_index_ = 0;
     bool picture_ready_ = false;   // the last frame left its picture, at this size
@@ -689,6 +712,7 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
+    bool opaque_copies_initialized_ = false;
     std::array<Image, kBloomLevels> bloom_{};
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
     bool scene_open_ = false; // rendering into the scene target is begun

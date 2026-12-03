@@ -122,8 +122,10 @@ void TextureOverrides::set_folder(const std::filesystem::path& folder) {
         if (!files.empty()) log::info("texture overrides: {} names in {}", files.size(), folder.string());
     }
     std::lock_guard lock(mutex_);
+    index->generation = ++generations_;
     index_ = std::move(index);
 }
+
 
 std::optional<std::filesystem::path> TextureOverrides::find(std::string_view name, std::string_view zone,
                                                             std::uint64_t hash, std::string_view suffix) const {

@@ -209,7 +209,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Open: anonymous and roleplaying friends, a comparison with RoF2.
 
 ### Combat and spells (do first)
-- [ ] **Right-click consider: RoF2's remaining cases** (docs/mechanics.md "Right click on an NPC"): consider a non-trader player before the inspect, fall through to consider when a merchant, banker, guildmaster or corpse interaction fails, and the USE key's consider within 20.
+- [ ] **Right-click consider: remaining interactions** (docs/mechanics.md "Right click on an NPC"): consider a non-trader player before inspecting, fall through to consider when a merchant, banker or guildmaster interaction fails, and consider within 20 with the USE key.
 - [ ] **Target and pet window buff slot limit.** Check the original's against the 97 the client keeps (`net::kMaxSpawnBuffSlots`, docs/unknowns.md).
 - [x] **Cure counters over multiple effect slots of one buff.**
   - A cure spends against that buff's whole local counter pool and caps it at zero, leaving removal to the server's fade.
@@ -337,6 +337,10 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **A window per bag slot (Pack<n>, BankPack<n>, SharedBankPack<n>); a swapped bag closes its window** (docs/dev-ui.md "Pack1..10"). Tests: `tests/bag_windows_test.cpp`, `tests/inventory_bags_key_test.cpp`.
 - [ ] **Check the original's tradeskill window when its bag leaves its slot** (docs/unknowns.md "A tradeskill window whose bag left its slot").
 - [ ] **Autosplit across installations.** Read an authoritative server value when the server can distinguish it from the stock RoF2 placeholder (docs/unknowns.md).
+- [x] **Alt. Currency Reclaim takes every carried item of the selected currency**, not only one on the cursor (OP_AltCurrencyReclaim flag 1). Tests: `tests/alt_currency_reclaim_test.cpp` (mock server), `tests/ui_pack_windows2_test.cpp`.
+- [x] **The original's Alt. Currency Reclaim enabling, read**: CInventoryWnd @0x690100 (0x6903a2-0x690402) enables Reclaim whenever the selected currency's point table entry has an item id (FUN_007f7ef0 returns its +0xc, tested >= 1), whether any is carried or not; Create Item also needs a nonzero amount. Send_OP_AltCurrencyReclaim_00690820 sends {the entry's two words, 0, 1}, Create (_006905f0) {the two words, count, 0}. Tests: `tests/alt_currency_reclaim_test.cpp`, `tests/commerce_test.cpp`.
+- [x] **Alt. Currency Create Item enables as the original's**: CInventoryWnd @0x690100 (0x6903a2-0x6903f3) turns Create Item off when the selected currency's entry has no item id and otherwise on while any is held (GetAltCurrency 0x7d5350 not 0); its press (0x6905f0) tests only that the button is enabled, again for the quantity dialog's answer. Neither looks at the cursor, so an item on the cursor no longer turns it off, and a currency with no item no longer turns it on. Tests: `tests/alt_currency_reclaim_test.cpp`.
+- [x] **Alt. Currency Create Item's press as the original's**: _006905f0 called with -1 (CInventoryWnd::WndNotification 0x693748) always opens CQuantityWnd::Open (0x725b00) at the button's centre with max = start = min(GetAltCurrency, the entry's +0x14 max stack), compared signed, no floor, min 0, Shift / Ctrl on. Open closes at once with no answer when max equals min (a max stack of 0), and answers at once when max - min is below 2 or with Shift (max) / Ctrl (1). The answer (WndNotification 0x693a03, while +0x234 is set) calls _006905f0 again with the count, which tests the button again and sends 0x339 for a count above 0. The client no longer sends 1 for a max stack of 0 and places the dialog at the button. Tests: `tests/alt_currency_reclaim_test.cpp`.
 - [ ] **A bag sub-slot past the bag's own BagSlots.** Settle what the original does with an item placed there (docs/unknowns.md "Items, inventory and commerce"); `game::Inventory` keeps it for now.
 - [x] Evolving-item Final Result inspection: native action-4 request, ordinary read-only item reply, received progress updates and a focusable gamepad action.
 - [ ] **Evolving-item live acceptance.**
@@ -356,6 +360,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **World tradeskill station distance closure** in recipe, Experiment and hidden modes, with out-of-reach and busy replies and world-only quantity/mold/batch cleanup. Carried tradeskill bags stay when only the station closes.
 - [x] **The service windows' ranges and timers checked against the original** (docs/mechanics.md "Leaving an NPC interaction"). Open: the mercenary liaison's check cadence (docs/unknowns.md) and walking away from each service live.
 - [x] **Trades with players cancel out of range:** beyond the partner's avatar height + 20, on the same 500 ms check as hand-ins; outstanding items and coin return through the server. Checked: CTradeWnd::OnProcessFrame @0x780b50.
+- [x] **Trades with players: answers nobody asked for are cancelled** (EQEmu re-points the trade to whoever answers; docs/mechanics.md "Trade answers nobody asked for"). Mock-server tests only.
 - [ ] **Trades with players: a click on an empty trade slot** puts the cursor item in that slot, as CInvSlot::HandleLButtonUp @0x695670 does for player trades and NPC hand-ins alike. Hailstone does that for NPC Give slots only; player trades still merge into a matching stack or take the first free slot (docs/protocol/rof2-packets.md, TradeRequestAck).
 - [ ] **Trades with players: the merchant page-handler-2 exception** (docs/mechanics.md "Leaving an NPC interaction"). Live separation checked 2026-11-18: walking or teleporting out of reach cancels, items and coin intact.
 - [x] Partial-stack looting asks the quantity (EQEmu ignores it); Link All; the loot music (entry 5 has no asset).
@@ -456,6 +461,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Live comparison across equipment changes, zoning and supported model families.
 - [ ] **Spell emitters of a spawn that leaves.** The client stops them and drops their effect timers; trace what the original does with a deleted actor's spell emitters (docs/unknowns.md).
 - [ ] **Actor particle hold.** Measure how far the actors' own effects' particles reach from their point and set the 30-unit view margin from it (docs/unknowns.md).
+- [x] **Remote swimmers between updates.** A swimming player is stepped with the water's acceleration and friction (it ran on about 8.5 times too fast with the ground's), an NPC with the ground's, as GetEnvCoefficients does for another spawn (docs/mechanics.md "Stopping").
+- [ ] **Floating spawns (fly mode 4).** Trace what the physics manager's floor query (+0x14) answers in GetEnvCoefficients' mode-4 path, and draw another floating spawn at that height (docs/unknowns.md).
 - [ ] **Other players' carried lights after an equipment change.** Stock EQEmu sends nothing for them (docs/unknowns.md); trace how the original updates a remote player's light.
 - [x] **Name plates: occlusion, draw order and fading.**
   - Same-frame per-pixel occlusion against the scene's depth: a hidden name is dropped, no ghost.
@@ -583,8 +590,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **The updater:** the signed manifest from the release feed; core, browser and installed plugins downloaded as their own packages, an unchanged one skipped; install at quit with Restart now; rollback of a cut-off install or a version that does not start; the notice in both packs' login screens and the client's own. Run for real on Linux against a local HTTP server (`hailstone_sign try`, packages from `make_update.py`).
 - [x] **The login screen's corner:** this build, whether it is up to date, What's new (this version's part of the shipped CHANGELOG.md) and the GitHub page, in both packs and the client's own. Open: seen with a real update check.
 - [x] **The login screen laid out again** (both packs): characters first, the account form a click away, a top bar (Modern) or pages (Gamepad) for the servers, settings, box set and add-ons, a first-start setup (`login.first_login_done`), and each error's fix beside it (`status.kind`). Unit and UI pack tests, screenshots in the dev client. Open: a live login and box set against the test server with the new screens; a first start from a truly fresh install; the client's own ImGui screen (`ui/dev_screens.cpp`) keeps its old layout.
-- [x] **Box sets for big boxes** (both packs): named sets per server (`boxsets.ini`), start spacing (a fixed delay, or wait until fewer than N load), grid arranging, background frame rate, relaunch after a crash, retries on connect errors, a launch view (`hs.BoxLaunch`, BoxLaunchWnd), tags, bulk edits, export / import, one password for several accounts, and copying a character's settings to others with Undo (`core/character_copy.h`). Unit, Lua bridge and UI pack tests. Live on the stock PEQ test server: a three-account set with an 8-second delay and the grid (two characters reached the world, a characterless account stopped at character select, `quit` through the command file closed a window).
-  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), Focus and the Playing tab's buttons clicked by hand, a crash relaunch, the grid on two displays; only one launch runs at a time; the gamepad pack has no copy settings, tags or import / export; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
+- [x] **Box sets for big boxes** (both packs): named sets per server (`boxsets.ini`), start spacing (a fixed delay, or wait until fewer than N load), grid arranging, background frame rate, relaunch after a crash, retries on connect errors, a launch view (`hs.BoxLaunch`, BoxLaunchWnd), tags, bulk edits, export / import, one password for several accounts, and copying a character's settings to others with Undo (`core/character_copy.h`). Unit, Lua bridge and UI pack tests. Live on the stock PEQ test server: a three-account set with an 8-second delay and the grid (two characters reached the world, a characterless account stopped at character select, `quit` through the command file closed a window). Again live: Copy settings from Hailtest to Hsprobe (files, backup and Hsprobe's layout in the world) and Undo after a restart (Hsprobe's files back byte for byte); Wait until ready with one loading at a time; a window killed with SIGSEGV started again and re-entered the world; `focus` taken; Close all camping every window.
+  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack has no copy settings, tags or import / export; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
 - [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
@@ -714,6 +721,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 - [x] **Labels: combat timer, breath, respawn gauge, aggro meter, title, ATK, regeneration, and more EQTypes**, in the modern and gamepad packs (90aa43f; checked live). ATK leaves out profile +0x3468. Untracked label and gauge types are in unknowns.md.
 - [x] Buff icon fading below 19 s; gauge colours for special values (not seen live).
+- [ ] **Buff & Song Bar Manager progress bars for another caster's buffs.** Their full length is the local player's duration formula at the buff's caster level (docs/unknowns.md "Buff tray nominal duration").
 - [x] Hot buttons: the AA and gem right clicks, vertical bars (modern pack, checked live), the key-map text corner; the ranged attack.
 - [x] Hot buttons: vertical bars in the gamepad pack (checked live). Open: the AA and gem right clicks seen live.
 - [x] **Hot buttons from inventory slots.** An inventory or bag slot held (or dragged, modern pack; LB in the gamepad pack) gives an item link or inventory slot button; item links find their item, show its icon and use it. Open: seen live, the Krono slot's hold (type 13), the bank's slots.
@@ -827,6 +835,45 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Options** (modern Display > Isometric Camera, the gamepad pack's Camera page; `iso_*` through `hs.Option`). The pad action `camera_iso`; `/camera` toggles. No key command of its own (the key table is the original's): `/camera toggle` on a hot button.
 - [ ] Whole objects fading as one; tuning the cut, the roof and the silhouette against real zones.
 - [ ] Live: the roof in buildings, caves and stacked dungeons; the silhouette; the hover ring; the options in both packs.
+
+## M2 models (docs/m2-models.md)
+- [x] Extension hooks (docs/extensions.md): texture decoders, model loaders, zone hooks; `cmake/extensions/<name>.cmake`.
+- [x] MPQ archives: versions 1 to 4 with classic tables; zlib and bzip2; encryption; delete markers; a folder's search order; the pack's `m2/assets.txt` naming the folder; `mpqdump`.
+- [x] Check against a real reference data folder: every listed file reads (`mpqdump check`, `HAILSTONE_MPQ_DIR`).
+- [x] Check against patch archives made with MPQ tools: 69 archives, every file reads.
+- [ ] Check archives of each tool's other settings (other compressions, versions 3 and 4).
+- [x] BLP textures, as a texture decoder (BLP2: palettized, DXT1/3/5, BGRA; `mpqdump texture`).
+- [x] Static M2 models (versions 264 and 272) as zone object replacements (`.m2`, `.m2ref`), and added objects with no collision (`placements.txt`); their textures from the archives or beside them; `mpqdump model`.
+- [ ] M2: layers over the base layer, the modulate blends, texture and colour animation; the chunked kind (MD21) when there are files to check it against.
+- [ ] WMO models: an extension of their own, beside `m2` (the MPQ and BLP readers shared).
+- [x] Item models: weapons and shields from `m2/eq_item_model_overrides.txt` (`[model <n>]` blocks; an extension hook, `assets/item_model_hooks.h`), held, on the ground and in the item preview; `kind` for the shield point and the hit sounds; `roll`, `tilt`, `offset`; each model read once a pack (`has_item` no longer reads it).
+- [x] Item looks by Item.dbc id (`itemdbc`; DBC tables, `docs/formats/dbc.md`), `m2/item_visuals.txt` and the `m2items` tool; glows (`effect<0-4>_m2model`, an item's ItemVisuals) on the M2's attachments, played on the hand that holds the item (`app::ActorGlows`).
+- [ ] Item glows on a dropped item and in the item preview (only held items show them).
+- [ ] `m2items`: item names in item_visuals.txt's comments from a list the player gives (a server's item table), as Item.dbc has none.
+- [ ] Item models: check against a server, an item with `idfile` IT1000000000 on a stock RoF2 client and on Hailstone (docs/unknowns.md).
+- [x] M2 animation: sequences, global sequences, bones and their tracks, `.anim` files; sampling and posing as the reference client does (`m2_pose`).
+- [x] M2 billboard bones turn to the camera in effects (spell effects, glows, a held item's own parts).
+- [ ] M2 animation: blending between sequences; the other tracks and billboards outside an effect.
+- [x] M2 particle emitters and ribbons read; plane, sphere and point emitters run over time (`M2EmitterRun`).
+- [x] M2 particles drawn as an EQ spell effect's cast or impact stage (the hook `game/effect_hooks.h`).
+- [x] M2 spell looks: `m2/eqspell_overrides.txt` (`[spell <n>]`, `[effect <n>]`) and `m2/spell_visuals.txt` (`[spell_visual <n>]`), else the archive folder's spell tables; a look's kits at the spawn's spell points; `m2spells` (in place of `m2/spells.txt`).
+- [x] M2 spell looks: the missile stage, on the server's spell missiles (bolt spells) and on projectiles thrown for it.
+- [x] M2 spell looks: the kits' sounds at the cast and impact stages (`<kit>_sound`, picked by weight), in place of the game's stage sound.
+- [x] M2 spell looks: the missile's sound, looping on it as it flies.
+- [x] M2 spell looks: the state kit, on the player, its pet and its target while a buff or debuff lasts.
+- [ ] M2 spell looks: weapon points on the held item (its M2's attachments), the special points, a kit's attached models' pitch and roll (docs/unknowns.md).
+- [x] M2 spell effects draw the model's animated mesh too: bones, batch colours, transparencies and texture transforms.
+- [ ] M2 spell effects: the missile stage, the modulating blends, the spell particle density and opacity settings.
+- [x] M2 ribbons run and drawn (`M2RibbonRun`), in spell effects and on held items.
+- [x] M2 particles drawn as models (an emitter's model): turned, tumbling, sized and tinted as the reference client's.
+- [ ] M2 particles: child emitters, ground placement.
+- [ ] M2 ribbons: modulating blends (5 and 6), the colour blended along a triangle, replaceable textures.
+- [x] A held M2 item's own particles and posed batches (on billboard or moving bones) play on the hand, as an effect.
+- [x] A held M2 item drawn animated in the character renderer: each batch's colour, transparency and texture motion (the actor surface's tint and texture transform), its layers, its own texture's layers, blend 4 scaled by alpha.
+- [ ] M2: environment-mapped batches; a batch's second texture and second texture coordinates; animated parts on dropped items.
+- [ ] Posed M2s in the character renderer (bones moving an item's mesh), characters.
+- [ ] M2 characters and creatures in place of EQ's models (docs/research/m2-characters.md): 1 creature models, `m2races` and the animation mapping; 2 character models unarmoured; 3 armour by `ItemDisplayInfo`; 4 the rest.
+
 
 ## 4. Check live (implemented, not confirmed)
 

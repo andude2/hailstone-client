@@ -275,8 +275,12 @@ local function generalTab()
     check("anonymous", "Anonymous", "Hides your class, level and zone from /who and your guild's roster.")
     check("roleplaying", "Roleplaying", "Shows others that you are roleplaying.")
     check("show_helm", "Show My Helm", "Toggle whether your helm is visible or not.")
-    check("fast_camp", "Fast Camp",
-      "Hailstone: camping logs out at once instead of after 30 seconds. On most servers your character then stays in the zone, link dead, for about 90 seconds.")
+    if API.settings.Option("fast_camp_blocked") == 1 then
+      row("Fast Camp", nil, function() ui.Text("Disabled on this server") end, "fast_camp")
+    else
+      check("fast_camp", "Fast Camp",
+        "Hailstone: camping logs out at once instead of after 30 seconds. On most servers your character then stays in the zone, link dead, for about 90 seconds.")
+    end
     check("loot_autosplit", "Autosplit", "Splits the coin you loot with your group.")
   end)
   section("Combat", function()
@@ -340,6 +344,8 @@ local function generalTab()
       "Hailstone: right-clicking another player opens a menu (Send Tell, Invite to Group, Invite to Raid, Trade, Inspect) instead of inspecting them. Needs context menus allowed.")
     check("right_click_consider", "Right-Click to Consider",
       "Right-click an NPC to consider it, as the original client always does. Hailstone: turn it off to make the right click do nothing. NPCs with their own right-click interaction, such as merchants, keep that action.")
+    check("right_click_corpse_consider", "Right-Click Corpse Consider",
+      "Right-click a corpse you cannot loot, such as one out of range, to consider it and see its decay timer, as the original client always does. Hailstone: turn it off to make that right click do nothing.")
     -- menus.lua's menus.scale (this pack's look: the size its context menus draw at; Ctrl+wheel over a menu too)
     row("Menu Size", "The size of right-click menus and their text. Ctrl+mouse wheel over a menu changes it too.", function()
       local v = math.floor((tonumber(ui.GetSetting("menus.scale")) or 1.25) * 100 + 0.5)
@@ -366,6 +372,8 @@ local function generalTab()
       "Hailstone: auto-inventory tops up part stacks in your packs before an empty worn slot, so arrows join the stack in your quiver. Off: as in the original, an empty worn slot that takes the item comes first.")
     check("cast_put_down", "Put Down Items While Casting",
       "Hailstone: while you cast a spell (not a bard song), a click on an inventory slot still puts down or swaps the item on your cursor; only picking one up is refused, with a message. Off: as in the original, a click on an inventory slot does nothing while you cast.")
+    check("buttons_while_casting", "Hot Buttons While Casting",
+      "Hailstone: while you cast a spell, hot buttons that run socials (with their plugin and script commands), actions, pet commands or leadership abilities still work. Commands that cast or use an item refuse on their own. Socials also work while you are stunned. Spell gem, skill, combat ability, attack and item buttons stay blocked. Off: as in the original, every hot button says you can't use that command until the cast ends.")
     bit("click_through", 1, "Click Through Self", "Click through yourself.")
     bit("click_through", 2, "Click Through Pets", "Click through pets.")
     bit("click_through", 4, "Click Through Mercs", "Click through mercenaries.")
@@ -548,6 +556,15 @@ local function displayTab()
     local want, now = API.settings.Option("ui_scale"), API.settings.Option("ui_scale_now")
     if want and want > 0 and now and want ~= now then
       note("Restart the game to change the UI scale (now " .. now .. " %).")
+    end
+    local refresh = API.settings.Option("ui_refresh_fps")
+    if refresh ~= nil then
+      local uncapped = 121 -- slider endpoint after 120 FPS, saved as 0 by the host option
+      row("UI Refresh Rate", "Hailstone: caps routine HUD redraws independently of the game frame rate. Input can refresh the HUD immediately. Uncapped redraws it every frame.", function()
+        local shown = refresh == 0 and "Uncapped" or (refresh .. " FPS")
+        local v, changed = ui.SliderInt("##ui_refresh_fps", refresh == 0 and uncapped or refresh, 15, uncapped, shown)
+        if changed then setOption("ui_refresh_fps", v >= uncapped and 0 or v) end
+      end, "ui_refresh_fps")
     end
     check("pc_names", "Show Player Names", "The names over other players.")
     check("own_name", "Show My Name",

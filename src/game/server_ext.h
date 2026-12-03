@@ -92,6 +92,11 @@ public:
     virtual std::optional<FollowProfile> follow_profile(const net::GameConnection&) const { return std::nullopt; }
     virtual std::optional<MountProfile> mount_profile(const net::GameConnection&) const { return std::nullopt; }
     virtual bool map_visible(const net::GameConnection&, const Spawn&, std::uint32_t) const { return true; }
+    // Whether map_visible or map_spawn may run the extension's own code (a plugin's or script's hook) and answer
+    // other than the stock answers (visible; no mark). False lets the maps skip asking per spawn, knowing no
+    // provider code runs while they collect their marks (app/lua_ui_map.cpp map_markers). True unless an extension
+    // says otherwise, so one that does not answer is asked as before.
+    virtual bool map_hooks(const net::GameConnection&) const { return true; }
     virtual MapPolicy map_policy(const net::GameConnection&) const { return {}; }
     // Internal provider lifetime, independent of map flags/content; changes retire source-owned interactions.
     virtual std::uint64_t lifecycle_revision(const net::GameConnection&) const { return 0; }
@@ -184,6 +189,7 @@ public:
     // adventures (the Project Triune client's patch sets the adventure group size to 1). Stock EQEmu drops such a
     // request unanswered, so the client stops it with its own line.
     virtual bool solo_adventure(const net::GameConnection&) const { return false; }
+    virtual bool block_client_fast_camp(const net::GameConnection&) const { return false; }
     // The classes whose max HP / mana / endurance formulas the server takes the best of (the stats window's
     // comparison); stock: the profile's class.
     virtual std::vector<std::uint8_t> max_vitals_classes(const net::GameConnection&, std::uint8_t class_id) const {

@@ -42,6 +42,7 @@ void check_vk(VkResult r) {
 // here the Arial-class font found below.
 constexpr std::array<float, 7> kUiFontSizes = {0, 10, 12, 13, 14, 16, 20};
 std::array<ImFont*, 7> g_ui_fonts{};
+std::uint32_t g_ui_font_revision = 0;
 // The font list a chat window's font indexes (/chatfontsize 0..10, CChatWindow::SetChatFont: CXWndManager +0x118):
 // EQGraphicsDX9's font table @0x100b2100, Arial at these cell heights, fonts 5, 6 and 10 bold (weight 700; the
 // others 100 or 0, drawn regular).
@@ -252,6 +253,39 @@ bool detail::ImGuiVisibility::wants_keyboard(int requested) const {
     return visible_ && ImGui::GetCurrentContext() && keyboard_for_ui(requested);
 }
 
+struct ImGuiLayer::LiveOverlays {
+    ImDrawList world{ImGui::GetDrawListSharedData()};
+    ImDrawList foreground{ImGui::GetDrawListSharedData()};
+    ImDrawData data;
+
+    void reset() {
+        const auto& viewport = *ImGui::GetMainViewport();
+        for (ImDrawList* list : {&world, &foreground}) {
+            list->_ResetForNewFrame();
+            list->_SetPixelDensity(viewport.FramebufferScale.x);
+            list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+            list->PushClipRect(viewport.Pos, {viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y});
+        }
+    }
+
+    void draw(ImDrawList& list, const render::FrameInfo& frame) {
+        if (list.VtxBuffer.empty()) return;
+        const auto& viewport = *ImGui::GetMainViewport();
+        data.Clear();
+        data.Valid = true;
+        data.DisplayPos = viewport.Pos;
+        data.DisplaySize = viewport.Size;
+        data.FramebufferScale = viewport.FramebufferScale;
+        data.Textures = &ImGui::GetPlatformIO().Textures;
+        // World text can grow the font atlas on a frame with no ImGui::Render(). Upload new pages now,
+        // before the next EndFrame publishes the list that the backend normally uses.
+        for (ImTextureData* texture : ImGui::GetIO().Fonts->TexList)
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates)
+                ImGui_ImplVulkan_UpdateTexture(texture);
+        data.AddDrawList(&list);
+        ImGui_ImplVulkan_RenderDrawData(&data, frame.cmd);
+    }
+};
 struct ImGuiLayer::RemoteState {
     static constexpr std::uint64_t kRetireFrames = render::VkContext::kFramesInFlight + 1;
 
@@ -561,7 +595,19 @@ ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const Im
     configure_keys();
 
     if (!ImGui_ImplSDL3_InitForVulkan(window_.sdl_window())) throw std::runtime_error("ImGui_ImplSDL3_InitForVulkan failed");
-    window_.set_event_listener([this](const SDL_Event& ev) { on_sdl_event(ev); });
+    window_.set_event_listener([this](const SDL_Event& ev) {
+        on_sdl_event(ev);
+        switch (ev.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        case SDL_EVENT_WINDOW_RESTORED:
+            window_changed_ = true;
+            break;
+        default:
+            break;
+        }
+    });
     // The gamepad is the window's (platform::Window opens it): the backend gets it only in menu mode
     // (apply_pad_navigation), never opening pads itself.
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
@@ -585,8 +631,8 @@ ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const Im
     info.DescriptorPoolSize = kBackendSets; // the backend makes its own pool (image and sampler descriptors, split in 1.92)
     info.PipelineCache = vk_.pipeline_cache();
     info.MinImageCount = min_image_count_;
-    // Vertex buffers rotate per RenderDrawData call; at least one per frame in flight.
-    info.ImageCount = std::max({vk_.image_count(), render::VkContext::kFramesInFlight, min_image_count_});
+    // RenderDrawData rotates its buffers once per call. A cached frame can submit the HUD and both live lists.
+    info.ImageCount = std::max({vk_.image_count(), 3 * render::VkContext::kFramesInFlight, min_image_count_});
     info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     info.UseDynamicRendering = true;
     info.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -605,6 +651,7 @@ ImGuiLayer::~ImGuiLayer() {
     shutdown_imgui_textures();
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplSDL3_Shutdown();
+    live_overlays_.reset();
     ImGui::DestroyContext();
 }
 
@@ -738,6 +785,7 @@ void ImGuiLayer::on_sdl_event(const SDL_Event& ev) {
 }
 
 void ImGuiLayer::build_fonts() {
+    ++g_ui_font_revision;
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     // The next frame takes its base size from the new atlas's first font, as the first frame did: ImGui keeps the size
@@ -872,12 +920,47 @@ void ImGuiLayer::set_min_text_size(float points) {
     points = std::max(points, 0.0f);
     if (points == min_text_points_) return;
     min_text_points_ = points;
-    g_text_floor_px = std::round(min_text_points_ * scale_);
+    set_text_floor_px(std::round(min_text_points_ * scale_));
     fonts_dirty_ = true; // the UI and name plate fonts are built no smaller
+}
+
+bool detail::queued_input_needs_refresh(bool mouse_look) {
+    const ImGuiContext& g = *GImGui;
+    for (const ImGuiInputEvent& event : g.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MousePos) {
+            if (mouse_look) continue;
+            if (g.IO.WantCaptureMouse) return true; // including leaving a hovered window
+            ImGuiWindow* hovered = nullptr;
+            ImGuiWindow* below = nullptr;
+            ImGui::FindHoveredWindowEx(ImVec2(event.MousePos.PosX, event.MousePos.PosY), false, &hovered, &below);
+            if (hovered) return true;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ImGuiLayer::needs_refresh(bool mouse_look) const {
+    const ImGuiContext& g = *GImGui;
+    if (pending_ini_ || fonts_dirty_ || window_changed_ || !focus_request_.empty() || pad_nav_ != pad_nav_applied_ ||
+        g.ActiveId || g.IO.WantTextInput || ImGui::GetTopMostPopupModal())
+        return true;
+    if (pad_nav_ && std::ranges::any_of(window_.input().pad.axes, [](float value) { return value != 0.0f; }))
+        return true;
+    const auto& pad = window_.pad_pointer();
+    const auto& fast = window_.fast_pointer();
+    const ImVec2 pointer = pad.active ? ImVec2(pad.x, pad.y) : ImVec2(fast.x, fast.y);
+    if (g.IO.MouseDrawCursor != (pad.active || fast.active) ||
+        ((pad.active || fast.active) && (pointer.x != g.IO.MousePos.x || pointer.y != g.IO.MousePos.y)) ||
+        (pad.active && (pad.wheel != 0.0f || pad.left != pointer_left_ || pad.right != pointer_right_)))
+        return true;
+    return detail::queued_input_needs_refresh(mouse_look);
 }
 
 void ImGuiLayer::new_frame() {
     if (frame_open_) end_frame_without_render();
+    window_changed_ = false;
     if (pending_ini_) {
         detail::switch_ini_settings(ini_path_, *pending_ini_);
         pending_ini_.reset();
@@ -1210,7 +1293,22 @@ std::string ImGuiLayer::debug_state() const {
     return out;
 }
 
-void ImGuiLayer::render(const render::FrameInfo& frame) {
+void ImGuiLayer::start_live_overlays(bool cached) {
+    live_overlays_active_ = cached;
+    if (!cached) return;
+    if (!live_overlays_) live_overlays_ = std::make_unique<LiveOverlays>();
+    live_overlays_->reset();
+}
+
+ImDrawList* ImGuiLayer::world_draw_list() {
+    return live_overlays_active_ ? &live_overlays_->world : ImGui::GetBackgroundDrawList();
+}
+
+ImDrawList* ImGuiLayer::foreground_draw_list() {
+    return live_overlays_active_ ? &live_overlays_->foreground : ImGui::GetForegroundDrawList();
+}
+
+void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     vk_.begin_overlay(frame);
     if (!frame_open_) return;
     if (visible() && remote_ && remote_->enabled &&
@@ -1224,8 +1322,20 @@ void ImGuiLayer::render(const render::FrameInfo& frame) {
     ImDrawData* data = ImGui::GetDrawData();
     if (data->DisplaySize.x <= 0.0f || data->DisplaySize.y <= 0.0f) return;
     if (remote_) remote_->append_to_draw_data(data);
-    // The backend sets its own viewport and scissor, replacing the frame's Y-flipped viewport.
-    ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+    if (!cached) {
+        ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+        return;
+    }
+
+    if (data && vk_.begin_hud_cache(frame)) {
+        ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+        vk_.end_hud_cache(frame);
+        data = nullptr;
+    }
+    live_overlays_->draw(live_overlays_->world, frame);
+    if (data) ImGui_ImplVulkan_RenderDrawData(data, frame.cmd); // allocation failure falls back to direct drawing
+    else if (vk_.hud_cache_valid()) vk_.composite_hud_cache(frame);
+    live_overlays_->draw(live_overlays_->foreground, frame);
 }
 
 void ImGuiLayer::set_remote_enabled(bool enabled) {
@@ -1317,8 +1427,14 @@ bool keyboard_for_ui(int requested) {
 }
 
 float ui_scale() { return g_ui_scale; }
+std::uint32_t ui_font_revision() { return g_ui_font_revision; }
 float text_floor_px() { return g_text_floor_px; }
-void set_text_floor_px(float px) { g_text_floor_px = std::max(px, 0.0f); }
+void set_text_floor_px(float px) {
+    px = std::max(px, 0.0f);
+    if (g_text_floor_px == px) return;
+    g_text_floor_px = px;
+    ++g_ui_font_revision;
+}
 void set_ui_scale(float scale) { g_ui_scale = scale; }
 
 ImFont* chat_font(int index) {

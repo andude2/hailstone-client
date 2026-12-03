@@ -434,6 +434,9 @@ faces = no
 [abilities]
 autoskill = on
 
+[camping]
+client_fast_camp = off
+
 [map]
 vanilla = on
 
@@ -451,6 +454,7 @@ allow = Example.org, wiki.example.net
     CHECK(r.social_caps == (plugin::kCapRead | plugin::kCapTarget | plugin::kCapActions | plugin::kCapMove));
     CHECK(r.social_press_commands == 3);
     CHECK_FALSE(r.social_faces);
+    CHECK_FALSE(r.client_fast_camp);
     CHECK(r.map_vanilla);
     CHECK(r.web_allow == std::vector<std::string>{"example.org", "wiki.example.net"});
 
@@ -460,6 +464,7 @@ allow = Example.org, wiki.example.net
     CHECK(d.player_plugin_caps == 0);
     CHECK(d.player_assets);
     CHECK(d.social_mode == plugin::ButtonMode::Press);
+    CHECK(d.client_fast_camp);
     CHECK_FALSE(d.map_vanilla);
     CHECK(d.web_allow.empty());
 
@@ -478,7 +483,8 @@ allow = Example.org, wiki.example.net
     auto a = plugin::parse_server_cfg("[AutoCombat]\nHunter = off   ; no unattended hunting\nassist = on\n");
     CHECK(a.script_sections["autocombat"]["hunter"] == "off");
     CHECK(a.script_sections["autocombat"]["assist"] == "on");
-    CHECK(r.script_sections.empty());
+    CHECK(r.script_sections.size() == 1);
+    CHECK(r.script_sections["camping"]["client_fast_camp"] == "off");
 }
 
 TEST_CASE("hailstone.cfg: [map] vanilla defaults off and warns on an invalid value") {

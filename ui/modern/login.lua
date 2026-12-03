@@ -1849,7 +1849,8 @@ local function appear(view)
   st.panel = nil
   st.setup = view.firstStart and { step = 1 } or nil
   st.mode = #view.characters > 0 and "characters" or "account"
-  -- testing: test.login = addons, boxset (boxoptions, boxcopy: its tabs; boxplay plays the set), servers, settings, notes, account or setup (and setup2, setup3) in
+  -- testing: test.login = addons, boxset (boxoptions, boxcopy: its tabs; boxplay plays the set; boxcopygo copies
+  -- the first character's settings to the rest, test.boxcopyparts the parts, 63 all; boxundo undoes the last copy), servers, settings, notes, account or setup (and setup2, setup3) in
   -- ui/settings/modern.txt opens that card as the screen first appears, and again when the screen appears after the
   -- setting changed, for screenshots and the tests
   local test = ui.GetSetting("test.login") or ""
@@ -1865,6 +1866,17 @@ local function appear(view)
       st.panel = "boxset"
       box.tab = "launch"
       API.pregame.LoginDo("boxPlay")
+    elseif test == "boxcopygo" or test == "boxundo" then -- (the same: copy the first entry to the rest, or undo it)
+      st.panel = "boxset"
+      box.tab = "copy"
+      if test == "boxundo" then
+        API.pregame.LoginDo("boxCopyUndo")
+      else
+        local set = view.boxSets[view.boxSet]
+        local to = {}
+        for i = 2, set and #set.entries or 0 do to[#to + 1] = i end
+        API.pregame.LoginDo("boxCopy", 1, to, tonumber(ui.GetSetting("test.boxcopyparts") or "") or 63)
+      end
     elseif test == "more" then st.panel = "settings" -- (the old More options' name, for older screenshot scripts)
     elseif test == "account" then st.mode = "account"
     elseif test:match("^setup") then st.setup = { step = tonumber(test:sub(6)) or 1 } end

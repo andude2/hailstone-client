@@ -285,6 +285,27 @@ TEST_CASE("native plugins: world decals only from the plugin's own world_frame h
     CHECK(h.plugins->world_decals().empty());
 }
 
+TEST_CASE("native plugins: a world decal inside the plugin's own hook still needs its permission") {
+    // The hook check passes here (the plugin is inside its own world_frame hook); the plugin has just asked for its
+    // own unload, so only the permission check (world_allowed) can refuse the decal.
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    HailstoneWorldFrame f{};
+    f.size = sizeof(f);
+    f.frame = 20;
+    f.epoch = 3;
+    f.capabilities = static_cast<std::uint32_t>(HAILSTONE_WORLD_GEOMETRY) | static_cast<std::uint32_t>(HAILSTONE_WORLD_DECALS);
+    f.remaining_queries = 8;
+
+    h.run("/probedecal unload");
+    REQUIRE(h.printed_line("[Probe] decal: unload armed"));
+    h.plugins->world_frame(f, {});
+    CHECK(h.printed_line("[Probe] decal unloading: 0"));
+    CHECK(h.plugins->world_decals().empty());
+    h.plugins->world_finish(false, false);
+}
+
 TEST_CASE("native plugins: placement stays on the actual client thread during a lend") {
     Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
     h.approve(plugin::kCapAll);

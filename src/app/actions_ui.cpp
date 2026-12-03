@@ -689,6 +689,7 @@ void ActionsUi::hot_button(net::GameConnection& conn, const mech::Character* ch,
     game::HotButtonGlobals g;
     g.stand_state = ps.stand_state;
     g.item_pending = conn.spell_state().pending;
+    g.free_while_pending = conn.buttons_while_casting();
     g.range_attack_ready = state_.attack.primary_ready ? 1 : 0; // 0xde0864, the primary swing's ready flag
     g.group_invited = conn.group().inviter.empty() ? 0 : 1;
     g.run_walk = conn.running() ? 1 : 0;

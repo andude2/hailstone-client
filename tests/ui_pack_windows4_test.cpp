@@ -5,12 +5,12 @@
 
 #include "ui_pack_session.h"
 
-TEST_CASE("UI packs: hotbar cooldown labels switch from minutes to rounded hours") {
+TEST_CASE("UI packs: hotbar cooldown labels switch from minutes to hours, rounding up") {
     const auto ui_source = fs::path(__FILE__).parent_path().parent_path() / "ui";
     constexpr std::pair<int, std::string_view> cases[] = {
         {999, ""}, {1000, "1"}, {59'000, "59"}, {60'001, "2m"},
-        {7'199'999, "120m"}, {7'200'000, "2h"}, {8'999'999, "2h"}, {9'000'000, "3h"},
-        {1341 * 60'000, "22h"}, {1394 * 60'000, "23h"},
+        {7'199'999, "120m"}, {7'200'000, "120m"}, {7'200'001, "3h"}, {8'999'999, "3h"}, {10'800'000, "3h"},
+        {10'800'001, "4h"}, {1341 * 60'000, "23h"}, {1394 * 60'000, "24h"},
     };
     for (const auto& [pack, entry, screen, window_name] : {
              std::tuple{"modern", "hotbuttons.lua", "HotButtonWnd", "Hotbuttons###modern.HotButtonWnd"},
@@ -1318,7 +1318,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     return (module ~= "interfaces" or member ~= "Status") and supports(module, member)
                 end
                 local combo, selectable, checkbox, text = ui.BeginCombo, ui.Selectable, ui.Checkbox, ui.DrawText
-                local button, wrapped = ui.Button, ui.TextWrapped
+                local button, wrapped, slider = ui.Button, ui.TextWrapped, ui.SliderInt
                 local buttons = { ["Open caption settings"] = "action", ["Open visibility settings"] = "visibility action" }
                 local notices = { ["captions: Captions are active."] = "section notice",
                     ["captions: Captions own the brackets."] = "captions reason",
@@ -1331,6 +1331,16 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     local clicked = button(label, ...)
                     if buttons[label] then record(buttons[label]) end
                     return clicked
+                end
+                ui.SliderInt = function(label, value, low, high, fmt)
+                    local newValue, changed = slider(label, value, low, high, fmt)
+                    if label == "##ui_refresh_fps" then
+                        local x0, y0, x1, y1 = ui.GetItemRect()
+                        widgets["refresh minimum"] = { x0 + 3, (y0 + y1) / 2 }
+                        widgets["refresh uncapped"] = { x1 - 3, (y0 + y1) / 2 }
+                        refreshText = fmt
+                    end
+                    return newValue, changed
                 end
                 ui.TextWrapped = function(label, ...)
                     wrapped(label, ...)
@@ -1365,6 +1375,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     end
                     local key = notices[label] or buttons[label]
                     if key or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
+                        or label == "UI Refresh Rate"
                         or label == "Target through walls and doors" or label == "Target off-screen" then
                         local x, y = ...
                         local w, h = ui.CalcTextSize(label)
@@ -1512,6 +1523,26 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             CHECK(settings.at("tab_target_offscreen") == 0);
             CHECK(changes["tab_target_through_walls"] == std::vector<int>{1, 0});
             CHECK(changes["tab_target_offscreen"] == std::vector<int>{1, 0});
+
+            settings["ui_refresh_fps"] = 30;
+            if (std::string_view(pack) == "modern") {
+                s.frames(3);
+                REQUIRE(luaL_dostring(L, "assert(refreshText == '30 FPS')") == LUA_OK);
+                click(point("refresh minimum"));
+                CHECK(settings.at("ui_refresh_fps") == 15);
+                click(point("refresh uncapped"));
+                CHECK(settings.at("ui_refresh_fps") == 0);
+                REQUIRE(luaL_dostring(L, "assert(refreshText == 'Uncapped')") == LUA_OK);
+            } else {
+                ImGui::GetIO().AddMouseWheelEvent(0, 10);
+                s.frames(3);
+                click(point("UI Refresh Rate"));
+                CHECK(settings.at("ui_refresh_fps") == 35);
+                settings["ui_refresh_fps"] = 120;
+                s.frames(1);
+                click(point("UI Refresh Rate"));
+                CHECK(settings.at("ui_refresh_fps") == 0);
+            }
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
     }
@@ -1797,7 +1828,7 @@ end
     ImGui::DestroyContext(ctx);
 }
 
-TEST_CASE("UI packs (modern): buff tray options preserve the default layout and old slot settings") {
+TEST_CASE("UI packs (modern): buff tray manager preserves the default layout and old slot settings") {
     test::ScratchDir scratch("ui_pack_buff_tray_slots");
     const auto dir = scratch.path();
     fs::create_directories(dir / "game");
@@ -1840,16 +1871,21 @@ local names = {
   ShortDurationBuffWindow = { Buff0 = 'Chorus of the Singing Grove', Buff1 = 'Psalm' },
 }
 local slot, button, textColored, menuItem = hs.BuffSlot, ui.InvisibleButton, ui.TextColored, ui.MenuItem
-local drawText, drawRect, beginMenu, endMenu = ui.DrawText, ui.DrawRectFilled, ui.BeginMenu, ui.EndMenu
+local drawText, drawRect = ui.DrawText, ui.DrawRectFilled
 hs.BuffSlot = function(win, id, overlays)
   local name = names[win] and names[win][id]
-  if name then return 11, id == 'Buff0' and 43000 or 60000, name, true end
+  if name then
+    local detrimental = win == 'BuffWindow' and id == 'Buff4'
+    local duration = shortDebuff and detrimental and 7000 or id == 'Buff0' and 43000 or 60000
+    return 11, duration, name, not detrimental
+  end
   return slot(win, id, overlays)
 end
 buffRects, songRects, menuRows = {}, {}, {}
 function clearTrayDraws()
   trayText = { BuffWindow = {}, ShortDurationBuffWindow = {} }
   trayPanel = {}
+  trayFills = { BuffWindow = {}, ShortDurationBuffWindow = {} }
 end
 clearTrayDraws()
 ui.InvisibleButton = function(id, ...)
@@ -1878,19 +1914,6 @@ ui.MenuItem = function(label, ...)
   end
   return menuItem(label, ...)
 end
--- Exercise the layout choices in the live frame popup without depending on the submenu's hover delay.
-local forcedLayout
-ui.BeginMenu = function(label, ...)
-  if label == 'Layout' and (pick == 'Vertical' or pick == 'Horizontal') then
-    forcedLayout = true
-    return true
-  end
-  return beginMenu(label, ...)
-end
-ui.EndMenu = function()
-  if forcedLayout then forcedLayout = false; return end
-  return endMenu()
-end
 ui.DrawText = function(x, y, r, g, b, a, text, ...)
   local tray = testTrayWindow()
   if tray then trayText[tray][text] = { x, y } end
@@ -1902,6 +1925,11 @@ ui.DrawRectFilled = function(x0, y0, x1, y1, ...)
     local x, y = ui.GetWindowPos()
     local w, h = ui.GetWindowSize()
     if x0 == x and y0 == y and x1 == x + w and y1 == y + h then trayPanel[tray] = true end
+    local r, g, b = ...
+    local color = string.format('%02x%02x%02x', math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+    local rows = trayFills[tray][color] or {}
+    rows[#rows + 1] = (y0 + y1) / 2
+    trayFills[tray][color] = rows
   end
   return drawRect(x0, y0, x1, y1, ...)
 end
@@ -1931,6 +1959,11 @@ end
             s.frames(2);
             return run("return tooltip");
         };
+        auto use_legacy = [&](const char* key, const char* value, bool song = false) {
+            const char* window = song ? "ShortDurationBuffWindow" : "BuffWindow";
+            run((std::string("ui.SetSetting('hud.") + key + "." + window + "', '" + value + "')").c_str());
+            s.frames(2);
+        };
         s.frames(3);
         REQUIRE(run(R"lua(
 local a, b, c = buffRects[2], buffRects[4], buffRects[5]
@@ -1958,13 +1991,13 @@ return tostring(buffs['1m'] and songs['1m'] and not buffs['Spirit of Wolf'] and 
   and not trayPanel.BuffWindow and not trayPanel.ShortDurationBuffWindow)
 )lua") == "true");
 
-        choose("Show slot numbers in tooltips");
+        use_legacy("showSlotNumbers", "1");
         CHECK(run("return ui.GetSetting('hud.showSlotNumbers.BuffWindow')") == "1");
         CHECK(run("return tostring(buffRects[2][1] == compactX and trayHeight == compactHeight)") == "true");
         CHECK(title() == "Spirit of Wolf - Slot 3");
-        choose("Show slot numbers in tooltips");
+        use_legacy("showSlotNumbers", "0");
 
-        choose("Show empty slots");
+        use_legacy("showEmptySlots", "1");
         CHECK(run("return ui.GetSetting('hud.showEmptySlots.BuffWindow')") == "1");
         CHECK(run(R"lua(
 local a, b, c = buffRects[2], buffRects[4], buffRects[5]
@@ -1974,9 +2007,9 @@ return tostring(a[1] == compactX - 2 * pitch and a[2] == compactY
   and buffRects[0] == nil and buffRects[1] == nil and buffRects[3] == nil)
 )lua") == "true");
         CHECK(title() == "Spirit of Wolf");
-        choose("Show empty slots");
+        use_legacy("showEmptySlots", "0");
 
-        // A bare right click keeps the spell actions. Window options opens the same frame menu as Alt+right-click.
+        // A bare right click keeps the spell actions. Both routes open the consolidated manager.
         run("menuRows = {}; pick = 'Window options'");
         point_at_buff();
         io.AddMouseButtonEvent(1, true);
@@ -1984,8 +2017,13 @@ return tostring(a[1] == compactX - 2 * pitch and a[2] == compactY
         io.AddMouseButtonEvent(1, false);
         s.frames(2);
         CHECK(run("return tostring(pick == nil and menuRows['Spell Info'] and menuRows.Remove"
-                  " and menuRows['Allow window resizing'])") == "true");
+                  " and hs.UI.windows.Shown('BuffSongBarManagerWindow'))") == "true");
         ImGui::ClosePopupsExceptModals();
+        run("hs.ShowWindow('BuffSongBarManagerWindow', false)");
+        s.frames(2);
+        choose("Buff & Song Bar Manager");
+        CHECK(run("return tostring(hs.UI.windows.Shown('BuffSongBarManagerWindow'))") == "true");
+        run("hs.ShowWindow('BuffSongBarManagerWindow', false)");
         s.frames(2);
 
         ImGuiWindow* buffs = ImGui::FindWindowByName("Buffs###modern.BuffWindow");
@@ -2015,7 +2053,7 @@ return tostring(a[1] == compactX - 2 * pitch and a[2] == compactY
         CHECK(buffs->Size.x == defaultSize.x);
         CHECK(buffs->Size.y == defaultSize.y);
 
-        choose("Allow window resizing");
+        use_legacy("buffResize", "1");
         CHECK(run("return ui.GetSetting('hud.buffResize.BuffWindow')") == "1");
         const float anchoredRight = buffs->Pos.x + buffs->Size.x;
         drag(leftEdge(), 40, 0);
@@ -2031,7 +2069,7 @@ return tostring(a[1] == compactX - 2 * pitch and a[2] == compactY
         CHECK(run("return ui.GetSetting('hud.size.BuffWindow')") == manualSize);
         CHECK(buffs->Pos.x + buffs->Size.x == doctest::Approx(anchoredRight).epsilon(0.002));
         run("ui.SetSetting('hud.lock.BuffWindow', '0')");
-        choose("Allow window resizing");
+        use_legacy("buffResize", "0");
         const ImVec2 wrapped = buffs->Size;
         drag(leftEdge(), -30, 0);
         CHECK(run("return ui.GetSetting('hud.size.BuffWindow')") == manualSize);
@@ -2042,24 +2080,24 @@ return tostring(a[1] == compactX - 2 * pitch and a[2] == compactY
         CHECK(buffs->Size.x == defaultSize.x);
         CHECK(buffs->Size.y == defaultSize.y);
 
-        choose("Vertical");
+        use_legacy("buffLayout", "vertical");
         CHECK(run("return ui.GetSetting('hud.buffLayout.BuffWindow')") == "vertical");
         CHECK(run(R"lua(
 local a, b, c = buffRects[2], buffRects[4], buffRects[5]
 return tostring(a[1] == b[1] and b[1] == c[1] and a[2] < b[2] and b[2] < c[2]
   and songRects[0][2] == songRects[1][2])
 )lua") == "true");
-        choose("Allow window resizing");
+        use_legacy("buffResize", "1");
         drag(bottomEdge(), 0, -43);
         CHECK(run(R"lua(
 local a, b, c = buffRects[2], buffRects[4], buffRects[5]
 return tostring(a[1] == b[1] and c[1] < a[1] and a[2] < b[2] and c[2] == a[2])
 )lua") == "true");
 
-        choose("Show spell names");
-        choose("Show slot numbers");
-        choose("Show remaining time");
-        choose("Show title bar");
+        use_legacy("buffNames", "1");
+        use_legacy("buffSlotBadges", "1");
+        use_legacy("buffHideTime", "1");
+        use_legacy("buffTitleBar", "1");
         CHECK(run("return ui.GetSetting('hud.buffNames.BuffWindow')") == "1");
         CHECK(run("return ui.GetSetting('hud.buffSlotBadges.BuffWindow')") == "1");
         CHECK(run("return ui.GetSetting('hud.buffHideTime.BuffWindow')") == "1");
@@ -2071,22 +2109,16 @@ local buffs, songs = trayText.BuffWindow, trayText.ShortDurationBuffWindow
 return tostring(buffs['Spirit of Wolf'] and buffs['#3'] and buffs.Buffs and not buffs['1m']
   and songs['1m'] and not songs['Chorus of the Singing Grove'] and not songs.Songs and not trayPanel.BuffWindow)
 )lua") == "true");
-        run("pick = 'Show window background'");
-        io.AddMousePosEvent(buffs->Pos.x + buffs->Size.x / 2, buffs->Pos.y + 6);
-        io.AddMouseButtonEvent(1, true);
-        s.frames(1);
-        io.AddMouseButtonEvent(1, false);
-        s.frames(2);
-        CHECK(run("return tostring(pick == nil)") == "true");
+        use_legacy("buffBackground", "1");
         CHECK(run("return ui.GetSetting('hud.buffBackground.BuffWindow')") == "1");
-        choose("Show title bar");
+        use_legacy("buffTitleBar", "0");
         run("clearTrayDraws()");
         s.frames(2);
         CHECK(run("return tostring(trayPanel.BuffWindow and not trayText.BuffWindow.Buffs"
                   " and not trayPanel.ShortDurationBuffWindow)") == "true");
 
         // Songs can opt into a named horizontal ribbon while Buffs stays a vertical list.
-        choose("Show spell names", true);
+        use_legacy("buffNames", "1", true);
         run("clearTrayDraws()");
         s.frames(2);
         CHECK(run(R"lua(
@@ -2102,6 +2134,50 @@ for label, pos in pairs(text) do
 end
 table.sort(lines, function(a, b) return a[2] < b[2] end)
 return tostring(#lines == 2 and lines[1][1] .. ' ' .. lines[2][1] == 'Chorus of the Singing Grove')
+)lua") == "true");
+        run(R"lua(
+assert(modern_buff_config.Write('BuffWindow', modern_buff_config.Preset('BuffWindow', 'Numbered Spell List')))
+clearTrayDraws()
+)lua");
+        s.frames(2);
+        CHECK(run(R"lua(
+local buffs, songs = trayText.BuffWindow, trayText.ShortDurationBuffWindow
+return tostring(buffs['3'] and buffs['5'] and buffs['6'] and not buffs['4'] and not buffs['1m']
+  and buffs['Spirit of Wolf'] and buffs['Holy Armor'] and songs['43s'] ~= nil)
+)lua") == "true");
+        run(R"lua(
+local C = modern_buff_config
+local buffs, songs = C.Preset('BuffWindow', 'Full-Width Countdown'), C.Preset('ShortDurationBuffWindow', 'Full-Width Countdown')
+buffs.highlight, buffs.trackFillSource, buffs.good, buffs.bad = false, 'status', '#295fbd', '#bf2f41'
+songs.trackFillSource, songs.trackFill = 'fixed', '#475917'
+assert(C.Write('BuffWindow', buffs) and C.Write('ShortDurationBuffWindow', songs))
+function fillOnRow(tray, color, rect)
+  for _, y in ipairs(trayFills[tray][color] or {}) do if y >= rect[2] and y <= rect[4] then return true end end
+  return false
+end
+clearTrayDraws()
+)lua");
+        s.frames(2);
+        CHECK(run(R"lua(
+return tostring(fillOnRow('BuffWindow', '295fbd', buffRects[2])
+  and fillOnRow('BuffWindow', 'bf2f41', buffRects[4])
+  and fillOnRow('ShortDurationBuffWindow', '475917', songRects[0])
+  and not trayFills.ShortDurationBuffWindow['295fbd']
+  and not trayFills.ShortDurationBuffWindow['bf2f41'])
+)lua") == "true");
+        run(R"lua(
+shortDebuff = true
+local C = modern_buff_config
+local buffs = C.Read('BuffWindow')
+buffs.trackWarn, buffs.warnColor = true, '#e5b436'
+assert(C.Write('BuffWindow', buffs))
+clearTrayDraws()
+)lua");
+        s.frames(2);
+        CHECK(run(R"lua(
+return tostring(fillOnRow('BuffWindow', '295fbd', buffRects[2])
+  and fillOnRow('BuffWindow', 'e5b436', buffRects[4])
+  and not trayFills.BuffWindow['bf2f41'])
 )lua") == "true");
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }

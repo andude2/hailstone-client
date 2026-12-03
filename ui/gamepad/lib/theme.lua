@@ -478,7 +478,8 @@ end
 function T.cooldownText(ms)
   if ms < 1000 then return nil end
   local hour = 3600000
-  if ms >= 2 * hour then return ((ms + hour // 2) // hour) .. "h" end
+  -- Every unit rounds up, so a label never shows less time than is left: 3h until two hours remain, then 120m.
+  if ms > 2 * hour then return ((ms + hour - 1) // hour) .. "h" end
   local sec = (ms + 999) // 1000
   if sec >= 60 then return ((sec + 59) // 60) .. "m" end
   return tostring(sec)

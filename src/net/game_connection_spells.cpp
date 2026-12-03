@@ -1375,6 +1375,7 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                 c.kind = SoundCue::Kind::BeginCast;
                 c.source = b->caster_id;
                 c.spell = b->spell_id;
+                c.cast_ms = static_cast<std::int32_t>(b->cast_time);
                 sound_cues_.push_back(c);
                 // The cast stage's particles, for the cast time.
                 effect_cues_.push_back({0, b->caster_id, 0, b->spell_id, static_cast<std::int32_t>(b->cast_time)});
@@ -1429,6 +1430,10 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                 spells_.casting.song_pulse_start_ms.reset();
             // OP_ManaChange ends the cast itself.
             spells_.others.erase(ic->spawn_id);
+            SoundCue ended;
+            ended.kind = SoundCue::Kind::CastInterrupted;
+            ended.source = ic->spawn_id;
+            sound_cues_.push_back(ended);
             if (ic->spawn_id == me && spells_.casting.casting()) {
                 const int gem = spells_.casting.slot;
                 if (gem >= 0 && gem < game::kSpellGems) spells_.gems[static_cast<std::size_t>(gem)].ready = eq_time();

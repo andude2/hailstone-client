@@ -16,6 +16,7 @@
 #include "mock_server/harness.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
+#include "net/player_packets.h"
 #include "net/server_files.h"
 #include "net/server_files_packets.h"
 #include "net/zone_packets.h"
@@ -419,6 +420,31 @@ TEST_CASE("server files: command policy also applies to a transient login") {
     CHECK(files.pieces == 1);
     rig.conn.send_command("/WH");
     CHECK(test::has_line(rig.chat(), "Ask the admin."));
+}
+
+TEST_CASE("server files: the client Fast Camp rule applies to saved profiles and transient logins") {
+    for (const bool persistent : {false, true}) {
+        CAPTURE(persistent);
+        test::ScratchDir cache("server_fast_camp");
+        auto options = test::quick_options();
+        if (persistent) options.server_files_dir = cache.path();
+        else options.server_access_dir = cache.path();
+        FakeServer files;
+        files.files["hailstone.cfg"] = "[camping]\nclient_fast_camp = off\n";
+        test::Rig rig(test::MockConfig::standard(), options);
+        serve_files(rig, files);
+        REQUIRE(rig.to_zone());
+        rig.conn.set_fast_camp(true);
+        REQUIRE(rig.conn.client_fast_camp_blocked());
+        rig.conn.camp();
+        REQUIRE(rig.until([&] { return rig.server.camp_requests == 1; }));
+        // A server add-on can still send a popup answer through its zone packet service.
+        rig.conn.send_zone_packet(net::encode_popup_response(0, 901));
+        REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, net::Op::PopupResponse) == 1; }));
+        CHECK(rig.conn.state() == net::ConnectionState::Camping);
+        CHECK(rig.server.logouts == 0);
+        CHECK(rig.conn.fast_camp());
+    }
 }
 
 TEST_CASE("server files: TLO policy applies to both saved profiles and transient logins") {

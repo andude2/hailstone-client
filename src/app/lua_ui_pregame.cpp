@@ -893,7 +893,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //   "boxPlay"          play the picked set (boxReady)
 //   "boxCopy", from, {to...}, parts  copy entry from's character's settings to the others' (core/character_copy.h
 //                      CopyPart bits: 1 layout, 2 hot buttons and socials, 4 chat, 8 options, 16 client settings and
-//                      keys, 32 scripts); the characters playing now are left out. "boxCopyUndo" undoes the last copy
+//                      keys, 32 the Lua scripts' autorun); the characters playing now are left out. "boxCopyUndo" undoes the last copy
 //   "boxPasswords", password, {account...}  save one password for these accounts in the keyring
 //   "character", name, c  the character it enters, on its world ("" choose at character select)
 //   "addonInspect"     fetch the add-on link's manifest (addons.offer, the install card)

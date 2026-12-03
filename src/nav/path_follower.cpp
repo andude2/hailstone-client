@@ -105,7 +105,7 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
         return levitating_ && p.z < feet.z && feet.z - p.z <= tune_.levitate_drop;
     };
     auto within = [&](const glm::vec3& p, float reach) {
-        if (!check_height_ || floats_over(p)) return true;
+        if (!checks_height_at(p) || floats_over(p)) return true;
         return std::abs(p.z - feet.z) <= reach;
     };
     auto level = [&](const glm::vec3& p) { return within(p, tune_.vertical_reach); };
@@ -135,7 +135,7 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
 
     // Progress counts height too (a fall, a dive, a climb up a column of water are progress), except for the
     // server's path, whose heights are not ours, and for a point a levitating player floats over (set_levitating).
-    float gap = check_height_ && !floats_over(target) ? glm::distance(feet, target) : d;
+    float gap = checks_height_at(target) && !floats_over(target) ? glm::distance(feet, target) : d;
     if (best_ == std::numeric_limits<float>::max()) { // the first measure toward a new corner or path
         best_ = gap;
         progress_at_ = now;

@@ -853,7 +853,13 @@ void ClientApp::reload_server_files(bool at_login) {
         return collision_ ? &*collision_ : nullptr;
     });
     spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
+    // Hailstone's own bolts are the server's bolt spells'; another spell gets a projectile only for an extension's
+    // missile look to fly on (SpellParticles::update_projectiles), never drawn itself.
+    spell_bolts_->set_wanted([this](std::uint32_t spell) {
+        return spell_particles_ && conn_ && spell_particles_->has_missile_look(*conn_, spell);
+    });
     actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
+    actor_glows_ = std::make_unique<ActorGlows>(vk_, game_, shader_dir_);
     emitter_reader_library_.reset(); // the new emitters have no reader yet
     level_effects_wired_ = {};       // nor callbacks (a new object can take an old one's address)
 }

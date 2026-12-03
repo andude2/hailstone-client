@@ -13,6 +13,7 @@
 #include <lua.hpp>
 
 #include "app/actions_ui.h"
+#include "app/lua_ui_record.h"
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "game/hot_button_sets.h"
@@ -336,15 +337,15 @@ int HotBarSetSetting(lua_State* L) {
     return 1;
 }
 
-// rules = hs.UI.hotbars.Paging(bar)   -- Hailstone's paging rules, 1-based pages: defaultPage, shiftPage, ctrlPage,
-// altPage, combatPage, petPage (0: off), and basePage (the page picked by hand) and effectivePage (shown now).
+// rules = hs.UI.hotbars.Paging(bar [, into])   -- Hailstone's paging rules, 1-based pages: defaultPage, shiftPage,
+// ctrlPage, altPage, combatPage, petPage (0: off), and basePage (picked by hand) and effectivePage (shown now).
 int HotBarPaging(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
     const int bar = held_index(luaL_checkinteger(L, 1));
     if (!host || !host->hot_buttons || !valid_bar(bar)) return 0;
     const auto& store = *host->hot_buttons;
     const auto& rules = store.paging_rules(bar);
-    lua_createtable(L, 0, 8);
+    record::push(L, 2, 8);
     auto put = [L](const char* key, int page) {
         lua_pushinteger(L, page + 1);
         lua_setfield(L, -2, key);
@@ -426,10 +427,10 @@ int HotBarCheckRange(lua_State* L) {
     return 0;
 }
 
-// context = hs.UI.hotbars.Context()   -- what the paging rules test now: shift, ctrl, alt, combat, pet, target.
+// context = hs.UI.hotbars.Context([into])   -- the current paging context: shift, ctrl, alt, combat, pet, target.
 int HotBarContext(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
-    lua_createtable(L, 0, 6);
+    record::push(L, 1, 6);
     auto put = [L](const char* key, bool value) {
         lua_pushboolean(L, value);
         lua_setfield(L, -2, key);

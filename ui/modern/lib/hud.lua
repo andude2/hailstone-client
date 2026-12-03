@@ -32,6 +32,7 @@ local hud = { T = T }
 -- Shared by every window script (each dofile makes its own copy of this file).
 modern = modern or { windows = {}, resetAll = false }
 local shared = modern
+shared.managedRects = shared.managedRects or {}
 
 local Setting = T.Setting -- (ui.GetSetting, read once a frame: lib/theme.lua)
 
@@ -181,15 +182,57 @@ end
 -- window -> where the drag has taken it before snapping ({ x, y }), while one goes on with the grid on: each
 -- frame's mouse move is too small to reach the next grid line on its own
 local drags = {}
+local managedReference, managedFallback = {}, { anchor = "Default layout" }
+
+local function managedPlace(id, x, y, w, h, s, W, H)
+  local manager = shared.unitFrames
+  local pose = id and manager and manager.Position(id)
+  if not pose then return x, y end
+  local r = shared.managedRects[pose.attach]
+  local frame = ui.GetFrameCount()
+  if (not r or frame - r.frame > 1) and ui.managed_frame_rect then
+    local rx, ry, rw, rh = ui.managed_frame_rect(pose.attach)
+    if rx then
+      r = managedReference
+      r.x, r.y, r.w, r.h, r.frame, r.screen = rx, ry, rw, rh, frame, false
+    end
+  end
+  if pose.attach == "Screen" then
+    local default = pose.anchor == "Default layout"
+    r = managedReference
+    r.x, r.y, r.w, r.h, r.screen = default and x or 0, default and y or 0, W, H, true
+  elseif not r or frame - r.frame > 1 then
+    r = managedReference
+    r.x, r.y, r.w, r.h, r.screen = x, y, W, H, true
+    managedFallback.x, managedFallback.y = pose.x, pose.y
+    local px, py = manager.AnchorPosition(managedFallback, w, h, s, r)
+    return px, py, pose
+  end
+  local px, py = manager.AnchorPosition(pose, w, h, s, r)
+  return px, py, pose
+end
+
+local function noteManagedRect(id, x, y, w, h)
+  if not id then return end
+  local r = shared.managedRects[id] or {}
+  r.x, r.y, r.w, r.h, r.frame = x, y, w, h, ui.GetFrameCount()
+  shared.managedRects[id] = r
+  if ui.managed_frame_publish_rect then ui.managed_frame_publish_rect(id, x, y, w, h) end
+end
 
 -- Moves frame st (a frameStates entry) by dx, dy: its hud.pos setting, on the grid when snapping.
 local function moveGrid(st)
+  if st.pose and not st.pose.snap then return nil end
   if st.moveOpts.moveGrid then return st.moveOpts.moveGrid() end
   return snap.Grid()
 end
 
 local function writePosition(st, x, y)
   if st.moveOpts.onMove and st.moveOpts.onMove(x, y, st.W, st.H, st.w, st.h) then return end
+  if st.pose then
+    shared.unitFrames.Move(st.managed, st.pose.x + (x - st.x) / st.scale, st.pose.y + (y - st.y) / st.scale)
+    return
+  end
   ui.SetSetting(st.keys.pos, string.format("%d,%d", math.floor(x + 0.5), math.floor(y + 0.5)))
 end
 
@@ -198,14 +241,20 @@ local function moveBy(st, dx, dy)
   if dx == 0 and dy == 0 then return end
   local key = st.key
   local g = moveGrid(st)
-  if not g then
+  if not g and not st.pose then
     drags[key] = nil
     writePosition(st, st.x + dx, st.y + dy)
     return
   end
+  -- A managed frame's offset is whole design pixels (lib/unit_frames.lua F.Move): it moves from the drag's running
+  -- total, or a slow drag at a large UI scale, under a design pixel a frame, would never move it.
   local d = drags[key] or { x = st.x, y = st.y }
   d.x, d.y = d.x + dx, d.y + dy
   drags[key] = d
+  if not g then
+    writePosition(st, d.x, d.y)
+    return
+  end
   writePosition(st, snap.Axis(d.x, st.w, st.W, g), snap.Axis(d.y, st.h, st.H, g))
 end
 
@@ -302,7 +351,11 @@ local function menu(window, title, opts)
   ui.TextDisabled(title)
   ui.Separator()
   local own = ui.GetSetting("hud.lock." .. window) == "1"
-  if ui.MenuItem(opts.lockLabel or "Lock this frame", own) then ui.SetSetting("hud.lock." .. window, own and "0" or "1") end
+  if opts.localLock then own = opts.localLock() end
+  if ui.MenuItem(opts.lockLabel or "Lock this frame", own) then
+    if opts.setLocalLock then opts.setLocalLock(not own)
+    else ui.SetSetting("hud.lock." .. window, own and "0" or "1") end
+  end
   local all = ui.GetSetting("hud.locked") == "1"
   if ui.MenuItem("Lock all frames", all) then ui.SetSetting("hud.locked", all and "0" or "1") end
   local layout = hud.Unlocked()
@@ -550,6 +603,8 @@ function hud.Window(screen, title, opts, body)
   local saved = not (opts.useDefaultPosition and opts.useDefaultPosition()) and Setting(k.pos)
   if pending[key] == "reset" or (shared.resetAll and (shared.resetDone or {})[key] ~= shared.resetAll) then
     ui.SetSetting(k.pos, "")
+    local manager = opts.managed and shared.unitFrames
+    if manager and manager.Position(opts.managed) then manager.ResetPosition(opts.managed) end
     saved = nil
     shared.resetDone = shared.resetDone or {}
     shared.resetDone[key] = shared.resetAll
@@ -575,6 +630,8 @@ function hud.Window(screen, title, opts, body)
   if not x and opts.place then x, y = opts.place(W, H, w, h, s) end
   if not x then x, y = W / 2 - w / 2, H / 2 - h / 2 end
   if opts.position then x, y = opts.position(x, y, W, H, w, h, s) end
+  local pose
+  x, y, pose = managedPlace(opts.managed, x, y, w, h, s, W, H)
   x = math.max(0, math.min(x, W - math.min(w, W)))
   y = math.max(0, math.min(y, H - math.min(h, H)))
   local testPos = Setting(k.test)
@@ -596,6 +653,7 @@ function hud.Window(screen, title, opts, body)
 
   local alpha = windowAlpha(key, k, layout, opts.appearance)
   noteRect(key, x, y, w, h)
+  noteManagedRect(opts.managed, x, y, w, h)
   style.Push() -- menus and tooltips
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
   ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
@@ -617,6 +675,7 @@ function hud.Window(screen, title, opts, body)
       frameStates[key] = st
     end
     st.x, st.y, st.w, st.h, st.W, st.H, st.wx, st.wy = x, y, w, h, W, H, wx, wy
+    st.pose, st.managed = pose, opts.managed
     st.savedPosition = savedPosition
     st.scale = s
     st.moveOpts = opts

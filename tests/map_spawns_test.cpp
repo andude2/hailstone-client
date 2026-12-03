@@ -104,6 +104,7 @@ void draw_prepared(lua_State* L) {
 struct MarkerFilter final : game::ServerExtension {
     bool deny_group = false, deny_npcs = false, marks = false, deny_find = false, second_mark = false;
     bool hover_labels = false;
+    bool no_hooks = false; // says it has no map hooks (map_hooks): the maps then never ask it per spawn
     std::uint32_t flags = 0;
     mutable int self_queries = 0, group_queries = 0;
     mutable std::size_t visible_queries = 0;
@@ -123,6 +124,7 @@ struct MarkerFilter final : game::ServerExtension {
         if (callback) callback();
         return life;
     }
+    bool map_hooks(const net::GameConnection&) const override { return !no_hooks; }
     bool map_visible(const net::GameConnection&, const game::Spawn& sp, std::uint32_t purpose) const override {
         if (purpose != 0) return !(deny_find && sp.is_npc); // independent Find admission
         ++visible_queries;
@@ -257,10 +259,14 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
     test::ScratchDir scratch("map_lines_test");
     std::filesystem::create_directories(scratch.path() / "maps");
     {
-        // Through the player (at the origin), its ends 1000 away; and one 5000 away.
+        // Two crossing lines through the player (at the origin) and one in a distant part of a dense map.
         std::ofstream f(scratch.path() / "maps" / "qeynos2.txt");
         f << "L -1000, 0, 0,  1000, 0, 0,  0, 255, 0\n";
+        f << "L 0, -1000, 0,  0, 1000, 0,  0, 255, 255\n";
         f << "L 5000, 5000, 0,  5100, 5000, 0,  255, 255, 0\n";
+        for (int x = 10000; x < 12048; ++x) f << "L " << x << ", 20000, 0,  " << x << ", 20010, 0,  255, 0, 0\n";
+        std::ofstream other(scratch.path() / "maps" / "qeynos.txt");
+        other << "L -100, 0, 0,  100, 0, 0,  255, 128, 255\n";
     }
     ImGuiContext* ctx = ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -280,10 +286,29 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         lua_newtable(L);
         api.register_functions(L);
         lua_setglobal(L, "hs");
-        constexpr ImU32 kNear = IM_COL32(0, 255, 0, 0), kFar = IM_COL32(255, 255, 0, 0);
-        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) > 0);
-        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50, true)", kNear) > 0); // turned with the heading
+        constexpr ImU32 kNear = IM_COL32(0, 255, 0, 0), kCross = IM_COL32(0, 255, 255, 0);
+        constexpr ImU32 kFar = IM_COL32(255, 255, 0, 0), kOther = IM_COL32(255, 128, 255, 0);
+        std::vector<ImVec2> vertices;
+        const auto by_y = [](const ImVec2& a, const ImVec2& b) { return a.y < b.y; };
+        REQUIRE(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear, nullptr, &vertices) > 0);
+        CHECK(std::max_element(vertices.begin(), vertices.end(), by_y)->y < 255.0f);
+        host.heading = 64.0f;
+        REQUIRE(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50, true)", kNear, nullptr, &vertices) > 0);
+        CHECK(std::max_element(vertices.begin(), vertices.end(), by_y)->y > 310.0f); // tilted with the heading
+        std::vector<ImU32> order;
+        for (const auto* dl : ImGui::GetDrawData()->CmdLists)
+            for (const auto& vertex : dl->VtxBuffer) {
+                const ImU32 rgb = vertex.col & 0x00ffffffu;
+                if ((rgb == kNear || rgb == kCross) && (order.empty() || order.back() != rgb)) order.push_back(rgb);
+            }
+        CHECK(order == std::vector<ImU32>{kCross, kNear}); // loaded newest first, before and after culling
         CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kFar) == 0);
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 8000)", kFar) > 0); // zoom out of the cached square
+        host.feet[0] = host.feet[1] = -5050.0f;
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 100)", kFar) > 0); // moved to a new region
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 100)", kNear) == 0);
+        host.feet[0] = host.feet[1] = 0.0f;
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) > 0);
         CHECK(marked_vertices(L, "hs.DrawZoneMap(0, 0, 600, 500, 1)", kFar) > 0); // the whole zone: both
         // Numbers past any screen or map (a float cast of them is undefined): nothing drawn, nothing returned; a
         // centre that is not finite falls back to the zone's middle.
@@ -295,6 +320,8 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         REQUIRE(luaL_dostring(L, "return select('#', hs.DrawMinimap(1e300, 0, 1, 1))") == LUA_OK);
         CHECK(lua_tointeger(L, -1) == 0);
         lua_settop(L, 0);
+        CHECK(marked_vertices(L, "hs.ShowZoneMap('qeynos'); hs.DrawMinimap(300, 250, 100, 50)", kOther) > 0);
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) == 0);
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
@@ -835,6 +862,62 @@ TEST_CASE("Map spawns: no provider retains stock group markers and a denied grou
     CHECK(r.group(kMapDraws[0]) == 0); // no X, highlight or name at the same mouse position
     filter->deny_group = false;
     CHECK(r.group(kMapDraws[0]) > ordinary);
+}
+
+TEST_CASE("Map spawns: an extension without map hooks is not asked per spawn, and the stock marks stay") {
+    auto filter = std::make_shared<MarkerFilter>();
+    filter->deny_group = true; // would hide the group, if it were asked
+    filter->marks = true;      // would mark the rat, if it were asked
+    filter->no_hooks = true;
+    MarkerRig r(filter);
+    r.filters.set_enabled(mq::MapFilter::Npc, true);
+    constexpr ImU32 kNpc = IM_COL32(0x40, 0x40, 0x40, 0);
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        CHECK(r.group(draw) > 0);
+        CHECK(marked_vertices(r.L, draw, kNpc) > 0);
+        CHECK(marked_vertices(r.L, draw) == 0); // no custom mark
+    }
+    CHECK(filter->visible_queries == 0);
+    CHECK(filter->mark_queries == 0);
+    // With hooks it is asked again, and its answers count.
+    filter->no_hooks = false;
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        CHECK(r.group(draw) == 0);
+    }
+    CHECK(filter->visible_queries > 0);
+}
+
+TEST_CASE("Map spawns: the minimap's marker collection does not copy every spawn in view") {
+    // Stock, nothing to mark but the group: the spawns in the circle are read in place. Each used to be copied a few
+    // times a frame (allocating its strings and lists), which made the minimap hitch in a busy zone.
+    auto allocations = [](std::size_t count) {
+        MarkerRig r;
+        for (std::size_t i = 0; i < count; ++i) {
+            const float x = static_cast<float>(static_cast<int>(i % 20) * 10 - 100);
+            const float y = static_cast<float>(static_cast<int>(i / 20) * 10 - 100);
+            r.world.add(static_cast<std::uint32_t>(2000 + i), "Busy_NPC_" + std::to_string(i), true, 10,
+                        game::server_to_world({x, y, 0.0f}));
+        }
+        const std::string draw = "hs.UI.map.DrawMinimap(300, 250, 100, 500)";
+        REQUIRE(luaL_loadstring(r.L, draw.c_str()) == LUA_OK);
+        for (int i = 0; i < 3; ++i) {
+            lua_pushvalue(r.L, -1);
+            draw_prepared(r.L);
+        }
+        fuzz::start_allocation_count();
+        lua_pushvalue(r.L, -1);
+        draw_prepared(r.L);
+        const auto counted = fuzz::stop_allocation_count();
+        lua_pop(r.L, 1);
+        return counted.calls;
+    };
+    const auto few = allocations(20), many = allocations(400);
+    CAPTURE(few);
+    CAPTURE(many);
+    // 380 more spawns in view: a few more for the actor list's growth, nothing per spawn.
+    CHECK(many < few + 60);
 }
 
 TEST_CASE("Map spawns: a zone map with labels off shows the nearest eligible NPC name on hover") {

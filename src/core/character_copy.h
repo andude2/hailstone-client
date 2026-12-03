@@ -57,6 +57,10 @@ CopyReport copy_character_settings(std::string_view profile, const CopyTarget& f
                                    unsigned parts, const std::filesystem::path& backups_root, std::string_view stamp,
                                    const std::filesystem::path& servers = platform::servers_dir());
 
+// A saved server's backups: servers/<id>/copy-backups (docs/layout.md "Box sets").
+std::filesystem::path copy_backups_dir(std::string_view id,
+                                       const std::filesystem::path& servers = platform::servers_dir());
+
 // The newest backup under backups_root (empty when none).
 std::filesystem::path last_copy_backup(const std::filesystem::path& backups_root);
 // One line for the screen: "12 characters, 54 files, 2026-11-29 15:30" (the date from the stamp, left out when the

@@ -353,8 +353,12 @@ TEST_CASE("alternate currencies and point merchants in EQEmu's layouts") {
     CHECK(u->update->amount == 77);
     CHECK(!decode_alt_currency(packet(Op::AltCurrency, {8, 0, 0, 0, 5, 0, 0, 0}))); // a count past the end
 
-    CHECK(bytes_of(encode_alt_currency_reclaim(31, 5, false)) ==
-          std::vector<std::uint8_t>{31, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0});
+    // the populate entry's two words go back as they came (0x6905f0, 0x690820)
+    CHECK(a->populate[0].sub_id == 1);
+    AltCurrencyEntry two{31, 22000, 1500, 1000, true, 2};
+    CHECK(decode_alt_currency(encode_alt_currency_populate({two}))->populate[0].sub_id == 2);
+    CHECK(bytes_of(encode_alt_currency_reclaim(two, 5, false)) ==
+          std::vector<std::uint8_t>{31, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0});
     CHECK(bytes_of(encode_alt_currency_merchant_request(42)) == std::vector<std::uint8_t>{42, 0, 0, 0});
 
     std::string reply = "31|1|31|2^Shiny Ring|1001|25|0|1|65535|65535^Old Boot|1002|3|0|1|1|2";

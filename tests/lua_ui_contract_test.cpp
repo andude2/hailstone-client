@@ -180,6 +180,20 @@ TEST_CASE("UI contract: namespaced mutations retain same-frame list invalidation
     CHECK(ui.run("return hs.UI.windows.ListRow('serverselect', 'ServerList', 1)[1]") == "Beta");
 }
 
+TEST_CASE("UI contract: replaced windows survive cached presentation frames") {
+    ContractUi ui;
+    ui.api.begin_frame();
+    ui.run("return hs.WindowShown('InventoryWindow')");
+    REQUIRE(ui.api.replaces("InventoryWindow"));
+    for (int i = 0; i < 12; ++i) ui.api.begin_frame(false);
+    CHECK(ui.api.replaces("InventoryWindow"));
+    ui.api.begin_frame();
+    ui.api.begin_frame();
+    CHECK(ui.api.replaces("InventoryWindow"));
+    ui.api.begin_frame();
+    CHECK_FALSE(ui.api.replaces("InventoryWindow"));
+}
+
 TEST_CASE("UI contract: repeated registration republishes guarded aliases and retained readers share the cache") {
     ContractUi ui;
     ui::ServerSelectView view;

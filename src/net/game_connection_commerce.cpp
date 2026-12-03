@@ -919,17 +919,11 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
                 trade_->open = true;
                 break;
             }
-            if (!trade_ || !trade_->requested || trade_->partner_id != r->from_id) break;
-            // Only a missing spawn ends the handler; reach and death are CTradeWnd::OnProcessFrame's 500 ms check
-            // once the window is open (update_npc_interactions), so the offer goes in first and the server returns it.
-            if (it == world_.spawns.end()) break;
-            if (!ok_to_transact()) {
-                log::info("trade: the answer from {} came while busy", it->second.name);
-                std::string partner = it->second.name;
-                if (!it->second.is_npc) {
+            const auto refuse_busy = [&](const game::Spawn& from) {
+                if (!from.is_npc) {
                     ChannelMessage m;
                     m.sender = character_;
-                    m.target = partner;
+                    m.target = from.name;
                     const auto text = strings_.format(1446, std::vector<std::string>{character_});
                     m.message = game::encode_chat_percents(text, kChannelMessageMaxText);
                     m.channel = 7;
@@ -937,7 +931,32 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
                     m.language_skill = 100;
                     send_zone(encode(m));
                 }
-                system(game::kStrTradeRefused, {game::display_name(partner)}, 0x111);
+                system(game::kStrTradeRefused, {game::display_name(from.name)}, 0x111);
+            };
+            if (!trade_ || !trade_->requested || trade_->partner_id != r->from_id) {
+                // A deliberate difference: an answer that is not to our own waiting request is cancelled. The original
+                // takes any answer while IsOkToTransact holds, but EQEmu's Handle_OP_TradeRequestAck restarts our
+                // trade with whoever answers, without checking that we asked them or that we trade with someone else;
+                // the restart keeps our trade slots' items for the new partner and drops the coin. OP_CancelTrade has
+                // the server return the items and end that trade; an open window, whose server trade is gone, closes.
+                const std::string from = it != world_.spawns.end() ? it->second.name : std::to_string(r->from_id);
+                if (trade_ && !trade_->requested)
+                    log::warn("trade: an answer from {} that was not asked for ended the trade with {}; cancelling",
+                              from, trade_->partner_name);
+                else
+                    log::warn("trade: an answer from {} that was not asked for; cancelling", from);
+                if (it != world_.spawns.end() && !ok_to_transact()) refuse_busy(it->second);
+                send_zone(encode(CancelTrade{r->from_id, world_.player_id}));
+                // A request of ours to someone else keeps waiting.
+                if (trade_ && !trade_->requested) close_trade(false);
+                break;
+            }
+            // Only a missing spawn ends the handler; reach and death are CTradeWnd::OnProcessFrame's 500 ms check
+            // once the window is open (update_npc_interactions), so the offer goes in first and the server returns it.
+            if (it == world_.spawns.end()) break;
+            if (!ok_to_transact()) {
+                log::info("trade: the answer from {} came while busy", it->second.name);
+                refuse_busy(it->second);
                 send_zone(encode(CancelTrade{r->from_id, world_.player_id}));
                 trade_.reset();
                 break;
@@ -1041,7 +1060,10 @@ bool GameConnection::ok_to_transact() const { return game::is_ok_to_transact(tra
 
 void GameConnection::alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in) {
     if (state_ != ConnectionState::InZone || (!put_in && count == 0)) return;
-    send_zone(encode_alt_currency_reclaim(currency, count, put_in));
+    // The original sends a listed entry's own words (FUN_007f7f50 on the point table), so one not listed sends nothing.
+    auto a = alt_currencies_.find(currency);
+    if (a == alt_currencies_.end()) return;
+    send_zone(encode_alt_currency_reclaim(a->second.entry, put_in ? 0 : count, put_in));
 }
 
 bool GameConnection::open_point_merchant(std::uint32_t npc) {

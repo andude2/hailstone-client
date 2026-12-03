@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -276,7 +277,40 @@ public:
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     // This render attempt's model pose, also for intentionally hidden/clipped actors; not visibility evidence.
     bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
+    // current_render_transform's answer from one render attempt's poses: none unless `frame` is the attempt's
+    // (prepared_frame) and the device's current frame (frames_begun); then a spawn's drawn pose (`drawn`, the
+    // attempt's last_draws_), else the pose kept for a modeled spawn it did not draw (`undrawn`: hidden on purpose,
+    // clipped or out of range).
+    static bool render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                         const std::unordered_map<std::uint32_t, glm::mat4>& undrawn,
+                                         std::uint64_t prepared_frame, std::uint64_t frames_begun, std::uint32_t id,
+                                         std::uint64_t frame, glm::mat4& world);
     static ActorDraw render_pose(const game::Spawn& spawn, const assets::CharacterModel& model, const game::HeightTables* tables);
+    // A model's part boundaries by pass (opaque, blended, additive) from its parts sorted by pass: the parts of pass p
+    // are [offsets[p], offsets[p + 1]).
+    template <class Parts>
+    static std::array<std::size_t, 4> pass_offsets_of(const Parts& parts) {
+        std::array<std::size_t, 4> offsets{};
+        for (const auto& part : parts) ++offsets[static_cast<std::size_t>(part.pass) + 1];
+        for (std::size_t i = 1; i < offsets.size(); ++i) offsets[i] += offsets[i - 1];
+        return offsets;
+    }
+    // The parts drawn in `pass` (0 opaque, 1 blended, 2 additive): a faded actor draws its opaque parts in the
+    // blended pass, ahead of its blended ones and in the same order, and none in the opaque pass.
+    static std::pair<std::size_t, std::size_t> pass_part_range(const std::array<std::size_t, 4>& offsets, int pass,
+                                                               bool faded) {
+        const auto p = static_cast<std::size_t>(pass);
+        std::size_t first = offsets[p], end = offsets[p + 1];
+        if (faded && pass == 0) end = first;
+        if (faded && pass == 1) first = 0;
+        return {first, end};
+    }
+    // The pose prepare_spawns keeps for a spawn it does not draw (render_attempt_transform's `undrawn`): its own
+    // render pose, seated on its mount when the mount was drawn this attempt (`drawn`). False, leaving `world` alone,
+    // without a model.
+    static bool undrawn_transform(const game::Spawn& spawn, const assets::CharacterModel* model,
+                                  const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                  const game::HeightTables* tables, glm::mat4& world);
     // Actor vfFC(0): the authored head/name role's posed world translation.
     // Missing role metadata leaves the output alone and returns false.
     bool drawn_name_position(std::uint32_t id, glm::vec3& position) const;
@@ -360,6 +394,8 @@ private:
         std::uint32_t normal_map = 0, rough_map = 0; // a texture pack's maps' slots (0 = none)
         ActorSurface surface; // native EQG armor maps and highlight; other materials keep the old path
         bool native_surface = false;
+        // An M2 batch's colour, transparency and texture motion, sampled into its surface record each frame.
+        std::shared_ptr<const assets::MaterialAnimation> animation;
         bool two_sided = false;
         bool fog = true;
         bool lit = true;
@@ -368,6 +404,7 @@ private:
         Buffer vertices;
         Buffer indices;
         std::vector<Part> parts;
+        std::array<std::size_t, 4> pass_offsets{}; // sorted part boundaries, including the final end
         bool used = false; // drawn since the renderer was made (release_kept keeps only these)
         std::uint64_t last_frame = 0; // VkContext::frames_begun() when last drawn or put up
         std::uint32_t last_ms = 0;    // now_ms_ then
@@ -520,7 +557,11 @@ private:
     };
     std::vector<Prepared> prepared_;
     std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
+    std::optional<glm::mat4> seen_view_; // opaque and translucent draws usually share a view
     std::vector<std::uint32_t> prepared_ids_; // prepare_spawns' spawns, for draw_prepared
+    using SpawnEntry = decltype(game::WorldState::spawns)::value_type;
+    std::vector<const SpawnEntry*> spawn_order_, rider_order_; // prepare_spawns scratch
+    std::vector<ActorDraw> spawn_draws_; // prepare_spawns scratch
 
     VkContext& vk_;
     SceneLighting lighting_ = classic_full_bright();
@@ -546,7 +587,7 @@ private:
     std::unordered_map<std::uint32_t, SpawnState> spawns_;
     std::unordered_set<std::uint32_t> drawn_;
     std::unordered_map<std::uint32_t, ActorDraw> last_draws_; // the spawns drawn last frame, for spawn_pose
-    std::unordered_map<std::uint32_t, glm::mat4> current_render_transforms_;
+    std::unordered_map<std::uint32_t, glm::mat4> undrawn_transforms_; // current poses absent from last_draws_
     std::uint64_t current_render_frame_ = 0;
     // drawn_bone's poses of last_draws_, by spawn. An entry is marked stale when its spawn's last_draws_ entry is
     // written, and keeps its storage for the next pose.

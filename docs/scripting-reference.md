@@ -808,7 +808,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 |---|---|
 | `hooks{name = fn, ...}` | answers the core's questions (below) |
 | `set_active(on)` | the hooks, switches and vitals apply only while active (the default). Turn it off until the script has seen its server |
-| `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure` (as [`HAILSTONE_FLAG_*`](#constants)) |
+| `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure`, `block_fast_camp` (as [`HAILSTONE_FLAG_*`](#constants); `block_fast_camp` is `BLOCK_CLIENT_FAST_CAMP`) |
 | `set_player_classes(mask)` | the player's classes, bit c-1 for class c (multiclass) |
 | `set_character_classes(name, mask)` | a character's classes at character select; 0 removes them |
 | `set_class_name(class_id, name [, short_name])` | the server's name for a player class (1-16) and its short name ("Vanguard", "VAN"), shown wherever the client names the class (display only); nil or `""` the stock one. At most 32 and 4 bytes, no control characters, else an error. Dropped when the script stops, loses `extend` or the session leaves the server; the latest caller wins ([plugins.md "Class names"](plugins.md#class-names)) |
@@ -1079,7 +1079,7 @@ rectangle (`u0, v0, u1, v1`).
 | PopStyleVar | ([n=1]) → — | Pops no more than the window's code pushed |
 | PushStyleVars | ({idx,x,y\|false, …}) → n | |
 | GetStyleAlpha | () → number | The style's opacity now, a disabled scope's included |
-| PushFont | ([fontIndex=3]) → — | EQ UI font 1..6 |
+| PushFont | ([fontIndex=3 [, px]]) → — | EQ UI font 1..6; px (Hailstone): its face at px pixels at UI scale 1, 4 to 64 |
 | PushChatFont | ([index=2]) → — | Chat font 0..10. Pop with PopFont |
 | PopFont | () → — | Pops no more than the window's code pushed |
 | ChatFontSize | ([index=2]) → px | |
@@ -1146,7 +1146,7 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 | AltCurrencies | ([showMissing]) → {{name, count, icon, maxStack}} | Alternate currencies in the InventoryWindow list's order | — |
 | UiTexture | (file) → tex, w, h \| nil | Texture from uifiles/default | — |
 | UiAnimation | (name) → tex, u0, v0, u1, v1, w, h \| nil | First frame of a named installed XML animation, with its authored dimensions | — |
-| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua) | — |
+| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua). `fast_camp_blocked` (read only) is 1 while the server's rules (`[camping] client_fast_camp = off`) or an add-on's `block_fast_camp` turn Fast Camp off; `fast_camp` then reads 0 and SetOption leaves the saved choice alone | — |
 | SetOption | (name, int) → — | Change, apply and save a client option | commands |
 | OptionChoices | (name) → {string} | Choices the client lists for an option (e.g. "resolution") | — |
 | PlaySoundTest | (name) → bool | Plays one of the Individual Sounds options (`own_footsteps`, `pet_footsteps`, `other_footsteps`, `open_bag`, `open_bank`, `money`, `thunder`, `equip`, `creature_ambient`, `beep`: the chosen Beep sound) once at its volume; false for another name | — |
@@ -1855,7 +1855,7 @@ so a plugin built against an older SDK keeps working. Names are copied in, cut t
 | `HAILSTONE_CAP_*` | `READ` 0x001, `COMMANDS` 0x002, `TARGET` 0x004, `ACTIONS` 0x008, `MOVE` 0x010, `CHAT` 0x020, `EVENTS` 0x040, `UI` 0x080, `PACKETS` 0x100, `EXTEND` 0x200, `LOGIN` 0x400, `NET` 0x800, `WEB` 0x1000 |
 | `GAMESTATE_*` | `PRECHARSELECT` -1, `CHARSELECT` 1, `CHARCREATE` 2, `INGAME` 5, `LOGGINGIN` 253, `UNLOADING` 255 |
 | `HAILSTONE_STREAM_*`, `HAILSTONE_IN` / `_OUT` | `WORLD` 0, `ZONE` 1; `IN` 0 (from the server), `OUT` 1 |
-| `HAILSTONE_FLAG_*` | `WIDE_ITEM_LINKS` 0x01, `ITEMS_ANY_CLASS` 0x02, `HIDE_ANY_CLASS` 0x04, `AA_ANY_LEVEL` 0x08, `AA_TRAIN_ALL` 0x10, `AUGMENT_CLASSES` 0x20, `RESEARCH_CLASSES` 0x40, `FOCUS_CLASSES` 0x80, `BACKSTAB_EITHER_HAND` 0x100, `SOLO_ADVENTURE` 0x200 |
+| `HAILSTONE_FLAG_*` | `WIDE_ITEM_LINKS` 0x01, `ITEMS_ANY_CLASS` 0x02, `HIDE_ANY_CLASS` 0x04, `AA_ANY_LEVEL` 0x08, `AA_TRAIN_ALL` 0x10, `AUGMENT_CLASSES` 0x20, `RESEARCH_CLASSES` 0x40, `FOCUS_CLASSES` 0x80, `BACKSTAB_EITHER_HAND` 0x100, `SOLO_ADVENTURE` 0x200, `BLOCK_CLIENT_FAST_CAMP` 0x400 |
 | `HAILSTONE_VITAL_*` | `MAX_HP` 0x01, `CUR_HP` 0x02, `MAX_MANA` 0x04, `CUR_MANA` 0x08, `MAX_ENDURANCE` 0x10, `CUR_ENDURANCE` 0x20 |
 | `HAILSTONE_SLOT_CURSOR` | 33 |
 | `HAILSTONE_TCP_MAX` | 8 |

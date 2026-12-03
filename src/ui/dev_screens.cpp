@@ -16,6 +16,7 @@
 #include <imgui_stdlib.h>
 
 #include "core/ascii_case.h"
+#include "core/character_copy.h"
 #include "core/config.h"
 #include "core/wipe.h"
 #include "game/chat_windows.h"
@@ -1213,6 +1214,8 @@ void select_profile(LoginView& view, int index) {
     box.selected = box.sets.sets.empty() ? -1 : 0;
     for (std::size_t i = 0; i < box.sets.sets.size(); ++i)
         if (iequals(box.sets.sets[i].name, box.sets.last)) box.selected = static_cast<int>(i);
+    // the last copy of a character's settings can still be undone after a restart
+    if (!p.id.empty()) box.copy_backup = describe_copy_backup(last_copy_backup(copy_backups_dir(p.id, view.servers_dir)));
     view.box = std::move(box);
 }
 

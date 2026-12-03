@@ -310,7 +310,7 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     prepared_.clear();
     prepared_ids_.clear();
     last_draws_.clear();
-    current_render_transforms_.clear();
+    undrawn_transforms_.clear();
     current_render_frame_ = 0;
     bone_cache_.clear();
     return kept;
@@ -524,9 +524,15 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
         pp.rough = {m.frames.front(), false, TextureUse::Data, assets::TextureMap::Roughness};
         const bool lava = actor_lava_surface(m.eqg_shader); // Lava2 too, as material_state keeps its layers' alpha
         const bool banner = m.banner_base_tint != 0;
-        part.native_surface = has_actor_surface(m.effect) || m.eqg_shader == assets::EqgShader::WaterFall || lava || banner;
+        part.native_surface = has_actor_surface(m.effect) || m.eqg_shader == assets::EqgShader::WaterFall || lava ||
+                              banner || m.animation || m.additive_by_alpha;
         if (part.native_surface) {
             part.surface = actor_surface(m.effect, 0, 0);
+            if (m.animation) {
+                part.surface.slots.z |= kActorSurfaceAnimated;
+                part.animation = m.animation;
+            }
+            if (m.additive_by_alpha) part.surface.slots.z |= kActorSurfaceAlphaAdd;
             pp.packed_normal = m.effect.packed_normal;
             pp.glow = m.effect.glow;
             if (!m.effect.normal_map.empty())
@@ -616,6 +622,7 @@ const ActorRenderer::GpuModel* ActorRenderer::install(const assets::CharacterMes
         g.parts.push_back(part);
     }
     std::stable_sort(g.parts.begin(), g.parts.end(), [](const Part& a, const Part& b) { return a.pass < b.pass; });
+    g.pass_offsets = pass_offsets_of(g.parts);
     g.used = true;
     g.last_frame = vk_.frames_begun();
     g.last_ms = now_ms_;
@@ -1005,9 +1012,21 @@ bool ActorRenderer::drawn_transform(std::uint32_t id, glm::mat4& world) const {
 }
 
 bool ActorRenderer::current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const {
-    if (!frame || frame != current_render_frame_ || frame != vk_.frames_begun()) return false;
-    const auto it = current_render_transforms_.find(id);
-    if (it == current_render_transforms_.end()) return false;
+    return render_attempt_transform(last_draws_, undrawn_transforms_, current_render_frame_, vk_.frames_begun(), id,
+                                    frame, world);
+}
+
+bool ActorRenderer::render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                             const std::unordered_map<std::uint32_t, glm::mat4>& undrawn,
+                                             std::uint64_t prepared_frame, std::uint64_t frames_begun,
+                                             std::uint32_t id, std::uint64_t frame, glm::mat4& world) {
+    if (!frame || frame != prepared_frame || frame != frames_begun) return false;
+    if (const auto it = drawn.find(id); it != drawn.end() && it->second.model) {
+        world = instance_matrix(it->second);
+        return true;
+    }
+    const auto it = undrawn.find(id);
+    if (it == undrawn.end()) return false;
     world = it->second;
     return true;
 }
@@ -1183,6 +1202,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     stats_.draws = 0;
     stats_.unposed = 0;
     prepared_.assign(actors.size(), Prepared{});
+    seen_view_.reset();
     // Upload new models first: that may add textures, and the descriptor
     // sets must be complete before they are bound.
     for (std::size_t i = 0; i < actors.size(); ++i)
@@ -1286,7 +1306,13 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
                 lighting_data_.resize(sizeof(SceneLighting) + surfaces_used * sizeof(ActorSurface));
                 std::size_t at = start;
                 for (const auto& part : prepared.gpu->parts) {
-                    std::memcpy(lighting_data_.data() + at, &part.surface, sizeof(ActorSurface));
+                    if (part.animation) {
+                        ActorSurface now = part.surface;
+                        animate_actor_surface(now, *part.animation, texture_time_ms_);
+                        std::memcpy(lighting_data_.data() + at, &now, sizeof(ActorSurface));
+                    } else {
+                        std::memcpy(lighting_data_.data() + at, &part.surface, sizeof(ActorSurface));
+                    }
                     at += sizeof(ActorSurface);
                 }
             } else if (!surface_capacity_reported_) {
@@ -1403,21 +1429,24 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
     bool bound_set = false;
     int bound_pipeline = -1;
     // Only what can show in this view (posed for a shadow is not seen), tested once for the passes.
-    const Frustum frustum = frustum_from(view_proj);
-    seen_.assign(prepared_.size(), 0);
-    for (std::size_t i = 0; i < prepared_.size(); ++i)
-        seen_[i] = prepared_[i].gpu && box_in_frustum(frustum, sphere_box(prepared_[i].center, prepared_[i].radius));
+    if (!seen_view_ || *seen_view_ != view_proj) {
+        seen_view_ = view_proj;
+        const Frustum frustum = frustum_from(view_proj);
+        seen_.resize(prepared_.size());
+        for (std::size_t i = 0; i < prepared_.size(); ++i)
+            seen_[i] = prepared_[i].gpu && box_in_frustum(frustum, sphere_box(prepared_[i].center, prepared_[i].radius));
+    }
     // The dynamic states set only when they change (unknown on entry: another renderer set them last).
     int cull = -1, front = -1;
     for (int pass = first_pass; pass < end_pass; ++pass) {
         for (std::size_t i = 0; i < prepared_.size(); ++i) {
             if (!seen_[i]) continue;
             const Prepared& p = prepared_[i];
+            static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
+            const auto [first_part, end_part] = pass_part_range(p.gpu->pass_offsets, pass, p.alpha < 1.0f);
             bool any = false;
-            for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            for (std::size_t part_index = first_part; part_index < end_part; ++part_index) {
                 const auto& part = p.gpu->parts[part_index];
-                const Pass draw_pass = p.alpha < 1.0f && part.pass == Pass::Opaque ? Pass::Blended : part.pass;
-                if (static_cast<int>(draw_pass) != pass) continue;
                 if (!bound_set) {
                     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
@@ -1523,12 +1552,23 @@ const std::unordered_set<std::uint32_t>& ActorRenderer::draw_prepared(const Fram
     return drawn_;
 }
 
+bool ActorRenderer::undrawn_transform(const game::Spawn& spawn, const assets::CharacterModel* model,
+                                      const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                      const game::HeightTables* tables, glm::mat4& world) {
+    if (!model) return false;
+    ActorDraw pose = render_pose(spawn, *model, tables);
+    if (const auto mount = spawn.mount_id ? drawn.find(spawn.mount_id) : drawn.end(); mount != drawn.end())
+        seat_rider(mount->second, pose, tables);
+    world = instance_matrix(pose);
+    return true;
+}
+
 void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    bool defer_lighting) {
     drawn_.clear();
     last_draws_.clear();
-    current_render_transforms_.clear();
+    undrawn_transforms_.clear();
     current_render_frame_ = vk_.frames_begun();
     last_spawn_poses_.clear();
     empty_ids_.clear();
@@ -1544,27 +1584,30 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         for (auto& [id, d] : dresser_->take()) ready_.insert_or_assign(id, std::move(d));
     core::WorkBudget budget(build_budget_ms_);
     using Ms = std::chrono::duration<double, std::milli>;
-    std::vector<ActorDraw> draws;
-    std::vector<std::uint32_t> ids;
+    spawn_draws_.clear();
+    prepared_ids_.clear();
     dt = std::clamp(dt, 0.0f, 0.25f);
     clock_ += dt;
     now_ms_ = static_cast<std::uint32_t>(clock_ * 1000.0) + 1;
     // Mounts before their riders: a rider is drawn on its mount's pose of this frame.
-    std::vector<std::uint32_t> order;
-    order.reserve(world.spawns.size());
-    for (const auto& [id, s] : world.spawns)
-        if (!s.mount_id) order.push_back(id);
-    for (const auto& [id, s] : world.spawns)
-        if (s.mount_id) order.push_back(id);
-    for (std::uint32_t id : order) {
-        const game::Spawn& s = world.spawns.at(id);
+    spawn_order_.clear();
+    rider_order_.clear();
+    spawn_order_.reserve(world.spawns.size());
+    for (const auto& entry : world.spawns) {
+        auto& order = entry.second.mount_id ? rider_order_ : spawn_order_;
+        order.push_back(&entry);
+    }
+    spawn_order_.insert(spawn_order_.end(), rider_order_.begin(), rider_order_.end());
+    for (const auto* entry : spawn_order_) {
+        const auto& [id, s] = *entry;
         auto actor = choose_model(s);
-        if (actor.model) {
-            ActorDraw pose = render_pose(s, *actor.model, world.height_tables.get());
-            if (const auto mount = last_draws_.find(s.mount_id); s.mount_id && mount != last_draws_.end())
-                seat_rider(mount->second, pose, world.height_tables.get());
-            current_render_transforms_[id] = instance_matrix(pose);
-        }
+        // Visible models already have their final pose in last_draws_. Keep a separate pose only
+        // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
+        const auto remember_undrawn = [&] {
+            glm::mat4 kept;
+            if (undrawn_transform(s, actor.model.get(), last_draws_, world.height_tables.get(), kept))
+                undrawn_transforms_[id] = kept;
+        };
         // A spawn hidden on purpose (the player in first person, a market-hidden one) keeps its state, and so the
         // look it wears: evict_idle_looks frees only looks no state holds, so it is drawn again in that look at once.
         // Otherwise it is as if it were gone: its dressing is dropped and it comes back as a new state.
@@ -1575,10 +1618,12 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             ready_.erase(id);
         };
         if (id == hide_id) {
+            remember_undrawn();
             keep();
             continue;
         }
         if (hidden_ && hidden_->contains(id)) {
+            remember_undrawn();
             keep();
             empty_ids_.push_back(id);
             continue;
@@ -1589,7 +1634,10 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         const game::SpawnDraw what =
             game::spawn_draw(actor.actor, actor.model != nullptr, glm::distance(pos, camera_pos), actor_clip_);
         if (what == game::SpawnDraw::Empty || what == game::SpawnDraw::Clipped) empty_ids_.push_back(id);
-        if (what != game::SpawnDraw::Model) continue;
+        if (what != game::SpawnDraw::Model) {
+            remember_undrawn();
+            continue;
+        }
         const auto& model = actor.model;
         float heading = s.display_valid ? s.display_heading : s.heading;
         float scale = s.heights.model_scale; // the actor's scale: SetHeights' +0x31c (game/spawn_heights.h)
@@ -1882,13 +1930,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             if (md != last_draws_.end()) seat_rider(md->second, a, world.height_tables.get());
         }
         a.motion_key = std::uint64_t{id} + 1;
-        draws.push_back(a);
-        ids.push_back(id);
+        spawn_draws_.push_back(a);
+        prepared_ids_.push_back(id);
         last_draws_[id] = a;
-        current_render_transforms_[id] = instance_matrix(a);
         if (auto cached = bone_cache_.find(id); cached != bone_cache_.end()) cached->second.valid = false;
         last_spawn_poses_[id] = {pos, heading};
     }
+    spawn_order_.clear();
+    rider_order_.clear();
     // drawn_bone's poses of spawns no longer drawn are dropped once every kBoneCacheSweepMs, not each frame: such an
     // entry is never read meanwhile (drawn_bone asks last_draws_ first, and drawing the spawn again marks it stale).
     if (static_cast<std::uint32_t>(now_ms_ - last_bone_sweep_ms_) >= kBoneCacheSweepMs) {
@@ -1903,14 +1952,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         return true;
     });
     evict_idle_looks();
-    prepare(frame, draws, upload, defer_lighting);
+    prepare(frame, spawn_draws_, upload, defer_lighting);
+    spawn_draws_.clear();
     if (stats_.dressed)
         log::debug("dressed {} spawns in {:.2f} ms, uploaded in {:.2f} ms ({} meshes on the GPU, {} waiting)",
                    stats_.dressed, stats_.dress_ms, stats_.upload_ms, models_.size(), stats_.undressed);
     // Inside "actors prepare_spawns": what of it was new appearances, and their upload.
     if (stats_.dress_ms > 0.0) core::frame_sections::add("actors new appearances", static_cast<float>(stats_.dress_ms));
     if (stats_.upload_ms > 0.0) core::frame_sections::add("actors upload", static_cast<float>(stats_.upload_ms));
-    prepared_ids_ = std::move(ids);
 }
 
 std::optional<bool> ActorRenderer::jump_animation_playing(std::uint32_t id) const {

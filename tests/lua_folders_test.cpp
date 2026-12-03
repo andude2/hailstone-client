@@ -71,6 +71,357 @@ std::string run_in(hailstone::ui::lua::LuaUi& lua, const char* tag, const std::s
 }
 } // namespace
 
+TEST_CASE("Lua UI: reusable library code preserves fresh dofile state, edits and folder scope") {
+    using hailstone::ui::lua::LuaUi;
+    hailstone::test::ScratchDir scratch("lua_reusable_library_test");
+    const auto pack = scratch.path() / "pack", plug = scratch.path() / "plug";
+    fs::create_directories(pack / "lib");
+    fs::create_directories(plug / "lib");
+    const auto source = pack / "lib" / "theme.lua";
+    std::string code = "if false then\n";
+    for (int i = 0; i < 100; ++i) code += "do local f = function() return 0 end end\n";
+    code += "end\n"
+            "local assert = assert\n"
+            "assert(select('#', ...) == 0)\n"
+            "local n = 0\n"
+            "_ENV = {value = 'first'}\n"
+            "return function(new)\n"
+            "    n = n + 1\n"
+            "    if new then value = new end\n"
+            "    return value, n\n"
+            "end, nil, 'end'\n";
+    std::ofstream(source) << code;
+    std::ofstream(pack / "lib" / "uncached.lua") << code;
+    std::ofstream(plug / "plug.lua") << "local f = dofile('lib/theme.lua'); imported = f()\n";
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        LuaUi lua(pack, scratch.path() / "ui.txt");
+        lua_State* L = lua.state();
+        auto run = [&](const char* test) {
+            const int result = luaL_dostring(L, test);
+            INFO((result == LUA_OK ? "" : lua_tostring(L, -1)));
+            CHECK(result == LUA_OK);
+            lua_settop(L, 0);
+        };
+        run(R"lua(
+            local empty, tail
+            a, empty, tail = dofile('lib/theme.lua')
+            assert(empty == nil and tail == 'end' and select('#', dofile('lib/theme.lua')) == 3)
+            local b = dofile('lib/theme.lua')
+            local value, n = a('private')
+            assert(value == 'private' and n == 1)
+            value, n = b()
+            assert(value == 'first' and n == 1)
+            value, n = a()
+            assert(value == 'private' and n == 2 and _G.value == nil)
+            function load_many(path) for i = 1, 20 do dofile(path) end end
+            load_many('lib/uncached.lua')
+        )lua");
+        auto allocated = [&](const char* path) {
+            const auto before = lua.allocated_bytes();
+            lua_getglobal(L, "load_many");
+            lua_pushstring(L, path);
+            const int result = lua_pcall(L, 1, 0, 0);
+            INFO((result == LUA_OK ? "" : lua_tostring(L, -1)));
+            CHECK(result == LUA_OK);
+            lua_settop(L, 0);
+            return lua.allocated_bytes() - before;
+        };
+        CHECK(allocated("lib/theme.lua") * 4 < allocated("lib/uncached.lua"));
+
+        const auto written = fs::last_write_time(source);
+        code.replace(code.find("'first'"), 7, "'later'");
+        std::ofstream(source) << code;
+        fs::last_write_time(source, written);
+        run("local b = dofile('lib/theme.lua'); assert(b() == 'later' and a() == 'private')");
+
+        lua.set_folders({{"plug", plug}});
+        ImGui::GetIO().DisplaySize = ImVec2(800, 600);
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        lua.frame(false);
+        ImGui::Render();
+        CHECK(folder_global(lua, "plug", "imported") == "later");
+        std::ofstream(plug / "lib" / "theme.lua") << "return 'override'\n";
+        CHECK(run_in(lua, "plug", "return dofile('lib/theme.lua')") == "override");
+        run("local b = dofile('lib/theme.lua'); assert(b() == 'later')");
+
+        std::ofstream(source, std::ios::binary) << "\xef\xbb\xbf#!/usr/bin/env lua\nreturn 'edited'\n";
+        run("assert(dofile('lib/theme.lua') == 'edited')");
+        // Compiled inside the maker, a library keeps its own line numbers, and one ending in a comment still loads.
+        std::ofstream(source) << "local x = 1\nerror('boom')\n";
+        run("local ok, err = pcall(dofile, 'lib/theme.lua'); assert(not ok and err:find('theme.lua:2: boom', 1, true))");
+        std::ofstream(source) << "return 'commented' -- no newline";
+        run("assert(dofile('lib/theme.lua') == 'commented')");
+        std::ofstream(source) << "return )\n";
+        run("local ok, err = pcall(dofile, 'lib/theme.lua'); assert(not ok and err:find('theme.lua:1:', 1, true))");
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Lua UI: managed frame registration, ownership, profiles, and source retirement") {
+    using hailstone::ui::lua::LuaUi;
+    hailstone::test::ScratchDir scratch("lua_managed_frame_test");
+    const auto pack = scratch.path() / "pack", raid = scratch.path() / "raid", alt = scratch.path() / "alt";
+    for (const auto& dir : {pack, raid, alt}) fs::create_directories(dir);
+    const auto source = raid / "raid.lua";
+    const char* raid_script = R"lua(
+        assert(ui.managed_frame_register('roster', {
+            title = 'Raid Roster', kind = 'raid', resources = {'health', 'mana', 'endurance', 'totHealth'},
+            options = {
+                {key='group-labels', label='Group labels', kind='toggle', value=true},
+                {key='columns', label='Columns', kind='integer', low=1, high=12, value=4},
+                {key='sort', label='Member sort', kind='choice', options={'Group', 'Name'}, value='Group'},
+                {key='accent', label='Accent', kind='color', value='#2020FFFF'},
+            },
+        }))
+        raw_blocked = ui.GetSetting('hud.unitFrames.managed.' .. ui.managed_frames()[1].key) == nil
+        raw_write_blocked = not ui.SetSetting('hud.unitFrames.managed.' .. ui.managed_frames()[1].key, 'fake')
+        assert(not ui.managed_frame_register('roster', {title='Duplicate', kind='unit'}))
+        assert(not ui.managed_frame_register('invalid\nkey', {title='New', kind='unit'}))
+        assert(not ui.managed_frame_register('invalid', {title='New', kind='unknown'}))
+        assert(not ui.managed_frame_register('invalid', {title='New', kind='unit', resources={'health', 'health'}}))
+        assert(not ui.managed_frame_register('invalid', {title='New', kind='unit', resources={'health', 'rage'}}))
+        assert(not ui.managed_frame_register('invalid', {title='New', kind='unit', resources={'Health'}}))
+        assert(not ui.managed_frame_register('invalid', {title='New', kind='unit', options={
+            {key='columns', label='Columns', kind='integer', low=1, high=8, value=9},
+        }}))
+    )lua";
+    std::ofstream(source) << raid_script;
+    std::ofstream(alt / "alt.lua") << R"lua(
+        assert(ui.managed_frame_register('roster', {title='Alternate Roster', kind='list', follow_presets=false}))
+    )lua";
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    const auto shared = scratch.path() / "ui.txt", profile = scratch.path() / "char.txt";
+    const auto other_profile = scratch.path() / "other.txt";
+    const std::vector<LuaUi::Folder> both{{"plugin:raid", raid}, {"script:alt", alt}};
+    auto load = [&](LuaUi& lua) {
+        ImGui::GetIO().DisplaySize = ImVec2(800, 600);
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        lua.frame(false);
+        ImGui::Render();
+    };
+    auto check_pack = [](LuaUi& lua, const char* code) {
+        lua_State* L = lua.state();
+        const auto status = luaL_dostring(L, code);
+        const std::string error = status == LUA_OK ? "" : lua_tostring(L, -1);
+        INFO(error);
+        CHECK(status == LUA_OK);
+        lua_settop(L, 0);
+    };
+
+    {
+        LuaUi lua(pack, shared);
+        lua.set_character_settings(profile);
+        lua.set_folders(both);
+        load(lua);
+        check_pack(lua, R"lua(
+            local list = ui.managed_frames()
+            assert(#list == 2)
+            local raid, alt = list[1], list[2]
+            raid_key, alt_key = raid.key, alt.key
+            assert(raid.id == alt.id and raid_key ~= alt_key)
+            assert(raid.owner == 'plugin:raid' and alt.owner == 'script:alt')
+            assert(raid.title == 'Raid Roster' and raid.kind == 'raid' and raid.follow_presets)
+            assert(raid.resources[3] == 'endurance' and raid.resources[4] == 'totHealth' and alt.follow_presets == false)
+            assert(raid.options[1].value == true and raid.options[2].high == 12)
+            assert(raid.options[3].options[2] == 'Name' and raid.options[4].value == '#2020FFFF')
+            assert(next(ui.managed_frame_settings(raid_key)) == nil)
+            assert(ui.managed_frame_settings('roster') == nil)
+            assert(not ui.managed_frame_register('oops', {title='Pack', kind='unit'}))
+            assert(ui.managed_frame_set_settings(raid_key, {
+                width=214, opacity=0.85, preset='Class Blocks', ['health.color']='#556677',
+                ['extra.group-labels']=false, ['extra.columns']=7, ['extra.sort']='Name',
+                ['extra.accent']='#336699CC', ['label.format']='A "name" \\ B',
+            }))
+            assert(not ui.managed_frame_set_settings(raid_key, {['extra.columns']=13}))
+            assert(not ui.managed_frame_set_settings(raid_key, {['extra.sort']='Unknown'}))
+            assert(not ui.managed_frame_set_settings(raid_key, {['extra.unknown']=true}))
+            assert(not ui.managed_frame_set_settings(raid_key, {width=0/0}))
+            assert(not ui.managed_frame_set_settings(raid_key, {['width\n']=50}))
+            assert(not ui.managed_frame_set_settings(raid_key, {preset='a\r b'}))
+            assert(not ui.managed_frame_set_settings(raid_key, {width={}}))
+            local oversized = {}
+            for i = 1, 257 do oversized['field' .. i] = true end
+            assert(not ui.managed_frame_set_settings(raid_key, oversized))
+            assert(next(ui.managed_frame_settings(alt_key)) == nil)
+            assert(ui.managed_frame_publish_rect('Player', -10, 20.5, 210, 60))
+            assert(not ui.managed_frame_publish_rect('Player', 0/0, 20, 100, 100))
+            assert(not ui.managed_frame_publish_rect('Player', 10, math.huge, 100, 100))
+            assert(not ui.managed_frame_publish_rect('Player', 10, 20, 0, 100))
+            assert(not ui.managed_frame_publish_rect('Player', 10, 20, 100, -1))
+            assert(not ui.managed_frame_publish_rect('Player', 1e308, 0, 1e308, 100))
+            assert(not ui.managed_frame_publish_rect('Player', 10, 20, '100', 100))
+            assert(not ui.managed_frame_publish_rect(raid_key, 10, 20, 100, 100))
+            assert(not ui.managed_frame_publish_rect('Not registered', 10, 20, 100, 100))
+            local x, y, w, h = ui.managed_frame_rect('Player')
+            assert(x == -10 and y == 20.5 and w == 210 and h == 60)
+            assert(ui.managed_frame_rect(raid_key) == nil)
+        )lua");
+
+        CHECK(folder_global(lua, "plugin:raid", "raw_blocked") == "true");
+        CHECK(folder_global(lua, "plugin:raid", "raw_write_blocked") == "true");
+        CHECK(run_in(lua, "plugin:raid", R"lua(
+            local own = ui.managed_frames()
+            local active = ui.managed_frame_settings('roster')
+            local registration, settings = ui.managed_frame_revision('roster')
+            assert(type(registration) == 'number' and type(settings) == 'number')
+            assert(ui.managed_frame_revision('missing') == nil)
+            assert(ui.managed_frame_revision(own[1].key) == nil)
+            assert(ui.managed_frame_publish_rect('roster', 40, 100, 340, 210))
+            assert(not ui.managed_frame_publish_rect(raid_key, 10, 20, 100, 100))
+            assert(ui.managed_frame_rect('roster') == 40 and ui.managed_frame_rect('Player') == -10)
+            return #own == 1 and own[1].owner == 'plugin:raid' and active.width == 214
+                and active.opacity == .85 and active.preset == 'Class Blocks' and active['extra.columns'] == 7
+                and active['extra.group-labels'] == false and active['extra.accent'] == '#336699CC'
+                and active['label.format'] == 'A "name" \\ B'
+        )lua") == "true");
+        CHECK(run_in(lua, "script:alt", R"lua(
+            local own = ui.managed_frames()
+            assert(not ui.managed_frame_publish_rect('Player', 10, 20, 100, 100))
+            assert(not ui.managed_frame_publish_rect(raid_key, 10, 20, 100, 100))
+            assert(not ui.managed_frame_publish_rect('unknown', 10, 20, 100, 100))
+            assert(ui.managed_frame_publish_rect('roster', 70, 200, 500, 500))
+            local x, y, w, h = ui.managed_frame_rect(raid_key)
+            assert(x == 40 and y == 100 and w == 340 and h == 210)
+            assert(ui.managed_frame_rect('roster') == 70)
+            return #own == 1 and own[1].owner == 'script:alt' and next(ui.managed_frame_settings('roster')) == nil
+                and ui.managed_frame_settings(raid_key) == nil and not ui.managed_frame_set_settings(raid_key, {width=1})
+                and not ui.managed_frame_unregister(raid_key)
+        )lua") == "true");
+
+        load(lua);
+        check_pack(lua, R"lua(
+            assert(ui.managed_frame_rect('Player') == -10)
+            assert(ui.managed_frame_rect(raid_key) == 40 and ui.managed_frame_rect(alt_key) == 70)
+        )lua");
+        load(lua);
+        check_pack(lua, R"lua(
+            assert(ui.managed_frame_rect('Player') == nil)
+            assert(ui.managed_frame_rect(raid_key) == nil and ui.managed_frame_rect(alt_key) == nil)
+        )lua");
+
+        const auto snapshot = lua.capture_layout_profile_settings();
+        check_pack(lua, "registry_before, settings_before = ui.managed_frame_revision()");
+        lua.set_character_settings(other_profile);
+        check_pack(lua, R"lua(
+            local registry, settings = ui.managed_frame_revision()
+            assert(registry == registry_before and settings ~= settings_before)
+            assert(next(ui.managed_frame_settings(raid_key)) == nil)
+        )lua");
+        REQUIRE(lua.apply_layout_profile_settings(snapshot));
+        check_pack(lua, "assert(ui.managed_frame_settings(raid_key).width == 214)");
+        check_pack(lua, "assert(ui.managed_frame_set_settings(raid_key, nil)); assert(next(ui.managed_frame_settings(raid_key)) == nil)");
+        lua.set_character_settings(profile);
+        check_pack(lua, "assert(ui.managed_frame_settings(raid_key).width == 214)");
+        // The host keeps the decoded settings between calls: each call still gives a table of its own, and a set (or
+        // any other setting written) is seen by the next read.
+        check_pack(lua, R"lua(
+            local first = ui.managed_frame_settings(raid_key)
+            first.width = 1
+            local again = ui.managed_frame_settings(raid_key)
+            assert(again ~= first and again.width == 214, 'a fresh table')
+            assert(ui.managed_frame_set_settings(raid_key, {width=230, preset='Class Blocks'}))
+            assert(ui.managed_frame_settings(raid_key).width == 230, 'the set is seen')
+            assert(ui.managed_frame_set_settings(raid_key, {
+                width=214, opacity=0.85, preset='Class Blocks', ['health.color']='#556677',
+                ['extra.group-labels']=false, ['extra.columns']=7, ['extra.sort']='Name',
+                ['extra.accent']='#336699CC', ['label.format']='A "name" \\ B',
+            }))
+            assert(ui.managed_frame_settings(raid_key)['extra.columns'] == 7, 'the second set is seen')
+        )lua");
+
+        CHECK(run_in(lua, "script:alt", R"lua(
+            assert(ui.managed_frame_publish_rect('roster', 70, 200, 500, 500))
+            return ui.managed_frame_unregister('roster')
+        )lua") == "true");
+        check_pack(lua, R"lua(
+            assert(ui.managed_frame_revision() ~= registry_before)
+            assert(#ui.managed_frames() == 1 and ui.managed_frame_settings(alt_key) == nil)
+            assert(ui.managed_frame_rect(alt_key) == nil)
+        )lua");
+
+        const auto written = fs::last_write_time(source);
+        std::ofstream(source) << R"lua(
+            assert(ui.managed_frame_register('roster', {title='Wrong', kind='unit'}))
+            assert(ui.managed_frame_publish_rect('roster', 40, 100, 340, 210))
+            error('failed reload')
+        )lua";
+        fs::last_write_time(source, written + std::chrono::seconds(2));
+        lua.set_folders({both[0]});
+        load(lua);
+        check_pack(lua, R"lua(
+            assert(#ui.managed_frames() == 0 and ui.managed_frame_settings(raid_key) == nil)
+            assert(ui.managed_frame_rect(raid_key) == nil)
+        )lua");
+
+        std::ofstream(source) << raid_script;
+        fs::last_write_time(source, written + std::chrono::seconds(4));
+        lua.set_folders(both);
+        load(lua);
+        check_pack(lua, "assert(#ui.managed_frames() == 2 and ui.managed_frame_settings(raid_key).width == 214)");
+        CHECK(run_in(lua, "plugin:raid", "return ui.managed_frame_publish_rect('roster', 40, 100, 340, 210)") == "true");
+        check_pack(lua, "assert(ui.managed_frame_rect(raid_key) == 40)");
+        lua.set_folders({both[1]});
+        check_pack(lua, R"lua(
+            assert(#ui.managed_frames() == 1 and ui.managed_frame_settings(raid_key) == nil)
+            assert(ui.managed_frame_rect(raid_key) == nil)
+        )lua");
+    }
+    {
+        const auto modern = fs::path(HAILSTONE_SOURCE_DIR) / "ui" / "modern";
+        LuaUi reopened(pack, shared, {modern});
+        reopened.set_entry_scripts({"test-entry.lua"});
+        reopened.set_character_settings(profile);
+        reopened.set_folders(both);
+        load(reopened);
+        CHECK(folder_global(reopened, "plugin:raid", "raw_blocked") == "true");
+        check_pack(reopened, R"lua(
+            local list = ui.managed_frames()
+            assert(#list == 2 and ui.managed_frame_settings(list[1].key).preset == 'Class Blocks')
+        )lua");
+        check_pack(reopened, R"lua(
+            local uf = dofile('lib/unit_frames.lua')
+            local list = ui.managed_frames()
+            local raid, alt = list[1].key, list[2].key
+            assert(#uf.Frames() == 7 and uf.Kind('Raid') == nil)
+            assert(uf.Kind(raid) == 'raid' and uf.Label(raid) == 'Raid Roster')
+            assert(uf.Style('Player') == 'Hailstone Default')
+            uf.BeginDraft()
+            assert(uf.StagePreset('Player', 'Aura Rail', true))
+            assert(uf.EditDraft(raid, 'extra.columns', 6))
+            assert(uf.EditDraft(raid, 'extra.accent', '#3344CC88'))
+            assert(ui.managed_frame_settings(raid).preset == 'Class Blocks')
+            assert(uf.ApplyDraft())
+            for _, id in ipairs({'Player', 'Target', 'Party', 'Cast', 'Extended Targets'}) do
+                assert(uf.Preset(id) == 'Aura Rail', id)
+            end
+            assert(ui.managed_frame_settings(raid).preset == 'Aura Rail')
+            assert(ui.managed_frame_settings(raid)['extra.columns'] == 6)
+            assert(ui.managed_frame_settings(raid)['extra.accent'] == '#3344cc88')
+            assert(next(ui.managed_frame_settings(alt)) == nil)
+        )lua");
+        CHECK(reopened.run_for_test("plugin:raid", R"lua(
+            local view = ui.managed_frame_settings('roster')
+            return view and view['extra.columns'] == 6 and view['extra.accent'] == '#3344cc88'
+        )lua") == "true");
+        reopened.set_folders({both[1]});
+        check_pack(reopened, R"lua(
+            local uf = modern.unitFrames
+            assert(#uf.Frames() == 6)
+            for _, key in ipairs(uf.Frames()) do assert(uf.Kind(key) ~= 'raid') end
+        )lua");
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Lua UI: a plugin's folder of windows, its own dofile root, gone with the folder") {
     hailstone::test::ScratchDir scratch("lua_folders_test");
     const fs::path pack = scratch.path() / "pack", plug = scratch.path() / "plug" / "ui" / "pack";
@@ -171,6 +522,22 @@ TEST_CASE("Lua UI: a plugin's window covers the pack's of the same name; ui.base
         lua.set_folders({{"plug", plug}, {"other", other}}); // a folder change rescans every folder
         reset();
         frame();
+        CHECK(folder_global(lua, "plug", "plug_draws") == "1");
+        CHECK(global(L, "pack_draws") == "nil");
+
+        // Adding a window to a listed folder, then only changing folder priority, each changes the cover.
+        std::ofstream(other / "pet.lua") << "ui.window('Pet', function() draws = (draws or 0) + 1 end)\n";
+        lua.rescan_for_test();
+        reset();
+        frame();
+        CHECK(folder_global(lua, "other", "draws") == "1");
+        CHECK(folder_global(lua, "plug", "plug_draws") == "nil");
+        CHECK(global(L, "pack_draws") == "nil");
+
+        lua.set_folders({{"other", other}, {"plug", plug}});
+        reset();
+        frame();
+        CHECK(folder_global(lua, "other", "draws") == "1");
         CHECK(folder_global(lua, "plug", "plug_draws") == "1");
         CHECK(global(L, "pack_draws") == "nil");
 

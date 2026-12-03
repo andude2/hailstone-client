@@ -146,28 +146,42 @@ bool alt_currency_select_row(UiHost& host, int row) {
 }
 
 bool alt_currency_reclaim_button(UiHost& host) {
-    // Reclaim: the cursor's item of the picked currency back into it (OP_AltCurrencyReclaim).
+    // Reclaim: every item of the picked currency the player carries back into it, as RoF2's does: one
+    // OP_AltCurrencyReclaim with the flag set, and the server takes them all (worn, general slots and bags, cursor;
+    // EQEmu Handle_OP_AltCurrencyReclaim's NukeItem). Sent while the button is enabled
+    // (Send_OP_AltCurrencyReclaim_00690820 tests it): the currency has an item, carried or not.
     const auto* a = host.conn ? host.conn->selected_alt_currency() : nullptr;
-    if (!a) return false;
+    if (!a || a->entry.item_id == 0) return false;
     host.conn->alt_currency_reclaim(a->entry.id, 0, true);
     return true;
 }
 
 bool alt_currency_create_button(UiHost& host) {
-    // Create Item: some of the picked currency out onto the cursor, at most a stack (the quantity dialog for more
-    // than one).
+    // Create Item, as the original's press (0x6905f0 with -1, from CInventoryWnd::WndNotification 0x693748): refused
+    // unless the button is enabled (the currency has an item and some is held; the cursor plays no part), else the
+    // quantity dialog always opens (0x725b00), at the button's centre, with max = start = the amount held capped at
+    // the entry's max stack (+0x14), with no floor. CQuantityWnd::Open itself closes at once with nothing sent when
+    // that max is 0 (max == min), and answers at once with 1 when it is 1 (max - min below 2) or with the Shift /
+    // Ctrl pick; game::quantity_dialog_open does the same.
     const auto* a = host.conn ? host.conn->selected_alt_currency() : nullptr;
-    if (!a || a->amount == 0) return false;
-    const std::uint32_t cid = a->entry.id;
-    const std::uint32_t max = std::min(a->amount, std::max<std::uint32_t>(1, a->entry.stack_size));
-    if (max == 1) {
-        host.conn->alt_currency_reclaim(cid, 1, false);
-        return true;
-    }
+    if (!a || a->entry.item_id == 0 || a->amount == 0) return false;
+    // GetAltCurrency (0x7d5350) and +0x14 compared signed (jle), the smaller kept.
+    const auto held = static_cast<std::int32_t>(a->amount);
+    const auto stack = static_cast<std::int32_t>(a->entry.stack_size);
     game::QuantityOpen q;
-    q.max = q.start = static_cast<std::int32_t>(max);
-    open_quantity(host, q, [&host, cid](std::int32_t v) {
-        if (host.conn && v > 0) host.conn->alt_currency_reclaim(cid, static_cast<std::uint32_t>(v), false);
+    q.max = q.start = std::min(held, stack);
+    if (const auto& r = host.click_rect; r[0] >= 0) {
+        // the button's screen rect: left + (right - left) / 2, top + (bottom - top) / 2
+        const auto l = static_cast<std::int32_t>(r[0]), t = static_cast<std::int32_t>(r[1]);
+        q.x = l + (static_cast<std::int32_t>(r[2]) - l) / 2;
+        q.y = t + (static_cast<std::int32_t>(r[3]) - t) / 2;
+    }
+    // The dialog's answer goes through 0x6905f0 again (WndNotification 0x693a03 passes it the count while +0x234 is
+    // set), which tests the button again and, for a count above 0, sends 0x339 for the currency picked then.
+    open_quantity(host, q, [&host](std::int32_t v) {
+        const auto* now = host.conn ? host.conn->selected_alt_currency() : nullptr;
+        if (v > 0 && now && now->entry.item_id != 0 && now->amount != 0)
+            host.conn->alt_currency_reclaim(now->entry.id, static_cast<std::uint32_t>(v), false);
     });
     return true;
 }
@@ -202,10 +216,16 @@ public:
             const auto* a = c.selected_alt_currency();
             out.text = a ? std::format("Max stack: {}", a->entry.stack_size) : std::string();
         } else if (id == "AltCurr_CreateItemButton") {
+            // CInventoryWnd 0x690100 (0x6903a2-0x6903f3): off when the picked currency's entry has no item id
+            // (FUN_007f7ef0's +0xc below 1), otherwise on while any is held (GetAltCurrency 0x7d5350 not 0). The
+            // cursor plays no part.
             const auto* a = c.selected_alt_currency();
-            out.enabled = a && a->amount > 0 && !c.inventory().cursor();
+            out.enabled = a && a->entry.item_id != 0 && a->amount > 0;
         } else if (id == "AltCurr_ReclaimButton") {
-            out.enabled = c.selected_alt_currency() && c.inventory().cursor();
+            // CInventoryWnd 0x690100 (0x6903a2-0x690402): enabled whenever the picked currency's entry has an item
+            // id (FUN_007f7ef0 returns its +0xc, tested >= 1), whether any of it is carried or not.
+            const auto* a = c.selected_alt_currency();
+            out.enabled = a && a->entry.item_id != 0;
         } else if (id == "AltCurr_DisplayMissingButton") {
             out.checked = c.alt_currency_show_missing();
         } else if (id == kAutoInventoryChild) {
@@ -215,7 +235,7 @@ public:
 
     // The Alt. Currency page (not decoded; EQEmu's OP_AltCurrency): icon, name and amount per currency the server
     // listed as shown (Display Missing adds the ones at 0). Create Item takes some out onto the cursor (the quantity
-    // dialog, at most a stack), Reclaim puts the cursor's currency item back (OP_AltCurrencyReclaim). A name is dbstr
+    // dialog, at most a stack), Reclaim puts every carried item of it back (OP_AltCurrencyReclaim). A name is dbstr
     // type 0x12 of the currency id (CInventoryWnd's list fill), "Currency <n>" when the game folder has none.
     const ListData* list(UiHost& host, std::string_view id) override {
         if (!host.conn || id != "AltCurr_PointList") return nullptr;
@@ -262,7 +282,7 @@ public:
         }
         else if (id == "DoneButton" || id == "IW_DoneButton") open_ = false;
         else if (id == "AltCurr_DisplayMissingButton") c.set_alt_currency_show_missing(!c.alt_currency_show_missing());
-        else if (id == "AltCurr_ReclaimButton") alt_currency_reclaim_button(host);
+        else if (id == "AltCurr_ReclaimButton") return alt_currency_reclaim_button(host); // false: refused, not sent
         else if (id == "AltCurr_CreateItemButton") alt_currency_create_button(host);
         else if (int m = index_after(id, "IW_Money"); m >= 0 && m < 4)
             inventory_money_click(host, m, merchant_);

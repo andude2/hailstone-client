@@ -30,7 +30,7 @@ void ClientApp::draw_text_overlay() {
     if (!conn_) return;
     auto frame = conn_->text_overlay().frame(static_cast<std::uint32_t>(net::GameConnection::now_ms()));
     if (!frame) return;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImDrawList* dl = ui_.foreground_draw_list();
     ImVec2 display = ImGui::GetIO().DisplaySize;
     float left = static_cast<float>(static_cast<int>(display.x * 0.25f));
     float top = static_cast<float>(static_cast<int>(display.y * 0.33f));
@@ -72,10 +72,10 @@ void ClientApp::update_market_hidden(bool in_game) {
 }
 
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                                VkExtent2D extent, float far_plane) {
+                                VkExtent2D extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
     if (!conn_) return;
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImDrawList* dl = ui_.world_draw_list();
     // The 3D view's pixels to its place in the window (/viewport).
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
@@ -98,7 +98,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // plain.
     if (!plate_layer_) plate_layer_ = std::make_unique<NameplateLayer>(vk_, shader_dir_);
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
-                        far_plane);
+                        far_plane, seconds);
     auto* canvas_registry = automation_ && !parked_conn_ ? &automation_->nameplates() : nullptr;
     const bool canvas_active = canvas_registry && !canvas_registry->empty() && plate_layer_->supports_canvas();
     NameplateCanvasPaintStyle canvas_style;
@@ -245,7 +245,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     if (canvas_active) {
         game::NameplateCanvasFrame canvas_frame;
         canvas_frame.now_ms = static_cast<double>(net::GameConnection::now_ms());
-        canvas_frame.dt_ms = static_cast<double>(ImGui::GetIO().DeltaTime) * 1000.0;
+        canvas_frame.dt_ms = static_cast<double>(dt) * 1000.0;
         canvas_frame.font_size = ui::plate_font_size();
         if (canvas_frame.font_size <= 0.0f)
             canvas_frame.font_size = canvas_style.font ? canvas_style.font->LegacySize : ImGui::GetFontSize();
@@ -328,7 +328,6 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
     else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     game::plate_draw_order(plate_boxes_, plate_order_);
-    const float dt = ImGui::GetIO().DeltaTime;
     for (std::size_t i = 0; i < plate_count_; ++i)
         plates_[i].plate.alpha = plate_fade_.step(plates_[i].id, plate_alpha_[i], dt, plates_[i].plate.target);
     plate_fade_.end_frame();

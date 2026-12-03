@@ -45,11 +45,11 @@ void ClientApp::update_item_input() {
             return;
         }
     }
-    right_click_spawn(picked.id, right_click_consider_);
+    right_click_spawn(picked.id, right_click_consider_, right_click_corpse_consider_);
 }
 
-bool ClientApp::right_click_spawn(std::uint32_t id, bool consider_npc) {
-    return app::right_click_spawn(*conn_, id, consider_npc);
+bool ClientApp::right_click_spawn(std::uint32_t id, bool consider_npc, bool consider_corpse) {
+    return app::right_click_spawn(*conn_, id, consider_npc, consider_corpse);
 }
 
 void ClientApp::auto_scribe(Clock::time_point now) {
@@ -103,10 +103,6 @@ void ClientApp::auto_scribe(Clock::time_point now) {
 
 void ClientApp::draw_items() {
     if (!item_ui_ || !conn_) return;
-    // A bank window hiding closes every bag window (CBankWnd::OnShow @0x627760 -> CContainerMgr::CloseAllContainers
-    // @0x65d4e0), carried bags too, each with its close wave. Checked every frame so a hide still closes them when
-    // no key or click follows.
-    prune_bag_windows(*conn_);
     if (opts_.show_items && player_ready_) {
         // Testing aid (--show-items).
         if (items_since_ == Clock::time_point{}) items_since_ = Clock::now();

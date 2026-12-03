@@ -409,6 +409,10 @@ public:
         }
         return out;
     }
+    // The script answers only through these hooks (map_visible's and map_spawn's own guards).
+    bool map_hooks(const net::GameConnection&) const override {
+        return (active() && (s_->caps & plugin::kCapUi) && has("map_visible")) || has("map_spawn");
+    }
     bool map_visible(const net::GameConnection&, const game::Spawn& spawn, std::uint32_t purpose) const override {
         if (!active() || !(s_->caps & plugin::kCapUi) || !hook("map_visible")) return true;
         push_spawn(L(), spawn);
@@ -586,6 +590,9 @@ public:
         return flag(HAILSTONE_FLAG_BACKSTAB_EITHER_HAND);
     }
     bool solo_adventure(const net::GameConnection&) const override { return flag(HAILSTONE_FLAG_SOLO_ADVENTURE); }
+    bool block_client_fast_camp(const net::GameConnection&) const override {
+        return flag(HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP);
+    }
     std::vector<std::uint8_t> max_vitals_classes(const net::GameConnection&, std::uint8_t class_id) const override {
         std::uint32_t mask = 0;
         if (hook("vitals_classes")) {
@@ -774,7 +781,7 @@ int l_set_active(lua_State* L) {
 }
 
 // hailstone.set_flag(name, on): wide_item_links, items_any_class, hide_any_class, aa_any_level, aa_train_all,
-// augment_classes, research_classes, focus_classes, backstab_either_hand, solo_adventure.
+// augment_classes, research_classes, focus_classes, backstab_either_hand, solo_adventure, block_fast_camp.
 int l_set_flag(lua_State* L) {
     need_cap(L, plugin::kCapExtend, "hailstone.set_flag");
     static const std::pair<const char*, std::uint32_t> kFlags[] = {
@@ -782,7 +789,8 @@ int l_set_flag(lua_State* L) {
         {"hide_any_class", HAILSTONE_FLAG_HIDE_ANY_CLASS},   {"aa_any_level", HAILSTONE_FLAG_AA_ANY_LEVEL},
         {"aa_train_all", HAILSTONE_FLAG_AA_TRAIN_ALL},       {"augment_classes", HAILSTONE_FLAG_AUGMENT_CLASSES},
         {"research_classes", HAILSTONE_FLAG_RESEARCH_CLASSES}, {"focus_classes", HAILSTONE_FLAG_FOCUS_CLASSES},
-        {"backstab_either_hand", HAILSTONE_FLAG_BACKSTAB_EITHER_HAND}, {"solo_adventure", HAILSTONE_FLAG_SOLO_ADVENTURE}};
+        {"backstab_either_hand", HAILSTONE_FLAG_BACKSTAB_EITHER_HAND}, {"solo_adventure", HAILSTONE_FLAG_SOLO_ADVENTURE},
+        {"block_fast_camp", HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP}};
     const std::string_view name = luaL_checkstring(L, 1);
     const bool on = lua_isnone(L, 2) || lua_toboolean(L, 2) != 0;
     Script& s = Script::of(L);

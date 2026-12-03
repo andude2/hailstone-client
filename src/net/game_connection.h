@@ -88,6 +88,7 @@
 #include "game/world_state.h"
 #include "game/zoning.h"
 #include "game/position_tracker.h"
+#include "net/chat_log.h"
 #include "net/login.h"
 #include "net/opcodes.h"
 #include "net/adventure_packets.h"
@@ -283,11 +284,14 @@ struct SoundCue {
         Wave,        // EqSoundManager::WavePlay(spell = the wave id, 0): a 2D sound of the sound table
         SpawnWave,   // PlayerClient::PlaySound(spell = the wave id) at spawn `target`
         NewMail,     // MailMgr_OnNewMail @0x469a30: the "YouveGotMail" sound (MailMgr +0xdc), WavePlay(id, 0)
+        CastInterrupted, // Hailstone: OP_InterruptCast for spawn `source`; it plays nothing of the game's, and ends
+                         // an extension's sound for the cast (app::SoundEvents)
     };
     Kind kind = Kind::Hit;
     std::uint32_t source = 0, target = 0;
     std::int32_t damage = 0;
     std::uint32_t spell = 0;
+    std::int32_t cast_ms = 0; // BeginCast: the cast time
     std::uint8_t door_type = 0, door_state = 0;
     glm::vec3 position{0.0f};
     bool environment = false; // a Hit from an environmental type (0xf3..0xfd) or a spell: Hit1..4 only, no FlshHit
@@ -421,6 +425,8 @@ public:
     bool zone_reentry() const { return state_ == ConnectionState::EnteringWorld && zone_reentry_; }
     // In a zone, the camp's 30 s included (the player is still there): what the plugins see as in_zone.
     bool in_zone() const { return state_ == ConnectionState::InZone || state_ == ConnectionState::Camping; }
+    // Actions that remain available during the countdown stop when the zone exit starts.
+    bool in_zone_before_exit() const { return in_zone() && zone_exit_ == ZoneExit::None; }
     const std::string& error() const { return error_; }
     // Where a finished camp goes (the camp kind at 0xdd2664: 0 character select, 1 the desktop, 2 the server list), once the
     // zone has dropped the link after OP_Logout (state Disconnected, error "Camped out."); nullopt otherwise.
@@ -520,6 +526,11 @@ public:
     // down or swap the cursor item and only a pickup is refused, with a line (move_blocked_by_cast), a deliberate
     // difference from RoF2. Off: RoF2's, every left click on a slot does nothing then, silently (click_slot).
     void set_cast_put_down(bool on) { cast_put_down_ = on; }
+    // Hailstone (option buttons_while_casting): while a cast or another request is pending (IsItemPending), the hot
+    // buttons that can neither cast, use an item nor use a skill are still pressed (game::free_while_pending), a
+    // deliberate difference from RoF2. Off: RoF2's, every hot button is refused then.
+    void set_buttons_while_casting(bool on) { buttons_while_casting_ = on; }
+    bool buttons_while_casting() const { return buttons_while_casting_; }
     void reground() { world_.reground(); }
     // The player's FeetWet (+0xa1), BodyWet (+0xa2) and fly mode (Spawn::local_fly_mode) from this frame's
     // movement, on its spawn.
@@ -1417,7 +1428,9 @@ public:
         std::uint32_t amount = 0;
     };
     const std::map<std::uint32_t, AltCurrency>& alt_currencies() const { return alt_currencies_; }
-    // Reclaim: the cursor's currency item into the count (put_in), or `count` of it out onto the cursor.
+    // Reclaim (put_in): every item of the currency the player carries back into its count; the server takes them
+    // from the worn, general and bag slots and the cursor (EQEmu Handle_OP_AltCurrencyReclaim's NukeItem). Else
+    // `count` of it out onto the cursor as items. Sent for a listed currency only, with its entry's words.
     void alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in);
     // The inventory's Alt. Currency page: the currency picked in its list (0 none) and Display Missing (the ones at
     // 0 listed too). Kept here, not in the window, so a script's /notify picks and uses the same with or without a UI.
@@ -2058,7 +2071,7 @@ public:
         bool close_pending = false; // awaiting OP_LootComplete
         std::size_t pending_requests = 0; // OP_LootItem requests awaiting an answer, including individual loots
     };
-    void loot(std::uint32_t corpse_id);
+    bool loot(std::uint32_t corpse_id); // true if a loot session was started
     // CEverQuest::LootCorpse's preconditions without opening anything: in a zone, alive, no loot
     // session open, and the corpse within its reach (PlayerDistance at z scale 1.2, refused beyond
     // AvatarHeight * 1.6 + 14: a giant's reach is much longer than a normal corpse's). True when
@@ -2935,6 +2948,13 @@ public:
     // a logout before that leaves the character link dead in the zone for Zone:ClientLinkdeadMS (90 s by default).
     void set_fast_camp(bool on) { fast_camp_ = on; }
     bool fast_camp() const { return fast_camp_; }
+    bool client_fast_camp_blocked() const;
+    // A deliberate change (hailstone.ini `game.send_stop_at_once`, on by default; docs/mechanics.md "Stopping"): the
+    // update that says the player stopped (its SpeedRun back to 0 from a moving one) goes out at once rather than at
+    // the next 280 ms slot. Other clients step the player on at its last SpeedRun until an update says otherwise, so
+    // they saw it run up to 280 ms past where it stopped, and then put it back.
+    void set_send_stop_at_once(bool on) { send_stop_at_once_ = on; }
+    bool send_stop_at_once() const { return send_stop_at_once_; }
     // The player's air supply (PcBase AirSupply, kept by the app's ProcessAirSupply), which the saves carry.
     void set_air_supply(std::int32_t air) { air_supply_ = air; }
     void disconnect();
@@ -3188,7 +3208,7 @@ public:
     // The built-in lists the address book shows beside its entries: "Guild" (the guild's other members) and "Group"
     // (the group's other members), when there are any.
     std::vector<game::MailAddressEntry> mail_builtin_lists() const;
-    // __ServerName as mail addresses carry it (the chat login's short name).
+    // __ServerName: the server's short name from OP_LogServer, as mail addresses and the chat log's name carry it.
     std::string mail_server() const;
     // Our own mail address ("SOE.EQ.<server>.<name>", the composition window's From).
     std::string mail_own_address() const { return game::mail_qualify_address(character_, mail_server()); }
@@ -3555,14 +3575,9 @@ private:
     std::function<bool(std::string_view, const std::string&)> client_commands_;
     std::string safelock_;
     std::filesystem::path chat_log_path_;
-    // The open log and the path it was opened for: one open per file, not per line (a raid's hundreds of lines a
-    // second). Reopened when /log names another file; closed when /log goes off.
-    // A C file (platform::open_c_file): not passed on to the browser helper, which would hold it open.
-    struct CloseChatLog {
-        void operator()(std::FILE* f) const noexcept;
-    };
-    std::unique_ptr<std::FILE, CloseChatLog> chat_log_;
-    std::filesystem::path chat_log_open_path_;
+    std::string server_short_name_; // __ServerName, OP_LogServer's worldshortname (+0x24)
+    // Writes the log's lines on a thread of its own (net/chat_log.h); made at the first line.
+    std::unique_ptr<ChatLogWriter> chat_log_;
     bool seconds_log_ = false;
     float distance_to(std::uint32_t spawn_id) const;
     bool is_ignored(const std::string& name) const;
@@ -3771,6 +3786,8 @@ private:
     std::chrono::steady_clock::time_point last_heading_mark_{};
     glm::vec3 last_sent_position_{0.0f};
     float last_sent_heading_ = 0.0f;
+    std::int32_t last_sent_animation_ = 0; // the last OP_ClientUpdate's animation field (SpeedRun x 40)
+    bool send_stop_at_once_ = true;
 
     bool running_ = true; // __RunWalkState (the original starts running)
 
@@ -3787,6 +3804,7 @@ private:
     bool cast_animation_fallback_ = true; // set_cast_animation_fallback
     bool pack_stacks_first_ = true; // set_pack_stacks_first
     bool cast_put_down_ = true; // set_cast_put_down
+    bool buttons_while_casting_ = true; // set_buttons_while_casting
     // The spell whose landing animation the zone was last told of (OP_Animation), and until when (now_ms()) a landing
     // of it on another target sends none: an area spell or a group song lands on each target with an OP_Action of its
     // own, and the animation is one.
@@ -4100,7 +4118,6 @@ private:
     bool tracking_request_retired_ = false;
     mutable bool tracking_admission_running_ = false;
     std::unordered_map<std::int32_t, ActorRef> tracking_actors_;
-    bool tracking_in_zone() const;
     std::optional<TrackingAdmission> tracking_admission() const;
     bool tracking_admission_current(TrackingAdmission admission) const;
     void retire_tracking();
@@ -4467,6 +4484,7 @@ private:
     void update_pet_presence();
 
     std::chrono::steady_clock::time_point camp_started_{};
+    bool camp_client_fast_camp_blocked_ = false;
     int camp_notices_ = 0;          // 12684 lines shown (one per 5 s)
     std::uint32_t camp_kind_ = 0;   // 0xdd2664 (Cmd_camp)
     std::optional<std::uint32_t> camped_out_;

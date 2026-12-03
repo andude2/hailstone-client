@@ -297,8 +297,8 @@ there is none:
 - Holding an item: X puts it away, RB drops it, LB destroys it with the game's confirmation (with Fast Item Destroy
   on, the window's own Yes / No comes first, since LB pages elsewhere).
 - With nothing held, LB puts the focused item on a hot button through the slot picker, as a link that follows it.
-- Alternate currencies under the coins: A claims one onto the cursor, A holding its item reclaims it. All are listed
-  while something is held.
+- Alternate currencies under the coins: A claims one onto the cursor; A holding its item, or X on a currency, reclaims
+  every item of it you carry (worn, packs and bags, cursor). All are listed while something is held.
 
 **Spell gems and the spell book**: Y in the book opens the spell sets; A loads one and X edits it.
 

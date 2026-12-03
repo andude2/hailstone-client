@@ -859,8 +859,10 @@ void note_tab_update(int w, std::uint64_t seq, double now) {
     if (seq <= c.cleared || group_at(c.group).selected == w + 1) return;
     c.unread = true;
     if (!c.flash) return;
-    // Messages during a pulse leave its timing alone. A later message starts a fresh pulse.
-    if (!c.unread_at || now - *c.unread_at >= 5.0) c.unread_at = now;
+    // The first unread message starts the pulse; later ones leave it alone, during it and after it, while the tab
+    // stays highlighted. A busy tab would otherwise blink again with every line and never settle. Selecting the
+    // tab (or clearing it) ends it, and the next message after that pulses again.
+    if (!c.unread_at) c.unread_at = now;
 }
 
 double tab_clock() { return ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0; }
@@ -1638,6 +1640,20 @@ std::vector<Row> chat_menu(int w) {
         }
         return out;
     });
+    // Hailstone: the size of the window's tab and window names (the frame's, as the strip is).
+    sub("Tab Font Size", [](int win) {
+        std::vector<Row> out;
+        UiHost* hh = chat_host();
+        const int slot = host_of(win);
+        const int current = hh ? chat_tab_font(*hh, slot) : kChatTabFontDefault;
+        for (const int px : kChatTabFontSizes) {
+            out.push_back(action(std::format("{} px{}", px, px == kChatTabFontDefault ? " (default)" : ""),
+                                 on_group(slot, [px](int target) {
+                                     if (UiHost* setter = chat_host()) set_chat_tab_font(*setter, target, px);
+                                 }), true, current == px));
+        }
+        return out;
+    }, h && h->layout_setting && h->set_layout_setting);
     rows.push_back(action("Use Tell Windows", [] { set_tell_windows(!tell_windows_on()); }, true, tell_windows_on()));
     const bool can_set_timestamps = h && h->layout_setting && h->set_layout_setting;
     // Hailstone: the tab's own format (the menu's tab); the other tabs keep theirs.

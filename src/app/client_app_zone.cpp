@@ -163,6 +163,7 @@ void ClientApp::load_zone(const std::string& short_name) {
         if (spell_particles_) spell_particles_->clear();
         if (spell_bolts_) spell_bolts_->clear();
         if (actor_emitters_) actor_emitters_->clear();
+        if (actor_glows_) actor_glows_->clear();
         collision_task.wait();
         collision_ = tested_collision ? std::move(*tested_collision) : std::move(*built_collision);
         // Built only after the renderer selected/uploaded this zone's refined terrain and replacement objects.

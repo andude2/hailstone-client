@@ -13,7 +13,9 @@ review with evidence a second person can reproduce.
    symptom. A request about an add-on, server or deployment can span
    several repositories. Find the owner of each proposed change first.
 2. Open the repository instructions and [briefing](README.md), then read
-   the applicable area docs and existing tests. When resuming, read the
+   the applicable area docs and existing tests. For a Lua window or its
+   native draw or bridge path, that includes [Lua UI
+   performance](../dev-ui.md#lua-ui-performance). When resuming, read the
    previous handoff and verify its branch, revision and diff against the
    actual workspace. Read any instructions that apply to a sibling
    repository before working there.
@@ -101,6 +103,7 @@ repository access.
 ```text
 Work in the Hailstone checkout at <path> on <task>.
 Read AGENTS.md and docs/agents/README.md, then open the pages for this task.
+For Lua windows, native drawing or bridge work, read Lua UI performance in docs/dev-ui.md before designing, editing or reviewing.
 Check the branch, base and existing diff before editing.
 Trace the normal entry point and identify the affected compatibility contract.
 Verify the result with the documented checks that this environment supports.
@@ -145,12 +148,18 @@ ends in findings or local commits, not a push, an approval or a merge,
 unless the maintainer explicitly asks for that step, each time. The rules
 are in [AGENTS.md, Git workflow](../../AGENTS.md#git-workflow).
 
+Before approving or merging a Lua UI change, check its review evidence
+against [Lua UI performance](../dev-ui.md#lua-ui-performance).
+
 ## Handoff
 
 Keep a handoff with the task or PR. Use repo-relative paths in a shared
 report. Give a local recipient a separate worktree location when they
 need it. Recheck evidence when HEAD, fixtures or the build configuration
 change.
+
+For Lua UI work handed to a reviewer who only receives a diff or excerpt,
+include the [Lua UI performance](../dev-ui.md#lua-ui-performance) section.
 
 ```text
 Outcome and scope:

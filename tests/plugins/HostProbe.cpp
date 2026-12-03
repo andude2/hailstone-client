@@ -38,7 +38,9 @@
 //   <yes>  the loot actions by their return; /probefreeinv  free_inventory_slots; /probecanloot <corpse>
 //   can_loot_corpse; /probeinventoryrows  inventory_rows: the total, then the first three rows
 //   /probedecal  what its world_frame hook saw (frames, the DECALS bit, the submit_decal callback, the decal it
-//   submitted there), and the kept callback called again outside the hook
+//   submitted there), and the kept callback called again outside the hook. /probedecal unload: at the next
+//   world_frame, the hook asks for its own unload (do_command), then submits a decal and prints the answer
+//   ("[Probe] decal unloading: <1 taken, 0 refused>")
 //   /<name>buf ... (the plugin's own name, lower case, so two copies loaded at once each have theirs): the bulk
 //   buffer, acquire_bulk_buffer / release_bulk_buffer; see probe_buffer
 // Built again with HAILSTONE_PROBE_THROW_INIT (HostProbeThrow): InitializePlugin registers a command and a TLO, then
@@ -905,6 +907,7 @@ struct ProbeWorld {
     int (*decal)(void*, const HailstoneWorldDecal*) = nullptr;
     HailstoneWorldDecal last{};
     int in_hook = -1;
+    bool unload_in_hook = false;
 } probe_world_state;
 HailstoneWorldDecal probe_decal_for(std::uint64_t frame, std::uint32_t epoch, std::uint64_t tag) {
     HailstoneWorldDecal out{};
@@ -933,11 +936,24 @@ void probe_world_frame(const HailstoneWorldFrame* frame) {
         frame->size >= offsetof(HailstoneWorldFrame, submit_decal) + sizeof(frame->submit_decal) && frame->submit_decal) {
         w.decal = frame->submit_decal;
         w.last = probe_decal_for(frame->frame, frame->epoch, 10);
+        if (w.unload_in_hook) {
+            // Still inside its own hook, but no longer allowed: only the permission check can refuse this.
+            w.unload_in_hook = false;
+            host->do_command(host->host, "/plugin HostProbe unload");
+            WriteChatf("[Probe] decal unloading: %d", w.decal(host->host, &w.last));
+            w.decal = nullptr;
+            return;
+        }
         w.in_hook = w.decal(host->host, &w.last);
     }
 }
-void probe_decal(void*, const char*) {
+void probe_decal(void*, const char* args) {
     auto& w = probe_world_state;
+    if (args && std::strcmp(args, "unload") == 0) {
+        w.unload_in_hook = true;
+        WriteChatf("[Probe] decal: unload armed");
+        return;
+    }
     int outside = -1;
     if (w.decal) {
         // Another tag, so only the hook rule can refuse it.

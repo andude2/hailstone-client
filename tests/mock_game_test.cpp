@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "app/actions_ui.h"
+#include "app/fast_camp_option.h"
 #include "assets/character.h"
 #include "core/config.h"
 #include "core/ini_file.h"
@@ -808,6 +809,81 @@ TEST_CASE("mock server: stationary position reports let the zone set AFK") {
     }));
 }
 
+TEST_CASE("mock server: the update that says the player stopped goes out at once, not at the next 280 ms slot") {
+    // A deliberate change (GameConnection::set_send_stop_at_once): other clients step the player on at its last
+    // SpeedRun until an update says it stopped, so held for the interval they saw it run past where it stopped.
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    rig.step();
+    auto& updates = rig.server.client_updates;
+    glm::vec3 p(-90.0f, -270.0f, 4.0f);
+    auto run = [&](float speed_run) {
+        rig.conn.set_speed_run(speed_run);
+        p.x += 1.0f;
+        rig.conn.set_player_motion(p, 100.0f, glm::vec3(speed_run, 0.0f, 0.0f), true);
+    };
+    run(1.0f);
+    clock.advance(1300ms);
+    REQUIRE(rig.until([&] { return !updates.empty() && updates.back().motion.animation == 40; }));
+    std::size_t sent = updates.size();
+    // 50 ms on, it stops: sent now.
+    clock.advance(50ms);
+    run(0.0f);
+    REQUIRE(rig.until([&] { return updates.size() == sent + 1; }));
+    CHECK(updates.back().motion.animation == 0);
+    // Still gliding to a stop (no SpeedRun, the position still changing): the interval again.
+    clock.advance(50ms);
+    run(0.0f);
+    rig.run_for(50ms);
+    CHECK(updates.size() == sent + 1);
+    // Switched off: the stop waits for the interval, as the original's.
+    rig.conn.set_send_stop_at_once(false);
+    clock.advance(300ms);
+    run(1.0f);
+    REQUIRE(rig.until([&] { return updates.size() == sent + 2; }));
+    CHECK(updates.back().motion.animation == 40);
+    clock.advance(50ms);
+    run(0.0f);
+    rig.run_for(50ms);
+    CHECK(updates.size() == sent + 2);
+    clock.advance(230ms);
+    REQUIRE(rig.until([&] { return updates.size() == sent + 3; }));
+    CHECK(updates.back().motion.animation == 0);
+}
+
+TEST_CASE("mock server: zoning while running, the stop is not sent at once in the new zone") {
+    // The zone line's report says the player runs; the new zone has had no update, so standing there is not a stop
+    // to send ahead of the first update's interval (GameConnection::set_send_stop_at_once).
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& updates = rig.server.client_updates;
+    glm::vec3 p(-90.0f, -270.0f, 4.0f);
+    rig.conn.set_speed_run(1.0f);
+    rig.conn.set_player_motion(p, 100.0f, glm::vec3(1.0f, 0.0f, 0.0f), true);
+    REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return rig.server.zone_entries == 2 && rig.conn.state() == ConnectionState::InZone; }));
+    REQUIRE_FALSE(updates.empty());
+    CHECK(updates.back().motion.animation == 40); // the zone line's report, running
+    clock.hold();
+    rig.step();
+    const std::size_t sent = updates.size();
+    rig.conn.set_speed_run(0.0f);
+    p.x += 1.0f;
+    rig.conn.set_player_motion(p, 100.0f, glm::vec3(0.0f), false);
+    rig.run_for(50ms);
+    CHECK(updates.size() == sent);
+    clock.advance(300ms);
+    REQUIRE(rig.until([&] { return updates.size() == sent + 1; }));
+    CHECK(updates.back().motion.animation == 0);
+}
+
 TEST_CASE("mock server: a slow walk at a high frame rate still sends OP_ClientUpdate") {
     // Each frame moves the player less than 0.01 (sneaking at hundreds of frames a second); the steps add up, and the
     // change is measured from the place last sent, not from the frame before.
@@ -898,11 +974,16 @@ TEST_CASE("GameConnection: local chat groups validate together and filter their 
     CHECK(seen[0].origin_caps == plugin::kCapRead);
     CHECK(seen[2].text == "rewrite this");
 
+    // An add-on's lines stay out of the chat log (Hailstone: it holds what the game said); the game's own go in.
+    Access::chat(conn, "the game's line");
+    REQUIRE(conn.poll_chat()); // (the chat window's copy)
+    Access::flush_chat_log(conn); // the writer's thread puts the lines in the file
     std::ifstream file(conn.chat_log_path(), std::ios::binary);
     const std::string log{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    CHECK(log.find(plain) != std::string::npos);
-    CHECK(log.find("rewritten row") != std::string::npos);
-    CHECK(log.find("colored row") != std::string::npos);
+    CHECK(log.find("] the game's line\n") != std::string::npos);
+    CHECK(log.find(plain) == std::string::npos);
+    CHECK(log.find("rewritten row") == std::string::npos);
+    CHECK(log.find("colored row") == std::string::npos);
     CHECK(log.find(title) == std::string::npos);
     CHECK(log.find("filtered row") == std::string::npos);
     CHECK(log.find("unsafe") == std::string::npos);
@@ -1617,6 +1698,79 @@ TEST_CASE("mock server: fast camp sends OP_Logout right after OP_Camp and ends t
     CHECK(!conn.link_death());
 }
 
+TEST_CASE("mock server: a server extension can block the client fast camp shortcut") {
+    struct CampPolicy : game::ServerExtension {
+        bool blocked = true;
+        bool block_client_fast_camp(const GameConnection&) const override { return blocked; }
+    };
+    auto policy = std::make_shared<CampPolicy>();
+    auto options = quick_options();
+    options.plugins = policy;
+    Rig rig(MockConfig::standard(), std::move(options));
+    REQUIRE(rig.to_zone());
+    rig.conn.set_fast_camp(true);
+    REQUIRE(rig.conn.client_fast_camp_blocked());
+    rig.conn.camp();
+    REQUIRE(rig.until([&] { return rig.server.camp_requests == 1; }));
+    CHECK(rig.conn.state() == ConnectionState::Camping);
+    CHECK(rig.server.logouts == 0);
+    CHECK(rig.conn.fast_camp());
+
+    SUBCASE("the normal countdown can finish") {
+        GameConnectionTestAccess::expire_camp(rig.conn);
+    }
+    SUBCASE("retiring the restriction keeps this countdown and restores the shortcut for the next camp") {
+        policy->blocked = false;
+        CHECK_FALSE(rig.conn.client_fast_camp_blocked());
+        rig.step();
+        rig.conn.say("Still camping");
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ChannelMessage) == 1; }));
+        CHECK(rig.conn.state() == ConnectionState::Camping);
+        CHECK(rig.server.logouts == 0);
+        rig.conn.set_sitting(false);
+        REQUIRE(rig.conn.state() == ConnectionState::InZone);
+        rig.conn.camp();
+    }
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    REQUIRE(rig.until_state(ConnectionState::Disconnected));
+    REQUIRE(rig.conn.camped_out());
+    CHECK_FALSE(rig.conn.link_death());
+}
+
+TEST_CASE("Options: a blocked Fast Camp reads off and keeps the player's saved choice") {
+    struct CampPolicy : game::ServerExtension {
+        bool blocked = true;
+        bool block_client_fast_camp(const GameConnection&) const override { return blocked; }
+    };
+    auto policy = std::make_shared<CampPolicy>();
+    auto options = quick_options();
+    options.plugins = policy;
+    Rig rig(MockConfig::standard(), std::move(options));
+    Config config;
+    config.set_bool("game.fast_camp", true);
+
+    CHECK(app::fast_camp_option(config, &rig.conn, "fast_camp_blocked") == 1);
+    CHECK(app::fast_camp_option(config, &rig.conn, "fast_camp") == 0);
+    CHECK(app::set_fast_camp_option(config, &rig.conn, "fast_camp", 0));
+    CHECK(config.get_bool("game.fast_camp", false)); // unchanged
+    CHECK_FALSE(rig.conn.fast_camp());
+    CHECK(app::set_fast_camp_option(config, &rig.conn, "fast_camp_blocked", 0)); // read only
+    CHECK(app::fast_camp_option(config, &rig.conn, "fast_camp_blocked") == 1);
+
+    policy->blocked = false;
+    CHECK(app::fast_camp_option(config, &rig.conn, "fast_camp_blocked") == 0);
+    CHECK(app::fast_camp_option(config, &rig.conn, "fast_camp") == 1); // the saved choice is back
+    CHECK(app::set_fast_camp_option(config, &rig.conn, "fast_camp", 0));
+    CHECK_FALSE(config.get_bool("game.fast_camp", true));
+    CHECK(app::set_fast_camp_option(config, &rig.conn, "fast_camp", 1));
+    CHECK(rig.conn.fast_camp());
+    // Without a session nothing blocks it; other names are not these options.
+    CHECK(app::fast_camp_option(config, nullptr, "fast_camp") == 1);
+    CHECK(app::fast_camp_option(config, nullptr, "fast_camp_blocked") == 0);
+    CHECK_FALSE(app::fast_camp_option(config, nullptr, "show_helm"));
+    CHECK_FALSE(app::set_fast_camp_option(config, nullptr, "show_helm", 1));
+}
+
 TEST_CASE("mock server: /camp on a mount camps from the saddle; getting off cancels it") {
     // Send_OP_Camp @0x5317a0 refuses a mounted player (12291 standing, 12292 sitting). Hailstone's deliberate
     // difference (docs/mechanics.md "Camp"): the camp goes ahead on a mount without sitting, and holds while mounted.
@@ -1920,6 +2074,32 @@ TEST_CASE("mock server: the chat server named by OP_SetChatServer2 is connected 
     for (std::byte b : rig.server.ucs_log.front().data) text.push_back(static_cast<char>(std::to_integer<unsigned char>(b)));
     CHECK(text.find("mock.Gennro") != std::string::npos);
     CHECK(text.find("12345678") != std::string::npos);
+}
+
+TEST_CASE("mock server: mail is addressed with OP_LogServer's short name, before and after the chat server") {
+    // __ServerName is OP_LogServer's worldshortname (+0x24; WorldAuthenticationHandler::OnRoutePacket 0x562f69), not
+    // OP_SetChatServer2's name, which only logs in to the chat server (Handle_OP_SetChatServer2 @0x4b82b0). The mock
+    // sends "mock" in the chat server's packet; here OP_LogServer says otherwise, to tell the two apart.
+    MockConfig config = MockConfig::standard();
+    config.send_chat_server = true;
+    config.world_short_name = "mockworld";
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    CHECK(rig.conn.mail_server() == "mockworld");
+    REQUIRE(rig.until([&] { return !rig.server.ucs_log.empty(); })); // the chat server is connected
+    CHECK(rig.conn.mail_server() == "mockworld");
+    CHECK(rig.conn.mail_own_address() == "SOE.EQ.mockworld.Gennro");
+}
+
+TEST_CASE("mock server: with no short name in OP_LogServer, the server's name is the login's server name") {
+    // (mail_server() names the server for mail addresses and the chat log's file alike)
+    // Hailstone's stand-in: the original would leave the server out of the name.
+    MockConfig config = MockConfig::standard();
+    config.world_short_name.clear();
+    const std::string login_name = config.server_name;
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    CHECK(rig.conn.mail_server() == login_name);
 }
 
 TEST_CASE("chat server: the host is looked up off the frame; the connection is neither up nor failed meanwhile") {

@@ -38,6 +38,7 @@
 #include "audio/audio_system.h"
 #include "core/asset_folder.h"
 #include "core/config.h"
+#include "core/extensions.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "core/wipe.h"
@@ -357,9 +358,12 @@ void usage() {
         "                     dag 0xe; size=S in a model's look gives it its own spawn size;\n"
         "                     --spell-effect N [--spell-stage S]: replay spellsnew.eff effect N's stage S\n"
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
-        "                     density and opacity\n"
+        "                     density and opacity; --spell-id N plays it as EQ spell N (an M2 pack's\n"
+        "                     [spell N] looks)\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
-        "                     client-chat, client-chat-expanded, or hotbar-manager\n"
+        "                     client-chat, client-chat-expanded, hotbar-manager, unit-frames,\n"
+        "                     buff-song-manager, buff-song-presets, buff-song-positions, buff-song-overlay,\n"
+        "                     or buff-song-hud\n"
         "  --ui-scale S       UI scale (default: the display's content scale)\n"
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
         "  --validation       enable the Vulkan validation layer\n"
@@ -371,6 +375,9 @@ void usage() {
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
         "                     that match from run to run: the wind, water and sky at the same moment)\n"
+        "  --record DIR       model viewer: save each frame as DIR/frame_00000.png ... (--record-every N: every\n"
+        "                     Nth; --record-width W: frames wider shrunk by a whole factor to fit, quicker to\n"
+        "                     save); with --frame-dt and --frames, a clip to make a video of (ffmpeg)\n"
         "  --fly X Y Z        viewer: the camera flies X Y Z units a second (with --frame-dt, frame N of one run\n"
         "                     and N+1 of another are two frames of the flight: flicker in motion)\n"
         "  --pan D            viewer: the camera turns D degrees a second (positive to the left; with --frame-dt,\n"
@@ -699,6 +706,15 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--frame-dt")) {
             need(1);
             o.frame_dt = std::strtof(argv[++i], nullptr);
+        } else if (arg("--record")) {
+            need(1);
+            o.model.record = argv[++i];
+        } else if (arg("--record-every")) {
+            need(1);
+            o.model.record_every = std::max(1, std::atoi(argv[++i]));
+        } else if (arg("--record-width")) {
+            need(1);
+            o.model.record_width = std::max(0, std::atoi(argv[++i]));
         } else if (arg("--orbit")) {
             need(1);
             o.model.orbit = std::strtof(argv[++i], nullptr);
@@ -760,6 +776,9 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--spell-stage")) {
             need(1);
             o.model.spell_stage = std::atoi(argv[++i]);
+        } else if (arg("--spell-id")) {
+            need(1);
+            o.model.spell_id = std::atoi(argv[++i]);
         } else if (arg("--anim-time")) {
             need(1);
             o.model.anim_time = std::strtof(argv[++i], nullptr);
@@ -875,6 +894,8 @@ int main(int argc, char** argv) {
                 platform::textures_dir()));
             assets::texture_overrides().set_material_maps(!opts.no_material_maps &&
                                                           config.get_bool("display.material_maps", true));
+            // The built-in extensions' settings (core/extensions.h), hailstone.ini's, before the viewer loads.
+            extensions::configure(config);
         }
         if (!opts.model.codes.empty()) {
             auto m = opts.model;
@@ -1200,6 +1221,8 @@ int main(int argc, char** argv) {
             if (bolt_spells.load(fx_game))
                 if (const game::SpellData* sp = bolt_spells.get(static_cast<std::uint32_t>(opts.spell_bolt)))
                     bolt_style = game::projectile_style(*sp);
+            // No server here to fly a bolt spell's missile: the viewer throws the bolt itself.
+            bolt_style.server_missile = false;
             if (bolt_style.form != game::ProjectileForm::None && opts.modern) {
                 bolts = std::make_unique<game::SpellProjectiles>();
                 bolt_renderer = std::make_unique<render::SpellFxRenderer>(vk, shader_dir);
@@ -1236,14 +1259,14 @@ int main(int argc, char** argv) {
         // Item icons for the demo's items screen; destroyed before the ImGui layer.
         std::unique_ptr<GameDir> icon_game;
         std::unique_ptr<ui::ItemIconCache> item_icons;
-        std::unique_ptr<ui::UiTextures> hotbar_textures;
+        std::unique_ptr<ui::UiTextures> modern_textures;
         if (ui_demo && !opts.game_dir.empty()) {
             icon_game = std::make_unique<GameDir>(open_game_dir(opts.game_dir, opts.classic_dir));
             item_icons = std::make_unique<ui::ItemIconCache>(vk, *icon_game);
             ui_demo->set_item_icons(item_icons.get());
-            if (ui_demo->hotbar_demo()) {
-                hotbar_textures = std::make_unique<ui::UiTextures>(vk, *icon_game);
-                ui_demo->set_hotbar_textures(hotbar_textures.get());
+            if (ui_demo->uses_modern_textures()) {
+                modern_textures = std::make_unique<ui::UiTextures>(vk, *icon_game);
+                ui_demo->set_modern_textures(modern_textures.get());
             }
         }
 
@@ -1656,7 +1679,7 @@ int main(int argc, char** argv) {
                     // Before the colour copy (water reflects the sky) and every translucent draw.
                     if (!background_first) draw_background();
                     vk.gpu_mark(*f, "sky");
-                    vk.begin_translucent(*f);
+                    vk.begin_translucent(*f, zone_renderer->water_in_view(vp));
                     zone_renderer->draw(*f, vp, camera.position, draw_view, t, render::ZonePhase::Translucent);
                     vk.gpu_mark(*f, "depth copy, translucent");
                 } else {
@@ -1707,7 +1730,7 @@ int main(int argc, char** argv) {
                                   static_cast<int>(p.top_middle.x + bw * 0.5f), static_cast<int>(p.top_middle.y + bh));
                 }
                 plate_layer->begin(*f, ImGui::GetBackgroundDrawList(), glm::vec4(0.0f, 0.0f, disp.x, disp.y), camera.near_plane,
-                                   draw_view.far_plane);
+                                   draw_view.far_plane, ImGui::GetTime());
                 for (const auto& tp : test_plates) {
                     app::NameplateText plate;
                     plate.pos = tp.top_middle * scale;

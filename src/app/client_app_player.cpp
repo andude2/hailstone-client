@@ -763,6 +763,7 @@ void ClientApp::update_player(float dt) {
             if (const game::Spawn* me = conn_->world().player())
                 nf.levitating = me->local_fly_mode == 2 || me->local_fly_mode == 5; // (its own movement's mode)
             nf.head_under = assets::is_water_type(motion_head_wet_);
+            nf.velocity = last_velocity_;
             nf.air = movement_.max_air_supply() > 0
                          ? std::clamp(static_cast<float>(movement_.air_supply()) / static_cast<float>(movement_.max_air_supply()),
                                       0.0f, 1.0f)
@@ -906,7 +907,10 @@ void ClientApp::update_player(float dt) {
                 mk.strafe_left = steer.strafe < 0;
                 mk.strafe_right = steer.strafe > 0;
                 if (steer.pitch) pitch_ = *steer.pitch;
+                if (steer.vertical_only && steer.pitch)
+                    mk.follow_swim = game::mechanics::SwimSteering{*steer.pitch * 256.0f / glm::pi<float>(), true};
             }
+            if (steer.move_down) mk.move_down = true;
         }
         abilities_test(mk);
         melee_test(mk);

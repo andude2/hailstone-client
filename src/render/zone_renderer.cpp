@@ -428,6 +428,9 @@ void ZoneRenderer::upload(Prepared& p) {
               p.vertices.size() * sizeof(GpuVertex) / (1024 * 1024), p.indices.size(),
               p.indices.size() * sizeof(std::uint32_t) / (1024 * 1024), p.instances.size() - 1);
     draws_ = std::move(p.draws);
+    water_draws_.clear();
+    for (const Draw& draw : draws_)
+        if (draw.liquid == Liquid::Water) water_draws_.push_back(&draw);
     opaque_blends_background_ = std::any_of(draws_.begin(), draws_.end(), blends_background);
     chunks_ = std::move(p.chunks);
     instance_origins_.clear();
@@ -2304,9 +2307,8 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     std::vector<const Draw*>& order = draw_order_; // kept from call to call (two or three a frame)
     order.clear();
     order.reserve(draws_.size());
-    if (phase == ZonePhase::Translucent)
-        for (const auto& d : draws_)
-            if (modern_water(d)) order.push_back(&d);
+    if (phase == ZonePhase::Translucent && modern)
+        order.insert(order.end(), water_draws_.begin(), water_draws_.end());
     for (const auto& d : draws_) {
         if (d.flame && hide_flames_) continue;
         if (phase == ZonePhase::Opaque && late(d)) continue;
@@ -2472,8 +2474,16 @@ bool ZoneRenderer::map_moves(std::uint32_t layer) const {
                        [&](const Draw& d) { return d.liquid == Liquid::Water && moves(d); });
 }
 
-bool ZoneRenderer::has_water() const {
-    return std::any_of(draws_.begin(), draws_.end(), [](const Draw& d) { return d.liquid == Liquid::Water; });
+bool ZoneRenderer::water_in_view(const glm::mat4& view_proj) const {
+    if (water_draws_.empty()) return false;
+    const Frustum frustum = frustum_from(view_proj);
+    for (const Draw* water : water_draws_) {
+        const auto chunks = std::span(chunks_).subspan(water->first_chunk, water->chunk_count);
+        if (water_draw_seen(frustum, show_distant_, water->distant || water->land_trees,
+                            {water->box_min, water->box_max}, chunks))
+            return true;
+    }
+    return false;
 }
 
 void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {

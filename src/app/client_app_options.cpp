@@ -4,9 +4,12 @@
 #include "app/client_app_internal.h"
 #include <algorithm>
 #include <limits>
+#include "app/fast_camp_option.h"
 #include "app/frame_pace.h"
+#include "app/ui_refresh_option.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
+#include "core/extensions.h"
 #include "game/appearance.h"
 #include "mq/calc.h"
 
@@ -68,6 +71,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     if (name == "vsync") return static_cast<int>(vk_.vsync());
     if (name == "max_fps") return opts_.max_fps;
     if (name == "background_fps") return background_fps_;
+    if (name == "ui_refresh_fps") return ui_refresh_fps_;
     if (name == "fov") return static_cast<int>(std::lround(camera_.fov_units * kDegreesPerFovUnit));
     if (name == "ui_scale") return std::clamp(config_.get_int("ui.scale", 0), 0, 300);
     if (name == "ui_scale_now") return static_cast<int>(std::lround(ui::ui_scale() * 100.0f));
@@ -140,6 +144,9 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else if (name == "background_fps") {
         background_fps_ = background_fps_setting(value);
         config_.set_int("display.background_fps", background_fps_);
+    } else if (name == "ui_refresh_fps") {
+        ui_refresh_fps_ = normalize_ui_refresh_fps(value);
+        config_.set_int("ui.refresh_fps", ui_refresh_fps_);
     } else if (name == "fov") {
         // Degrees across (below an aspect of 2); below 0 the original's 90 units (63.3 degrees).
         float units = value < 0 ? game::kStockFovUnits : std::clamp(static_cast<float>(value), 45.0f, 120.0f) / kDegreesPerFovUnit;
@@ -165,6 +172,7 @@ void ClientApp::apply_frame_options() {
     const int max_fps = max_fps_arg_ ? *max_fps_arg_ : config_.get_int("display.max_fps", 0);
     opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
     background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
+    ui_refresh_fps_ = normalize_ui_refresh_fps(config_.get_int("ui.refresh_fps", kDefaultUiRefreshFps));
     float fov = config_float("display.fov", 0.0f);
     (iso() ? iso_saved_fov_ : camera_.fov_units) = fov > 0.0f ? fov : game::kStockFovUnits;
 }
@@ -544,9 +552,13 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: a slot click may put down or swap while casting (GameConnection::set_cast_put_down), on by default;
     // off is RoF2's, every slot click does nothing during the cast.
     if (o == "cast_put_down") return config_.get_bool("game.cast_put_down", true) ? 1 : 0;
+    // Hailstone: hot buttons that cannot cast, use an item or a skill are pressed while casting
+    // (GameConnection::set_buttons_while_casting), on by default; off is RoF2's, every hot button is refused.
+    if (o == "buttons_while_casting") return config_.get_bool("game.buttons_while_casting", true) ? 1 : 0;
     // Hailstone: the right-click menu on other players (game::opens_player_menu), on by default.
     if (o == "player_menu") return player_menu_ ? 1 : 0;
     if (o == "right_click_consider") return right_click_consider_ ? 1 : 0;
+    if (o == "right_click_corpse_consider") return right_click_corpse_consider_ ? 1 : 0;
     if (o == "beep_sound") {
         // Its place in option_choices("beep_sound"): 0 the tone, -1 a sound this game folder does not have.
         const std::string sound = config_.get_string("audio.beep_sound", "");
@@ -620,8 +632,8 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // player to the target as the original does (net::GameConnection::set_face_on_attack).
     if (o == "face_on_attack") return config_.get_bool("combat.face_on_attack", true) ? 1 : 0;
     if (o == "red_con_attack_guard") return config_.get_bool("combat.red_con_attack_guard", false) ? 1 : 0;
-    // Hailstone: a camp logs out at once (net::GameConnection::set_fast_camp), off by default.
-    if (o == "fast_camp") return config_.get_bool("game.fast_camp", false) ? 1 : 0;
+    // Hailstone: a camp logs out at once unless the server blocks it (app/fast_camp_option.h), off by default.
+    if (auto v = app::fast_camp_option(config_, conn_.get(), o)) return v;
     if (o == "clip_plane") return opts_.clip_plane;
     if (o == "max_camera_distance") return static_cast<int>(std::lround(max_camera_distance_));
     if (o == "mouse_invert_y") return mouse_invert_y_ ? 1 : 0;
@@ -744,10 +756,8 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         save_config_soon();
         return;
     }
-    if (o == "fast_camp") {
-        config_.set_bool("game.fast_camp", v != 0);
+    if (app::set_fast_camp_option(config_, conn_.get(), o, v)) {
         save_config_soon();
-        if (conn_) conn_->set_fast_camp(v != 0);
         return;
     }
     if (o == "news_last_read" || o == "news_automatic") {
@@ -858,6 +868,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         if (conn_) conn_->set_cast_put_down(v != 0);
         return;
     }
+    if (o == "buttons_while_casting") {
+        config_.set_bool("game.buttons_while_casting", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_buttons_while_casting(v != 0);
+        return;
+    }
     if (o == "player_menu") {
         player_menu_ = v != 0;
         config_.set_bool("mouse.player_menu", player_menu_);
@@ -867,6 +883,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     if (o == "right_click_consider") {
         right_click_consider_ = v != 0;
         config_.set_bool("mouse.right_click_consider", right_click_consider_);
+        save_config_soon();
+        return;
+    }
+    if (o == "right_click_corpse_consider") {
+        right_click_corpse_consider_ = v != 0;
+        config_.set_bool("mouse.right_click_corpse_consider", right_click_corpse_consider_);
         save_config_soon();
         return;
     }
@@ -975,6 +997,8 @@ void ClientApp::apply_settings() {
         assets::texture_folder_setting(config_.get_string("display.texture_folder", ""), platform::textures_dir());
     if (textures != assets::texture_overrides().folder() || !settings_applied_) assets::texture_overrides().set_folder(textures);
     assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
+    // The built-in extensions' settings (core/extensions.h, docs/extensions.md); before any zone loads with them.
+    extensions::configure(config_);
     pc_names_ = config_.get_bool("display.pc_names", true);
     npc_names_ = config_.get_bool("display.npc_names", true);
     con_name_colour_ = config_.get_bool("display.con_name_colour", true);
@@ -985,6 +1009,7 @@ void ClientApp::apply_settings() {
     own_name_ = config_.get_bool("display.own_name", true);
     player_menu_ = config_.get_bool("mouse.player_menu", true);
     right_click_consider_ = config_.get_bool("mouse.right_click_consider", true);
+    right_click_corpse_consider_ = config_.get_bool("mouse.right_click_corpse_consider", true);
     // CEverQuest's constructor: ShowNamesLevel 0..6, anything else 4; ShowSpellEffects 0 / 1, else 1.
     show_names_ = config_.get_int("display.show_names", 4);
     if (show_names_ < 0 || show_names_ > 6) show_names_ = 4;
@@ -1057,12 +1082,14 @@ void ClientApp::apply_connection_settings() {
     conn_->set_auto_target_xtarget(config_.get_bool("combat.auto_target_xtarget", true));
     conn_->set_face_on_attack(config_.get_bool("combat.face_on_attack", true));
     conn_->set_fast_camp(config_.get_bool("game.fast_camp", false));
+    conn_->set_send_stop_at_once(config_.get_bool("game.send_stop_at_once", true));
     conn_->set_ground_npcs(config_.get_bool("display.ground_npcs", true));
     conn_->set_illusion_mounts(config_.get_bool("game.illusion_mounts", true));
     conn_->set_emu_stacking(config_.get_bool("game.emu_stacking", true));
     conn_->set_cast_animation_fallback(config_.get_bool("game.cast_animation_fallback", true));
     conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
     conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
+    conn_->set_buttons_while_casting(config_.get_bool("game.buttons_while_casting", true));
 }
 
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {

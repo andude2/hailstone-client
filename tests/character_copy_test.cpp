@@ -12,6 +12,7 @@
 #include "core/character_copy.h"
 #include "core/character_files.h"
 #include "scratch_dir.h"
+#include "ui/dev_screens.h"
 
 namespace fs = std::filesystem;
 using namespace hailstone;
@@ -209,4 +210,25 @@ TEST_CASE("Character copy: a taken stamp gets a number, and the newest backup is
     CHECK(last_copy_backup(s.backups) == a.backup);
     CHECK(undo_character_copy("box", a.backup, s.servers) == 1);
     CHECK(read(s.dir("World One", "Beta") / "chat.ini") == "beta chat");
+}
+
+TEST_CASE("Character copy: the server's last copy can still be undone when the login screen opens again") {
+    Setup s;
+    CHECK(copy_backups_dir("box", s.servers) == s.servers / "box" / "copy-backups");
+    const CopyReport r = copy_character_settings("box", {"World One", "Alpha"}, {{"World One", "Beta"}},
+                                                 CopyPart::Layout | CopyPart::Chat, copy_backups_dir("box", s.servers),
+                                                 "20261129-153000", s.servers);
+    REQUIRE(r.characters == 1);
+    ui::LoginView v;
+    v.servers_dir = s.servers;
+    ServerProfile p;
+    p.id = "box";
+    p.name = "Box";
+    v.profiles = {p};
+    ui::select_profile(v, 0); // as at a start
+    CHECK(v.box.copy_backup == describe_copy_backup(r.backup));
+    CHECK_FALSE(v.box.copy_backup.empty());
+    REQUIRE(undo_character_copy("box", r.backup, s.servers) >= 0);
+    ui::select_profile(v, 0);
+    CHECK(v.box.copy_backup.empty()); // undone: nothing left to undo
 }

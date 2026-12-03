@@ -12,6 +12,7 @@
 #include "core/character_files.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "core/server_profile.h"
 
 namespace hailstone {
 
@@ -275,6 +276,10 @@ CopyReport copy_character_settings(std::string_view profile, const CopyTarget& f
     if (report.characters == 0) fs::remove_all(backup, ec);
     else report.backup = backup;
     return report;
+}
+
+fs::path copy_backups_dir(std::string_view id, const fs::path& servers) {
+    return profile_dir(id, servers) / "copy-backups";
 }
 
 fs::path last_copy_backup(const fs::path& backups_root) {

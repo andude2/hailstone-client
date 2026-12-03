@@ -18,11 +18,15 @@ struct ImFont;
 struct ImFontAtlas;
 struct ImFontConfig;
 union SDL_Event;
+struct ImDrawList;
 
 namespace hailstone::platform { class Window; }
 namespace hailstone::render { class VkContext; struct FrameInfo; }
 
 namespace hailstone::ui {
+
+// Changes when the UI fonts are rebuilt, including a new face at the same size.
+std::uint32_t ui_font_revision();
 
 namespace detail {
 // Shared by the default, sized UI, chat and nameplate fonts.
@@ -36,6 +40,11 @@ bool build_ui_font_atlas(ImFontAtlas& atlas);
 inline constexpr char kRobotoFontName[] = "RobotoRegular";
 inline constexpr char kRobotoLargeFontName[] = "RobotoRegular (Large)";
 void add_bundled_fonts(ImFontAtlas& atlas, const std::filesystem::path& dir, float scale);
+
+// The current context's queued input events want a fresh cached HUD (ImGuiLayer::needs_refresh): any event but a
+// mouse move, and a mouse move over a window or while the UI holds the mouse. Mouse moves under mouse look are the
+// camera's.
+bool queued_input_needs_refresh(bool mouse_look);
 
 // The current context's settings file from `ini_path` (io.IniFilename points into it) to `to` (UTF-8; empty: none),
 // outside a frame. Once ImGui has loaded its settings, those of the file left are saved to it first; then a `to` that
@@ -88,13 +97,19 @@ public:
     ImGuiLayer(const ImGuiLayer&) = delete;
     ImGuiLayer& operator=(const ImGuiLayer&) = delete;
 
-    // Starts a UI frame. Call once per loop iteration after Window::poll_events,
+    // Starts a UI frame after Window::poll_events,
     // then issue ImGui calls, then render() inside the frame's rendering.
     void new_frame();
+    // A queued event or an interaction in progress wants a fresh screen UI.
+    bool needs_refresh(bool mouse_look) const;
+    // Scene-relative draws use independent lists when the screen UI is cached.
+    void start_live_overlays(bool cached);
+    ImDrawList* world_draw_list();
+    ImDrawList* foreground_draw_list();
     // Ends the frame's scene (VkContext::begin_overlay) and records the UI over it.
     // Call before VkContext::end_frame. If the frame was skipped, call
     // end_frame_without_render() instead so ImGui's frame is closed.
-    void render(const render::FrameInfo& frame);
+    void render(const render::FrameInfo& frame, bool cached = false);
     void end_frame_without_render();
     // Presentation only: hiding retires input/drag/focus, not a window's shown state or saved layout.
     void set_visible(bool visible);
@@ -184,6 +199,7 @@ private:
     bool plate_bold_ = false;
     float min_text_points_ = 0.0f;
     bool fonts_dirty_ = false;
+    bool window_changed_ = false;
     bool frame_open_ = false;
     bool reset_interaction_pending_ = false;
     detail::ImGuiVisibility visibility_;
@@ -191,6 +207,9 @@ private:
     bool pad_nav_ = false;
     bool mouse_locked_ = false;
     std::vector<std::string> pad_windows_; // request_window_focus's windows, newest last
+    struct LiveOverlays;
+    std::unique_ptr<LiveOverlays> live_overlays_;
+    bool live_overlays_active_ = false;
     bool pad_nav_applied_ = false;
     void* nav_pad_ = nullptr;                  // the SDL_Gamepad ImGui's backend was given
     bool pointer_left_ = false, pointer_right_ = false; // the pad pointer's buttons as ImGui has them

@@ -191,7 +191,11 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
             const glm::vec3 feet_probe_offset(0.0f, 0.0f, s.heights.avatar_height - 0.25f);
             for (float ms : steps) {
                 const glm::vec3 before = b.position;
-                mechanics::step_remote_spawn(b, ms, s.is_npc);
+                // GetEnvCoefficients @0x8d09d0 takes a liquid's coefficients only in fly mode 0 (gravity's branch;
+                // PlayerPhysics_SetFlyMode @0x8d0910 sets its +4 for mode 0 alone) and levitating (2, 5). In 1, 3 and
+                // 4 it takes the air's, 0.8 and 0.625: the ground's numbers here.
+                const bool liquid_mode = s.fly_mode == 0 || s.fly_mode == 2 || s.fly_mode == 5;
+                mechanics::step_remote_spawn(b, ms, s.is_npc, liquid_mode ? s.body_wet : std::uint8_t{0});
                 // DoCollisionMovement resets +0x24 when moving, and actor hits set it again. A still spawn keeps
                 // its last contact. Riders and NoCollide bodies do not run this sweep. The current remote
                 // predictor leaves vertical integration to server updates, but a vertical move still probes.
@@ -207,16 +211,23 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
                 // CollisionPass's landing check (LandingAndFallCheck) runs with every step, so a spawn stands at
                 // floor + AvatarHeight (feet = z - AvatarHeight) at rest too: the server places NPCs with its own
                 // per-race offsets (EQEmu's GetZOffset: 0.7 x 0.2 x size for a dwarf), not the client's AvatarHeight.
-                // Gravity takes a grounded spawn down to the floor; a flying or levitating one is only kept out of it.
-                // A spawn at rest settles only onto a floor within kRestSettleReach; farther (an EQEmu map that puts it
-                // in the air) it stays at the server's z, unless ground_npcs draws it lower.
+                // Gravity takes a grounded spawn (fly mode 0, or 3 as ground_npcs counts it) down to the floor; a
+                // flying or levitating one is only kept out of it, moving or not (its hover holds it where its updates
+                // put it: landed, a levitating player hugged the ground while it moved and rose when it stopped).
+                // Fly mode 4 (floating) is kept at its height too, Hailstone's choice: GetEnvCoefficients @0x8d09d0
+                // puts a mode-4 body's z at a floor it asks for 10 under it at every step, and what that answers for
+                // another spawn is not traced (docs/unknowns.md "Floating spawns"). A
+                // grounded spawn at rest settles only onto a floor within kRestSettleReach; farther (an EQEmu map that
+                // puts it in the air) it stays at the server's z, unless ground_npcs draws it lower.
                 if (floor) {
                     const bool moved = b.position != before;
                     landed_floor = std::numeric_limits<float>::quiet_NaN(); // only the last step's landing counts
                     if (auto f = floor(b.position)) {
                         const float z = *f + s.heights.avatar_height;
-                        const bool settle = moved || (s.fly_mode == 0 ? std::fabs(z - b.position.z) <= kRestSettleReach
-                                                                     : z > b.position.z);
+                        const bool grounded = s.fly_mode == 0 || s.fly_mode == 3;
+                        const bool settle = (moved && grounded) ||
+                                            (s.fly_mode == 0 ? std::fabs(z - b.position.z) <= kRestSettleReach
+                                                             : z > b.position.z);
                         // At the surface a player can have their body above water with their feet still in it.
                         // Keep their reported depth if the floor would put their body underwater. On a shallow
                         // bank with only the feet wet, the player can still settle onto the floor.
