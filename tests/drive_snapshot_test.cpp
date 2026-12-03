@@ -16,6 +16,7 @@
 #include "net/merchant_packets.h"
 #include "net/opcodes.h"
 #include "net/spell_packets.h"
+#include "net/task_packets.h"
 #include "net/trade_packets.h"
 #include "net/zone_packets.h"
 #include "plugin/hooks.h"
@@ -525,6 +526,102 @@ TEST_CASE("drive snapshot: drop_on_doll and auto_inventory relay to headless and
     fresh.inventory_revision = source.inventory().revision();
     CHECK(source.apply_drive_action(fresh, false));
     CHECK_FALSE(source.inventory().cursor());
+}
+
+// The inventory Destroy button and the task window's Remove both ask first. A question asked on the mirror
+// itself is dropped (the mirror shows the source's questions), so the button relays whole: the headless asks,
+// its question streams back in the drive state, and the mirror's Yes answers it there.
+TEST_CASE("drive snapshot: destroy held and abandon task ask on the headless and act on its Yes") {
+    MockEqServer server;
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+
+    net::ConnectionOptions options = quick_options();
+    options.snapshot_journal = true;
+    net::GameConnection source(game, std::move(options));
+    auto step = [&] {
+        source.update();
+        server.poll();
+    };
+    source.start(server.ticket());
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::CharacterSelect; }));
+    source.enter_world("Gennro");
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::InZone; }));
+    REQUIRE(pump(step, [&] { return source.player_status().max_hp != 0; }));
+    REQUIRE(source.inventory().at(ItemSlot::possessions(kSlotGeneral1)) != nullptr);
+
+    net::GameConnection mirror(game, quick_options());
+    std::vector<DriveAction> relayed;
+    mirror.set_drive_control(true);
+    mirror.set_drive_input([&](const DriveAction& action) { relayed.push_back(action); });
+    mirror.apply_snapshot(source.capture_snapshot());
+    auto sync_mirror = [&] {
+        DriveSnapshot local = source.capture_local_state();
+        local.ui = source.capture_drive_ui();
+        mirror.apply_local_state(local, false);
+    };
+    sync_mirror();
+
+    // An item on the cursor, picked up through the headless as usual.
+    mirror.click_slot(ItemSlot::possessions(kSlotGeneral1), true);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::MoveItem) == 1; }));
+    sync_mirror();
+    REQUIRE(mirror.inventory().cursor() != nullptr);
+
+    // Destroy with Fast Item Destroy off: the mirror relays the button and asks nothing itself; the headless
+    // asks, the question streams back, and the mirror's Yes destroys on the headless (MoveItem to nowhere).
+    mirror.destroy_held();
+    REQUIRE(relayed.back().kind == DriveActionKind::DestroyHeld);
+    CHECK_FALSE(mirror.confirmation());
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(source.confirmation());
+    CHECK(source.confirmation()->id == kConfirmDestroy);
+    sync_mirror();
+    REQUIRE(mirror.confirmation());
+    CHECK(mirror.confirmation()->id == kConfirmDestroy);
+    mirror.answer_confirmation(true);
+    REQUIRE(relayed.back().kind == DriveActionKind::Answer);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK_FALSE(source.inventory().cursor());
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::MoveItem) == 2; }));
+    const auto move = std::find_if(server.zone_log.rbegin(), server.zone_log.rend(),
+                                   [](const AppPacket& packet) { return packet.opcode == to_wire(Op::MoveItem); });
+    REQUIRE(move != server.zone_log.rend());
+    auto last_move = decode_move_item(*move);
+    REQUIRE(last_move);
+    CHECK(last_move->from.same(ItemSlot::possessions(kSlotCursor)));
+    CHECK(last_move->to.same(ItemSlot::invalid()));
+    sync_mirror();
+    CHECK_FALSE(mirror.confirmation());
+    CHECK_FALSE(mirror.inventory().cursor());
+
+    // The task window's Remove, the same way: the selected task rides in the action, the headless asks with
+    // that selection (its ConfirmAbandonTask checks it), and the Yes sends OP_CancelTask.
+    game::Task task;
+    task.task_id = 4242;
+    task.type = game::kTaskTypeQuest;
+    task.sequence = 4;
+    task.title = "Task 4242";
+    source.receive_zone_packet_for_test(encode_task_description(task));
+    mirror.receive_zone_packet_for_test(encode_task_description(task));
+    REQUIRE(mirror.tasks().find(task.type, task.sequence) != nullptr);
+    mirror.set_task_window_selection(std::make_pair(task.type, task.sequence));
+    mirror.ask_abandon_task(task.type, task.sequence);
+    REQUIRE(relayed.back().kind == DriveActionKind::AbandonTask);
+    CHECK(relayed.back().argument == task.type);
+    CHECK(relayed.back().dialog == task.sequence);
+    CHECK_FALSE(mirror.confirmation());
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(source.confirmation());
+    CHECK(source.confirmation()->id == kConfirmAbandonTask);
+    sync_mirror();
+    REQUIRE(mirror.confirmation());
+    mirror.answer_confirmation(true);
+    REQUIRE(relayed.back().kind == DriveActionKind::Answer);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.task_abandon_sent());
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::CancelTask) == 1; }));
 }
 
 TEST_CASE("drive snapshot: AA table and state survive snapshots and train/percent/activate relay in drive control") {

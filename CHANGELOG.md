@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Returning from viewing or driving a headless crew character no longer puts your whole chat history into the chat windows a second time (old lines, such as a script's startup warnings, showed again as if new, and the saved history doubled at every swap). A history file that already holds the doubled lines keeps them until it is deleted.
 - MacroQuest's `${GameTime}` (and its `Hour` and `Time24`) tells the same time as `/time`: the server's hour 12 is 11 AM, so the TLO now gives hour 11 (0..23, as MacroQuest's `Hour` does) where it gave 12 before. `Night` is read from that clock hour too, so night now runs from 19:00 to 06:00 of the time `${GameTime}` shows. A script that compared `GameTime.Hour` against the server's raw 1..24 hour needs its hour one less.
+- Driving a headless character in the graphical window: the Inventory window's Destroy button and the task window's Remove now work. Their "are you sure?" question was asked on the viewing window's own connection, which a driven character's window drops in favour of the headless character's questions, so the click did nothing; the button now goes to the headless character, which asks, and your answer in the window completes it there. With Fast Item Destroy on, Destroy already worked.
 - Headless clients start the player's Lua scripts listed in `scripts.autoload`, subject to the server's script rules, just like graphical clients.
 - Headless clients join the local Lua actors mesh by default, like graphical clients, and identify messages with their login account. Set `actors.network = off` in `hailstone.ini` to keep their scripts local.
 - Fixed a player trade that could hand your items to someone other than the player in the trade window. EQEmu moves a trade to anyone who answers a trade request, even one you never sent; Hailstone now cancels such answers (the server gives the items back and the trade window closes).
@@ -58,6 +60,7 @@
 
 - Modern Item inspection keeps Class, Race, Slots and deity restrictions visible while you scroll the item stats and details.
 - Modern item inspection lays the stats out in the stock window's three columns, at the rows the game gives them, instead of folding and reordering them when the window is narrow.
+- Modern item inspection: the comparison's change for a stat (such as `+50`) has room of its own after the value and its heroic bonus instead of landing on the heroic, and the window widens while an item's changes show so name, value, heroic and change all fit. Your saved window size is kept and used again for an item with no changes to show.
 - Launching a headless crew from the Windows client no longer opens console windows.
 
 - Music that an emitter or the zone asks for before its file is read no longer stalls the game while the sound archives are indexed or the file is read: it starts a moment later, once the file has been read in the background.

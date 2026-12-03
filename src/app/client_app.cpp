@@ -1850,6 +1850,11 @@ bool ClientApp::switch_to_crew(const std::filesystem::path& file, bool interact,
         save_chat_history(true);
         parked_conn_ = std::move(conn_);
         parked_game_view_ = std::move(game_view_);
+        // As back_to_login: the lines just saved come back through the history on the return, so the parked
+        // view keeps none of them (the connection queues what arrives while parked, shown after them).
+        // Keeping both put the whole history into the windows again at every return.
+        parked_game_view_.chat.lines.clear();
+        ++parked_game_view_.chat.revision;
         game_view_ = {};
         parked_ui_character_dir_ = std::exchange(ui_character_dir_, {});
         parked_layout_for_ = std::exchange(layout_for_, {});

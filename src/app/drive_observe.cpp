@@ -131,7 +131,7 @@ std::optional<net::DriveAction> decode_drive_action(std::span<const std::byte> b
         action.inventory_revision = r.le<std::uint64_t>();
         action.dialog = r.le<std::uint64_t>();
         action.item_serial = r.fixed_string(17);
-        if (action.kind > net::DriveActionKind::AASetPercent) return std::nullopt;
+        if (action.kind > net::DriveActionKind::AbandonTask) return std::nullopt;
         if (action.kind == net::DriveActionKind::Command) action.text = get_string(r, kMaxCommandLen);
         if (!r.empty()) return std::nullopt;
         return action;

@@ -782,6 +782,15 @@ bool GameConnection::apply_drive_action(const DriveAction& action, bool full_con
         case DriveActionKind::DestroyCursor:
             destroy_cursor();
             return true;
+        case DriveActionKind::DestroyHeld:
+            destroy_held();
+            return true;
+        case DriveActionKind::AbandonTask: {
+            const auto sequence = static_cast<std::uint32_t>(action.dialog);
+            set_task_window_selection(std::make_pair(action.argument, sequence));
+            ask_abandon_task(action.argument, sequence);
+            return true;
+        }
         case DriveActionKind::MoveCoin: {
             const int from = action.socket;
             const int to = static_cast<int>((action.dialog >> 16) & 0xffffu);

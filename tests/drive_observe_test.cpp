@@ -220,13 +220,14 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
     for (DriveActionKind kind :
          {DriveActionKind::AutoInventory, DriveActionKind::DropOnDoll, DriveActionKind::AutoBank,
           DriveActionKind::AATrain, DriveActionKind::AATrainButton, DriveActionKind::AAActivate,
-          DriveActionKind::AASetPercent}) {
+          DriveActionKind::AASetPercent, DriveActionKind::DestroyHeld, DriveActionKind::AbandonTask}) {
         DriveAction act;
         act.kind = kind;
         act.argument = 502;
         act.socket = 1;
         act.zone_generation = 5;
         act.inventory_revision = 11;
+        act.dialog = 9; // AbandonTask's sequence rides here
         auto out = app::decode_drive_action(app::encode_drive_action(act));
         REQUIRE(out);
         CHECK(out->kind == kind);
@@ -234,6 +235,7 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
         CHECK(out->socket == 1);
         CHECK(out->zone_generation == 5);
         CHECK(out->inventory_revision == 11);
+        CHECK(out->dialog == 9);
     }
 
     app::DriveForwardedPacket fwd{AppPacket(to_wire(Op::AAAction), {std::byte{1}, std::byte{2}}), true, false};

@@ -1577,6 +1577,16 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 
 ## Scripts (MacroQuest's TLOs)
 
+- **A long-running scanning script dies at the 256 MB heap limit.** `player` veeshan.lua (a 100 ms loop scanning
+  `mq.getAllSpawns()` once a second in a tracker zone, plus an ImGui window) ends with "not enough memory" after
+  roughly half an hour to a few hours (build-msvc logs, 2026-12; noticed on returning from a crew view, which does
+  not stop parked scripts). The same loop in the test harness keeps a flat live heap across thousands of scans and
+  frames (`MQ Lua: repeated spawn scans...` and `...a scanning, drawing script's heap stays bounded...` in
+  tests/mq_lua_test.cpp), so what grows in the real client is not yet identified: live retention in a path the
+  harness does not drive, or allocator accounting drift.
+  - Now: the script stops at the limit and is started again by hand; other scripts are unaffected.
+  - Settle: veeshan logging `collectgarbage('count')` before and after a full collect every few minutes in a live
+    session (live growth vs pacing), or the script's accounted heap (`Script::memory`) beside Lua's own count.
 - **`String.Replace` and `mq.doevents`.** `player`
   - `String.Replace` results are cut to 2047 bytes (MQ's MAX_STRING less one is assumed).
   - `mq.doevents` handles events queued while it runs in the same call, one thread per event, returning to Lua between them.

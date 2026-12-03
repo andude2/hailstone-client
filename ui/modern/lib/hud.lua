@@ -815,6 +815,8 @@ end
 --   opts.key                     the place's key when one script draws several windows of one screen name
 --   opts.resizable = { minW, minH }   resized from its right and bottom edges (hud.size.<window>, design pixels);
 --                                body gets the current contents' size
+--   opts.grow(dw, dh, s) -> dw, dh   with resizable: the size drawn at, from the size it has (its own or
+--                                opts.size's); the saved size is kept (the item display widens for its changes)
 -- A resizable dialog's bottom-right corner resizes it as its edges do; its scale (hud.scale.<window>, text and all)
 -- is the right-click menu's slider, or Ctrl+mouse wheel over it. A dialog with a close box also
 -- has a roll-up button beside it (and a double click on its title bar): rolled up, only the title bar is drawn
@@ -854,9 +856,15 @@ function hud.Dialog(screen, title, opts, body)
   end
   -- on screen as a whole where it fits (its title bar's close box too), else its top left corner
   local outerW, outerH = w + 20 * s, h + 40 * s -- (the padding and title bar)
+  -- the size drawn at: its saved size (or opts.size's), grown to what its contents need (opts.grow, as a frame's;
+  -- the saved size is kept, so a dialog that grows for one item is its saved size again for the next)
+  local drawnW, drawnH = dw, dh
   if opts.resizable then
     local a, b = settingPair(Setting(k.size) or "", SIZE)
-    outerW, outerH = (tonumber(a) or dw) * s, (tonumber(b) or dh) * s
+    drawnW = math.max(tonumber(a) or dw, opts.resizable[1])
+    drawnH = math.max(tonumber(b) or dh, opts.resizable[2])
+    if opts.grow then drawnW, drawnH = opts.grow(drawnW, drawnH, s) end
+    outerW, outerH = drawnW * s, drawnH * s
   end
   x = math.max(0, math.min(x, io.width - math.min(outerW, io.width)))
   y = math.max(0, math.min(y, io.height - math.min(outerH, io.height)))
@@ -893,7 +901,7 @@ function hud.Dialog(screen, title, opts, body)
     -- its size is kept in design pixels and set every frame: a new scale (the menu's Scale, Ctrl+wheel, the UI
     -- scale) zooms the whole window, not only what is in it; its edges and corner (below) change the size. It is
     -- drawn no bigger than the screen (the saved size is kept): a large scale left its foot below the screen's edge.
-    ui.SetNextWindowSize(math.min((savedW or dw) * s, io.width), math.min((savedH or dh) * s, io.height),
+    ui.SetNextWindowSize(math.min(drawnW * s, io.width), math.min(drawnH * s, io.height),
       ui.Cond.Always)
   end
   local alpha = windowAlpha(key, k, false)
