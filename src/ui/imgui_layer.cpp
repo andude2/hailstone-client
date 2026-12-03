@@ -1310,20 +1310,22 @@ ImDrawList* ImGuiLayer::foreground_draw_list() {
 
 void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     vk_.begin_overlay(frame);
-    if (!frame_open_) return;
-    if (visible() && remote_ && remote_->enabled &&
+    const bool draw = frame_open_ && visibility_.finish_frame(true);
+    frame_open_ = false;
+    // The branch's remote cursor, on a frame with fresh input. Unlike the old
+    // direct renderer, the cached path below must still composite every frame,
+    // or the HUD drops on frames with no repaint (visible flashing whenever
+    // the UI refresh rate runs at or below the game frame rate).
+    if (draw && visible() && remote_ && remote_->enabled &&
         (remote_->want_capture_mouse || remote_->captured_mouse_mask != 0) &&
         remote_->mouse_cursor >= 0 && remote_->mouse_cursor < ImGuiMouseCursor_COUNT) {
         ImGui::SetMouseCursor(static_cast<ImGuiMouseCursor>(remote_->mouse_cursor));
     }
-    const bool draw = visibility_.finish_frame(true);
-    frame_open_ = false;
-    if (!draw) return;
-    ImDrawData* data = ImGui::GetDrawData();
-    if (data->DisplaySize.x <= 0.0f || data->DisplaySize.y <= 0.0f) return;
-    if (remote_) remote_->append_to_draw_data(data);
+    ImDrawData* data = draw ? ImGui::GetDrawData() : nullptr;
+    if (data && (data->DisplaySize.x <= 0.0f || data->DisplaySize.y <= 0.0f)) data = nullptr;
+    if (data && remote_) remote_->append_to_draw_data(data);
     if (!cached) {
-        ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+        if (data) ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
         return;
     }
 
