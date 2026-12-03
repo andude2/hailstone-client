@@ -1266,7 +1266,7 @@ this frame to "Plugin <this plugin>/e3 pulse". It needs no capability and works 
 - It returns 1 when counted, 0 for a bad name or time (negative, not finite) or off the client's thread.
 - The rows are inside the plugin's own, so the Plugins total does not add them again.
 
-HSMono reports each C# script's `OnPulse` and `OnUpdateImGui` this way ("Plugin HSMono/e3 pulse").
+A C# plugin host can report each script's `OnPulse` and `OnUpdateImGui` this way ("Plugin <host>/<script> pulse").
 
 ```cpp
 const auto started = std::chrono::steady_clock::now();

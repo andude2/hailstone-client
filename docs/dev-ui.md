@@ -155,7 +155,7 @@ The header's Shared members control shows the roster count and opens a managemen
 
 #### Advanced (crew) view
 
-The header's Advanced toggle (`tasks.advanced`) replaces the journal's own list and detail with the crew's: ACNet publishes every connected client's journal natively on `ezquests/progress.v3` (the EZQuests snapshot format; the script-published v2 topic is not read), and `tasks.lua` decodes each peer's snapshot when its revision changes (`BusState`/`BusStateHex`). The pane follows EZQuests' Advanced View: a one-line task list (`[Type] (# who have it) Task Name`) with a peer filter, and a detail pane with a "View objectives from" source picker (Auto = self if available), status and current step, a "Who has this task" table (one row per owner, however large the crew), then the chosen source's numbered objectives in three columns, each Progress cell's tooltip listing every owner's progress on that objective. No publisher script is needed on the crew; the EZQuests GUI window is a separate reader of its own v2 data.
+The header's Advanced toggle (`tasks.advanced`) replaces the journal's own list and detail with the crew's: A crew plugin can publish every connected client's journal natively on `ezquests/progress.v3` (a quest-snapshot format; the script-published v2 topic is not read), and `tasks.lua` decodes each peer's snapshot when its revision changes (`BusState`/`BusStateHex`). The pane follows an Advanced task view: a one-line task list (`[Type] (# who have it) Task Name`) with a peer filter, and a detail pane with a "View objectives from" source picker (Auto = self if available), status and current step, a "Who has this task" table (one row per owner, however large the crew), then the chosen source's numbered objectives in three columns, each Progress cell's tooltip listing every owner's progress on that objective. No publisher script is needed on the crew; other quest windows keep reading their own v2 data.
 
 #### The tracker
 
@@ -182,8 +182,8 @@ The client target copies the UI packs after linking. For a Lua-only edit that do
 
 ## The Lua windows
 
-Modern Inventory arranges equipment around an open paper doll, with weapons and ammo at the bottom. With the
-MQACNet inventory add-on loaded, its Compare tab selects slots on the doll and shows the local item alongside
+Modern Inventory arranges equipment around an open paper doll, with weapons and ammo at the bottom. With a
+crew inventory plugin loaded, its Compare tab selects slots on the doll and shows the local item alongside
 the items worn in that slot by connected peers. Advanced Inventory's sidebar OWNER section offers My Character,
 All Connected and individual peers; a peer view keeps the same toolbar, filter sidebar, list/grid and footer
 as My Character, with icons, owner/place/level/quantity/value/tribute/weight columns and, on a detailed
@@ -192,10 +192,10 @@ items and are read-only. A legacy (v1) snapshot shows name, icon, count and AC/H
 An empty equipment slot and an unavailable peer inventory have separate labels.
 
 Trading: a row's right-click menu (**Trade to**), in your view and the crew view alike, asks the
-item's owner to trade it to a chosen character (EZInventory's Give/Trade). ACNet hands Sentinel its
+item's owner to trade it to a chosen character (a crew inventory plugin's Give/Trade). The inventory plugin hands the owner's automation its
 `/crewtradeask`; the owner publishes it (`traderequest`), walks to the recipient and runs the client's
 `/crewtrade <slot> <sub> <target>` job, which picks the whole stack up, opens the trade, offers it and
-accepts; the recipient's Sentinel accepts as a crew peer, and the outcome returns (`traderesult`, shown
+accepts; the recipient's automation accepts as a crew peer, and the outcome returns (`traderesult`, shown
 with `/crew relay`). Worn and carried items only: the bank is not in the crew snapshot, and a bag with
 anything in it, a kept item and a No Trade item are refused by the job.
 
@@ -1156,9 +1156,9 @@ Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loo
 
 **Frame sections** are laps marked by the main loop and `LuaUi::frame` (`core/frame_sections.h`): the Update, UI and Record phases' main calls (Update: connection, automation, world objects, player, spawn smoothing), the Record phase's cover and water maps, each Lua window and the map views' parts, the script scan and Lua GC. The "Frame sections" table shows each one's 60-frame average and slowest frame, with a filter (`app::SectionAverages`).
 
-Plugins and scripts have rows of their own. Each native plugin's pulse hooks (its `OnPulse` among them) are "Plugin <name> pulse", and its `OnUpdateImGui` and ImGui hooks are "Plugin <name> imgui". A Lua script's resume is "Script <name> pulse", and its `mq.imgui` windows are "Script <name> imgui". The client's own pulse hooks are "Hooks <owner> pulse". A plugin can time its own parts beneath its rows (the SDK's `frame_section`, docs/plugins.md "Timing a plugin's parts"): HSMono gives each C# script's `OnPulse` and `OnUpdateImGui` as "Plugin HSMono/<script> pulse" and "... imgui", only in the frames the script was called (not while `mq_Delay` holds it). The pulse rows are inside "automation", and the imgui rows inside "plugins and scripts imgui". Work a plugin does on its own threads is not counted.
+Plugins and scripts have rows of their own. Each native plugin's pulse hooks (its `OnPulse` among them) are "Plugin <name> pulse", and its `OnUpdateImGui` and ImGui hooks are "Plugin <name> imgui". A Lua script's resume is "Script <name> pulse", and its `mq.imgui` windows are "Script <name> imgui". The client's own pulse hooks are "Hooks <owner> pulse". A plugin can time its own parts beneath its rows (the SDK's `frame_section`, docs/plugins.md "Timing a plugin's parts"): A C# plugin host can give each C# script's `OnPulse` and `OnUpdateImGui` as "Plugin <host>/<script> pulse" and "... imgui", only in the frames the script was called (not while `mq_Delay` holds it). The pulse rows are inside "automation", and the imgui rows inside "plugins and scripts imgui". Work a plugin does on its own threads is not counted.
 
-Buttons above the filter pick the rows of one kind by their names' prefixes (`core::frame_sections::kind_of`): All, Plugins, Scripts, Lua windows (`Lua window ...`) or Client (every other row). The text filter applies on top, so Plugins with `hsmono` shows HSMono's two rows. With Plugins, Scripts or Lua windows picked, a line under the table gives the rows' averages added up; the kinds' rows do not nest, so the sum is their time together (a plugin's parts, inside its own rows, are not added).
+Buttons above the filter pick the rows of one kind by their names' prefixes (`core::frame_sections::kind_of`): All, Plugins, Scripts, Lua windows (`Lua window ...`) or Client (every other row). The text filter applies on top, so filtering Plugins by a host's name shows that host's rows. With Plugins, Scripts or Lua windows picked, a line under the table gives the rows' averages added up; the kinds' rows do not nest, so the sum is their time together (a plugin's parts, inside its own rows, are not added).
 
 Besides the average over every frame, the table gives "per run", the average in the frames the row had time, and "ran", how many of the 60 frames those were. A script that waits most frames has a low average, a small "ran" and its real cost in "per run". A click on a column's header sorts by it; the average, longest first, is the default.
 

@@ -32,11 +32,10 @@ hailstone_headless --crew crew.ini
 - `--exec` lines run once after the first zone-in, `--exec-zone` lines at
   every zone-in, both through the same command path a typed line takes. The
   leading `/` of an --exec line is optional (a shell may eat it, and the line
-  must not turn into a say). For
-  the HSMono plugin (the C# Sentinel host, `plugins/HSMono` in the data
-  folder): `--exec "/mono load Sentinel"`. HSMono restarts Sentinel itself
-  at later zone-ins; its windows do not draw headless and it says so in the
-  log, while its pulses, commands and broker traffic run as usual.
+  must not turn into a say). For a plugin with its own load line (see that plugin's own docs for the exact
+line): such a host restarts its automation itself at later zone-ins; its
+windows do not draw headless and it says so in the log, while its pulses,
+commands and broker traffic run as usual.
 - `--status-file` is rewritten once a second (`state=`, `zone=`,
   `character=`) for a supervisor to watch; each character's log is
   `logs/headless-<character>.log` in the data folder, so a crew's logs
@@ -44,9 +43,9 @@ hailstone_headless --crew crew.ini
 - `--data-dir DIR` (or the `HAILSTONE_DATA_DIR` environment variable) shares
   another Hailstone folder — normally the graphical client's — as the data
   folder: its `plugins/`, per-character plugin configs and `servers/`
-  profiles. A crew automation's own settings live there (HSMono's
-  `sentinel.json`, which starts Sentinel's broker comms, and the character
-  configs under it), so a headless run meant to join a crew should point at
+  profiles. A crew automation's own settings live there (its own config
+  file, which starts its broker comms, and the character configs alongside
+  it), so a headless run meant to join a crew should point at
   the same folder its graphical clients use; on its own worktree folder it
   finds none of them and the automation runs on shipped defaults.
 - One process runs one character. Run several for a crew, as with the
@@ -129,13 +128,13 @@ every member already running.
 data_dir=C:/Hailstone
 game_dir=C:/EQ/EZ Server
 stagger=10
-autoload=HSMono
+autoload=<automation-plugin>
 chat_log=0
 
 [Okhealz]
 server=ez-server
 account=crew1
-exec=/mono load Sentinel
+exec=/<automation-load-line>
 
 [Tankguy]
 server=EZ Server
@@ -176,9 +175,9 @@ Member keys: `character`, `world`, `exec`, `exec_zone`, `game_dir`,
 (1/0, over the shared one). Shared
 keys in `[crew]`: `data_dir`, `game_dir`, `stagger` (default 10 s
 between launches, so 23 logins do not land at once), `autoload`
-(the plugins each member loads — a crew driving Sentinel wants only
-its host, e.g. `autoload=HSMono`, so no member also opens a second
-command bridge or broker client of its own) and `chat_log` (0, the
+(the plugins each member loads — a crew run by a single automation host
+loads only that host, e.g. `autoload=<automation-plugin>`, so no member
+also opens a second command bridge or broker client of its own) and `chat_log` (0, the
 crew default: chat lines are omitted from each worker's diagnostic log.
 Set `chat_log=1` to write each chat event once. For a standalone worker,
 `--no-chat-log` suppresses diagnostic chat. In both cases plugins still
@@ -217,7 +216,7 @@ In A's window, type `/crew`. The Crew window lists the `drive-*.txt` files in
 `<data dir>/run` with their character names; **View** switches the window to
 that character. The buttons are commands too: `/crew <name>` takes that
 character (**Control**, or **View** when it serves no control lease) and
-`/crew release` hands the window back, which is what Sentinel's peer table
+`/crew release` hands the window back, which is what the automation's roster
 queues when a name there is clicked (its own row releases). A member
 whose headless is down (no drive file, so no button) comes back with
 `/crew launch <name>`: the window starts a one-member supervisor
@@ -258,7 +257,7 @@ diagnostic viewer stays read-only.
 the headless character's live `GameConnection`:
 
 - **Headless stays the single authority:** the headless never freezes, never stops its plugins or scripts
-  (Sentinel/ACNet keep pulsing continuously), never lends or closes its UDP/UCS sessions, and never tears down or
+  (its plugins keep pulsing continuously), never lends or closes its UDP/UCS sessions, and never tears down or
   rebuilds `GameConnection`.
 - **One-way view stream + live actions:** on attach, the headless sends a compacted state snapshot (chunked in 1 MiB
   pieces when over 1 MiB) and streams live zone packets, chat lines (including UCS tells and plugin output), and local
@@ -275,9 +274,9 @@ the headless character's live `GameConnection`:
   `automation.imgui(false)` only while a graphical viewer is attached. The GUI hides the parked character's plugin
   windows, forwards mouse/keyboard/text input to the headless (read-only in plain Observe), uploads on-demand RGBA32
   font atlas updates, resolves `PluginHostApi::spell_icon` draw commands locally against the GUI's `UiTextures` spell
-  sheets without streaming sheet pixels, and composites the headless character's live plugin windows (such as Sentinel's
+  sheets without streaming sheet pixels, and composites the headless character's live plugin windows (such as a plugin's
   mini-UI, buff/song icons, and peer table) directly over the scene. `/crew` commands triggered by plugins on the headless (including clicking another
-  member or the parked character in Sentinel's peer table) are forwarded back to the GUI.
+  member or the parked character in the automation's peer table) are forwarded back to the GUI.
 - **Fearless switching and zone changes:** switching away, releasing, closing, or even crashing the GUI window simply
   closes the local pipe — the headless keeps playing without dropping a single tick or losing state. If the headless
   character zones while controlled, it pushes a fresh zone snapshot over the same pipe so the GUI loads the new zone
@@ -315,7 +314,7 @@ client) and `${Hailstone.ViewerConnected}` (`TRUE` while a graphical viewer is a
 
 ## Resurrection and item clicks
 
-Sentinel can use `${Me.RezPending}` to find an actionable resurrection
+A bot plugin can use `${Me.RezPending}` to find an actionable resurrection
 offer after respawning at bind or while hovering. `/rez` accepts the offer
 or selects the available resurrection destination.
 
@@ -347,7 +346,7 @@ the server's own folder needs the player's recorded yes for its bytes: there
 is no window to ask with, so headless never answers the question itself. It
 logs the pending consent once and the plugin stays unloaded; allow it from
 the graphical client on that server first. A player's own plugins (such as
-HSMono in `plugins/`) need no consent and load by the usual
+a C# host in `plugins/`) need no consent and load by the usual
 `plugins.autoload` rules — headless loads every allowed one (`"*"`).
 Player Lua scripts named in `hailstone.ini`'s `scripts.autoload` are also
 started by headless when the server's rules allow them, matching the

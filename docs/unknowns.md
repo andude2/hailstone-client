@@ -339,7 +339,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     only bit 0x04 as interactive.
   - Settle: a capture of a destructible spawn with a suffix, or the original's register use at `UnSerializeSpawn`.
 
-- **Headless client (`hailstone_headless`, docs/headless.md).** `player` login, zone-in and plugin load are live (a cleric in Kael Drakkel on EZ Server, HSMono loaded with every capability), but Sentinel itself has not run headless yet, so whether its cleric automation behaves the same without the graphical client's UI-host services is untested. Headless ability activation has not been verified against a live server; `/keypress` and `/face` still report "unavailable"; `Navigator` is driven into the movement body, but a headless chase and zone-line walk have not been checked live, and doors have no models headless so a closed door does not stop a walk; what each Sentinel class path actually reaches for would be settled by the live cleric check in docs/todo.md ("Headless client").
+- **Headless client (`hailstone_headless`, docs/headless.md).** `player` login, zone-in and plugin load are live (a cleric in Kael Drakkel on EZ Server, plugins loaded with every capability), but the crew automation itself has not run headless yet, so whether its cleric behavior is the same without the graphical client's UI-host services is untested. Headless ability activation has not been verified against a live server; `/keypress` and `/face` still report "unavailable"; `Navigator` is driven into the movement body, but a headless chase and zone-line walk have not been checked live, and doors have no models headless so a closed door does not stop a walk; what each automation class path actually reaches for would be settled by the live cleric check in docs/todo.md ("Headless client").
 - **Drive pipe (docs/research/drive-headless.md, D0).** `player` the tested transport is a loopback TCP stream on `127.0.0.1` with a 256-bit token. It has no OS peer-credential check, so a local user who knew the ephemeral port and token could connect; the token comes from `std::random_device`, not a cryptographic source; and the Windows named-pipe and Unix-domain-socket backends are not implemented. A named pipe with a current-user DACL (Windows) and a Unix socket with `SO_PEERCRED`/`getpeereid` (POSIX), plus a CSPRNG, would settle it.
 - **Drive snapshot (docs/research/drive-headless.md, D1).** `player` the zone journal is bounded at 64 MiB and a longer session truncates it; the snapshot does not carry bank/shared-bank items, an open merchant/trade/loot session, the chat backlog, plugin state, or buff/cooldown timers shortened to their remaining time. A truncated journal says so and a caller must not trust it. A live attach/detach with a long-running character, plus a timer delta or a re-sent buff packet, would settle how much of this matters.
 - **Drive observe in A's window (docs/research/drive-headless.md, D2).** `player` the headless server, snapshot, live packets, local state and the `/crew` View/Release swap build, but have not been run on a display. A's parked connection keeps updating. Same-instance switches reuse the scene and reload the character's layout. `spell_ui_`/`item_ui_` and other C++ panels may retain state across a switch. A live run with View, Interact, and Release would settle scene timing, prompt behavior, and which panel state follows the character.
@@ -1577,7 +1577,7 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 
 ## Scripts (MacroQuest's TLOs)
 
-- **A long-running scanning script dies at the 256 MB heap limit.** `player` veeshan.lua (a 100 ms loop scanning
+- **A long-running scanning script dies at the 256 MB heap limit.** `player` a scanning script (a 100 ms loop scanning
   `mq.getAllSpawns()` once a second in a tracker zone, plus an ImGui window) ends with "not enough memory" after
   roughly half an hour to a few hours (build-msvc logs, 2026-12; noticed on returning from a crew view, which does
   not stop parked scripts). The same loop in the test harness keeps a flat live heap across thousands of scans and
@@ -1585,7 +1585,7 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   tests/mq_lua_test.cpp), so what grows in the real client is not yet identified: live retention in a path the
   harness does not drive, or allocator accounting drift.
   - Now: the script stops at the limit and is started again by hand; other scripts are unaffected.
-  - Settle: veeshan logging `collectgarbage('count')` before and after a full collect every few minutes in a live
+  - Settle: the script logging `collectgarbage('count')` before and after a full collect every few minutes in a live
     session (live growth vs pacing), or the script's accounted heap (`Script::memory`) beside Lua's own count.
 - **`String.Replace` and `mq.doevents`.** `player`
   - `String.Replace` results are cut to 2047 bytes (MQ's MAX_STRING less one is assumed).

@@ -215,7 +215,7 @@ Suggested section priority:
 | P0 | spawns (`OP_ZoneSpawns`/`OP_NewSpawn`), own position/heading, player status | Renderer, camera, movement, target range |
 | P0 | inventory (`OP_CharInventory` and the bag items), buffs, gems, group | The UI a player checks first; automation's item and heal decisions |
 | P1 | target, doors and ground objects, time of day, zone points | Targeting and the scene |
-| P1 | raid, guild, tasks, AA, tribute, mercenary | The social windows and Sentinel's raid logic |
+| P1 | raid, guild, tasks, AA, tribute, mercenary | The social windows and raid-automation logic |
 | P2 | open merchant/trade/loot/bank sessions, cursor item, quantity dialog | Nice to have; otherwise close them on attach and let the player reopen |
 | P2 | chat backlog, hot buttons, socials, spell book | Mostly already in the character's files; chat is cosmetic |
 
@@ -591,7 +591,7 @@ what the graphical client is; it is not required for the first drive feature.
 | Two models diverge during a drive | The headless resumes from a model that saw different packets | Freeze the headless model; only the GUI handles packets; replace it from the snapshot on return |
 | A duplicate packet from the headless | Two position updates or two zone entries confuse the server | Headless does not call `GameConnection::update()` while relayed; it only pumps sessions |
 | Zone change through the relay | A new real session must be created at the right moment | The relay creates it on the mirror's `connect`; live-test a zone line and a summon |
-| Plugin/MQ state on return | Sentinel and scripts may cache state or pointers | Stop and restart automation around the drive; document that in-memory automation state resets; re-run no login/zone-in hooks |
+| Plugin/MQ state on return | Automation plugins and scripts may cache state or pointers | Stop and restart automation around the drive; document that in-memory automation state resets; re-run no login/zone-in hooks |
 | Local-only actions | Item moves, target and position are not echoed by the server | The snapshot carries them; the headless does not try to infer them from packets |
 | Lease crash or pipe stall | L could be left idle or automated with stale state | Heartbeat, grace period, hold-not-resume, status file; camp only as the last resort |
 | Security of the local channel | A local process could drive or spy on a character | Current-user pipe/socket, peer check, token, no network, zone-address allowlist |
