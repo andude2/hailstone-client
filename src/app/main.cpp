@@ -388,6 +388,435 @@ void usage() {
         "viewer controls: hold right mouse to look, WASD move, Space/Ctrl up/down, Shift faster, Esc quit\n");
 }
 
+static bool parse_scene_args(Options& o, int argc, char** argv, int& i) {
+    auto arg = [&](const char* name) { return std::strcmp(argv[i], name) == 0; };
+    auto need = [&](int n) {
+        if (i + n >= argc) throw std::runtime_error(std::string(argv[i]) + " needs " + std::to_string(n) + " value(s)");
+    };
+    if (arg("--validation")) {
+        o.validation = true;
+    } else if (arg("--frames")) {
+        need(1);
+        o.frames = std::atoi(argv[++i]);
+    } else if (arg("--bench")) {
+        need(1);
+        o.bench_frames = std::max(0, std::atoi(argv[++i]));
+    } else if (arg("--bench-settle")) {
+        need(1);
+        o.bench_settle = std::max(0.0, std::atof(argv[++i]));
+    } else if (arg("--game-dir")) {
+        need(1);
+        o.game_dir = argv[++i];
+    } else if (arg("--classic-dir")) {
+        need(1);
+        o.classic_dir = argv[++i];
+    } else if (arg("--zone")) {
+        need(1);
+        o.zone = argv[++i];
+    } else if (arg("--clip-plane")) {
+        need(1);
+        o.clip_plane = std::atoi(argv[++i]);
+    } else if (arg("--pos")) {
+        need(3);
+        float x = std::strtof(argv[i + 1], nullptr), y = std::strtof(argv[i + 2], nullptr),
+              z = std::strtof(argv[i + 3], nullptr);
+        o.position = glm::vec3(x, y, z);
+        i += 3;
+    } else if (arg("--look")) {
+        need(2);
+        o.yaw_deg = std::strtof(argv[i + 1], nullptr);
+        o.pitch_deg = std::strtof(argv[i + 2], nullptr);
+        i += 2;
+    } else if (arg("--screenshot")) {
+        need(1);
+        o.screenshot = hailstone::platform::screenshot_path(argv[++i]).string();
+    } else if (arg("--fog")) {
+        need(2);
+        o.fog = glm::vec2(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr));
+        i += 2;
+    } else if (arg("--zone-fog")) {
+        need(9);
+        hailstone::game::ZoneFogInput z;
+        z.fog_enabled = std::atoi(argv[i + 1]) != 0;
+        z.fog_color = glm::vec3(std::strtof(argv[i + 2], nullptr), std::strtof(argv[i + 3], nullptr),
+                                std::strtof(argv[i + 4], nullptr)) / 255.0f;
+        z.fog_minclip = std::strtof(argv[i + 5], nullptr);
+        z.fog_maxclip = std::strtof(argv[i + 6], nullptr);
+        z.fog_density = std::strtof(argv[i + 7], nullptr);
+        z.minclip = std::strtof(argv[i + 8], nullptr);
+        z.maxclip = std::strtof(argv[i + 9], nullptr);
+        o.zone_fog = z;
+        i += 9;
+    } else if (arg("--sky")) {
+        need(1);
+        o.sky = std::atoi(argv[++i]);
+    } else if (arg("--vision")) {
+        need(1);
+        std::string_view v = argv[++i];
+        o.vision = v == "infra" ? 1 : v == "ultra" ? 2 : 0;
+    } else if (arg("--time")) {
+        need(1);
+        o.time_hour = std::strtof(argv[++i], nullptr);
+    } else if (arg("--spell-effect")) {
+        need(1);
+        o.spell_effect = std::atoi(argv[++i]);
+    } else if (arg("--plate-test")) {
+        o.plate_test = true;
+    } else if (arg("--plate-test-ghost")) {
+        need(1);
+        o.plate_test = true;
+        o.plate_ghost = std::strtof(argv[++i], nullptr);
+    } else if (arg("--plate-test-no-depth")) {
+        o.plate_test = o.plate_plain = true;
+    } else if (arg("--spell-bolt")) {
+        need(1);
+        o.spell_bolt = std::atoi(argv[++i]);
+    } else if (arg("--sky-timescale")) {
+        need(1);
+        o.sky_timescale = std::strtof(argv[++i], nullptr);
+    } else if (arg("--time-type")) {
+        need(1);
+        o.time_type = std::atoi(argv[++i]);
+    } else if (arg("--lighting")) {
+        need(1);
+        std::string m = argv[++i];
+        using hailstone::render::VertexLighting;
+        o.lighting = m == "none" ? VertexLighting::None : VertexLighting::Classic;
+        o.modern = m == "modern";
+        o.classic_smooth = m == "smooth";
+    } else if (arg("--msaa")) {
+        need(1);
+        o.scene.msaa = static_cast<std::uint32_t>(std::clamp(std::atoi(argv[++i]), 1, static_cast<int>(hailstone::render::kMaxMsaa)));
+    } else if (arg("--tonemap")) {
+        need(1);
+        o.scene.tonemap = hailstone::render::parse_tonemap(argv[++i]);
+        o.tonemap_given = true;
+    } else if (arg("--view-distance")) {
+        need(1);
+        o.view_distance = std::strtof(argv[++i], nullptr);
+    } else if (arg("--no-grass")) {
+        o.no_grass = true;
+    } else if (arg("--no-smooth-ground")) {
+        o.no_smooth_ground = true;
+    } else if (arg("--flora-push")) {
+        need(3);
+        o.flora_push = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
+                                 std::strtof(argv[i + 3], nullptr));
+        i += 3;
+    } else if (arg("--flora-distance")) {
+        need(1);
+        o.flora_distance = std::strtof(argv[++i], nullptr);
+    } else if (arg("--grass-density")) {
+        need(1);
+        o.grass_density = std::strtof(argv[++i], nullptr);
+    } else if (arg("--no-ao")) {
+        o.scene.ambient_occlusion = false;
+    } else if (arg("--no-relief")) {
+        o.no_relief = true;
+    } else if (arg("--gpu-timing")) {
+        o.gpu_timing = true;
+    } else if (arg("--depth-prepass")) {
+        o.scene.depth_prepass = true;
+    } else if (arg("--weather-age")) {
+        need(1);
+        o.weather_age = std::strtof(argv[++i], nullptr);
+    } else if (arg("--weather-stopped")) {
+        need(1);
+        o.weather_stopped = std::strtof(argv[++i], nullptr);
+    } else if (arg("--no-grade")) {
+        o.scene.color_grade = false;
+    } else if (arg("--no-horizon")) {
+        o.no_horizon = true;
+    } else if (arg("--no-land-trees")) {
+        o.no_land_trees = true;
+    } else if (arg("--stand")) {
+        o.stand = true;
+    } else if (arg("--no-clouds")) {
+        o.no_clouds = true;
+    } else if (arg("--no-zone-fog")) {
+        o.no_zone_fog = true;
+    } else if (arg("--tree-detail")) {
+        need(1);
+        o.tree_detail = std::strtof(argv[++i], nullptr) / 100.0f;
+    } else if (arg("--weather")) {
+        need(2);
+        std::string kind = argv[++i];
+        o.weather = std::pair(kind == "snow" ? 1 : 0, std::atoi(argv[++i]));
+    } else if (arg("--textures")) {
+        need(1);
+        o.textures = argv[++i];
+    } else if (arg("--no-material-maps")) {
+        o.no_material_maps = true;
+    } else if (arg("--no-fire")) {
+        o.no_fire = true;
+    } else if (arg("--fire")) {
+        need(5);
+        hailstone::render::FireSource f;
+        f.base = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
+                           std::strtof(argv[i + 3], nullptr));
+        f.height = std::strtof(argv[i + 4], nullptr);
+        f.width = std::strtof(argv[i + 5], nullptr);
+        f.seed = static_cast<float>(o.fires.size()) * 1.37f;
+        o.fires.push_back(f);
+        i += 5;
+    } else if (arg("--moon")) {
+        need(1);
+        o.moon_phase = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
+    } else if (arg("--blood-moon")) {
+        need(1);
+        o.blood_moon = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
+    } else if (arg("--aurora")) {
+        need(1);
+        o.aurora = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
+    } else if (arg("--bloom")) {
+        need(1);
+        o.scene.bloom = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
+    } else if (arg("--render-scale")) {
+        need(1);
+        o.scene.render_scale =
+            static_cast<float>(std::clamp(std::atoi(argv[++i]), hailstone::render::kMinRenderScalePercent, 100)) / 100.0f;
+    } else if (arg("--frame-gen")) {
+        o.scene.frame_gen = true;
+    } else if (arg("--screenshot-generated")) {
+        o.screenshot_generated = true;
+    } else if (arg("--upscaler")) {
+        need(1);
+        o.upscaler_name = argv[++i];
+        o.scene.upscaler = hailstone::render::upscaler_from_setting(o.upscaler_name);
+    } else if (arg("--sharpness")) {
+        need(1);
+        o.scene.sharpness = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
+    } else if (arg("--shadows")) {
+        need(1);
+        o.scene.shadow_size = static_cast<std::uint32_t>(std::max(0, std::atoi(argv[++i])));
+    } else if (arg("--light-shadows")) {
+        need(1);
+        o.scene.light_shadows = static_cast<std::uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 8));
+    } else if (arg("--exposure")) {
+        need(1);
+        o.scene.exposure = std::strtof(argv[++i], nullptr);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_client_args(Options& o, int argc, char** argv, int& i) {
+    auto arg = [&](const char* name) { return std::strcmp(argv[i], name) == 0; };
+    auto need = [&](int n) {
+        if (i + n >= argc) throw std::runtime_error(std::string(argv[i]) + " needs " + std::to_string(n) + " value(s)");
+    };
+    if (arg("--ui-demo")) {
+        need(1);
+        hailstone::app::DemoScreen screen{};
+        if (!hailstone::app::parse_demo_screen(argv[++i], screen))
+            throw std::runtime_error(std::string("unknown --ui-demo screen: ") + argv[i]);
+        o.ui_demo = screen;
+    } else if (arg("--window-size")) {
+        need(1);
+        std::sscanf(argv[++i], "%dx%d", &o.window_width, &o.window_height);
+        o.window_size_given = true;
+    } else if (arg("--window-rect")) {
+        // X,Y,W,H: the window's place and size, not saved
+        need(1);
+        int x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(argv[++i], "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w >= 160 && h >= 120) {
+            o.window_position = {{x, y}};
+            o.window_width = w;
+            o.window_height = h;
+            o.window_size_given = true;
+        }
+    } else if (arg("--minimized")) {
+        o.start_minimized = true;
+    } else if (arg("--background-fps")) {
+        need(1); // (display.background_fps for this run: app/display_flags.h)
+        ++i;
+    } else if (arg("--ui-scale")) {
+        need(1);
+        o.ui_scale = std::strtof(argv[++i], nullptr);
+    } else if (arg("--host")) {
+        need(1);
+        o.host = argv[++i];
+        if (o.host.empty()) throw std::runtime_error("--host needs a login server address.");
+    } else if (arg("--server")) {
+        need(1);
+        o.server = argv[++i];
+        if (o.server.empty()) throw std::runtime_error("--server needs a saved server id or name.");
+    } else if (arg("--account")) {
+        need(1);
+        o.account = argv[++i];
+    } else if (arg(hailstone::app::kBoxChildArg)) {
+        o.box_child = true;
+    } else if (arg("--no-enter")) {
+        o.no_enter = true;
+    } else if (arg("--drive-file")) {
+        need(1);
+        o.drive_file = argv[++i];
+        if (o.drive_file.empty()) throw std::runtime_error("--drive-file needs a path.");
+    } else if (arg("--port")) {
+        need(1);
+        const std::string_view text(argv[++i]);
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), o.port);
+        if (result.ec != std::errc() || result.ptr != text.data() + text.size() || o.port < 1 || o.port > 65535)
+            throw std::runtime_error("--port must be an integer between 1 and 65535.");
+    } else if (arg("--user")) {
+        need(1);
+        o.user = argv[++i];
+    } else if (arg("--password")) {
+        need(1);
+        o.password = argv[++i];
+    } else if (arg("--auto-walk")) {
+        need(1);
+        o.auto_walk = std::strtof(argv[++i], nullptr);
+    } else if (arg("--watch")) {
+        need(1);
+        o.watch = argv[++i];
+    } else if (arg("--auto-target")) {
+        o.auto_target = true;
+    } else if (arg("--pick-test")) {
+        o.pick_test = true;
+    } else if (arg("--auto-cast")) {
+        need(1);
+        o.auto_cast = std::atoi(argv[++i]);
+    } else if (arg("--auto-scribe")) {
+        o.auto_scribe = true;
+    } else if (arg("--watch-turn")) {
+        need(1);
+        o.watch_turn = std::strtof(argv[++i], nullptr);
+    } else if (arg("--auto-door")) {
+        need(1);
+        o.auto_door = std::atoi(argv[++i]);
+    } else if (arg("--auto-commands")) {
+        need(1);
+        o.auto_commands = argv[++i];
+    } else if (arg("--auto-keys")) {
+        need(1);
+        o.auto_keys = argv[++i];
+    } else if (arg("--input-script")) {
+        need(1);
+        o.input_script = argv[++i];
+    } else if (arg("--melee-test")) {
+        need(1);
+        o.melee_test = std::atoi(argv[++i]);
+    } else if (arg("--abilities-test")) {
+        need(1);
+        o.abilities_test = argv[++i];
+    } else if (arg("--no-audio")) {
+        o.no_audio = true;
+    } else if (arg("--no-vsync")) {
+        o.no_vsync = true;
+    } else if (arg("--frame-dt")) {
+        need(1);
+        o.frame_dt = std::strtof(argv[++i], nullptr);
+    } else if (arg("--record")) {
+        need(1);
+        o.model.record = argv[++i];
+    } else if (arg("--record-every")) {
+        need(1);
+        o.model.record_every = std::max(1, std::atoi(argv[++i]));
+    } else if (arg("--record-width")) {
+        need(1);
+        o.model.record_width = std::max(0, std::atoi(argv[++i]));
+    } else if (arg("--orbit")) {
+        need(1);
+        o.model.orbit = std::strtof(argv[++i], nullptr);
+    } else if (arg("--spin")) {
+        need(1);
+        o.model.spin = std::strtof(argv[++i], nullptr);
+    } else if (arg("--fly")) {
+        need(3);
+        const float x = std::strtof(argv[++i], nullptr);
+        const float y = std::strtof(argv[++i], nullptr);
+        o.fly = glm::vec3(x, y, std::strtof(argv[++i], nullptr));
+    } else if (arg("--pan")) {
+        need(1);
+        o.pan = std::strtof(argv[++i], nullptr);
+    } else if (arg("--auto-accept")) {
+        o.auto_accept_invite = true;
+    } else if (arg("--max-fps")) {
+        need(1);
+        ++i;
+        o.max_fps = std::string_view(argv[i]) == "auto" ? hailstone::app::kMaxFpsAuto : std::atoi(argv[i]);
+    } else if (arg("--load-stall")) {
+        need(1);
+        o.load_stall_ms = std::atoi(argv[++i]);
+    } else if (arg("--move-test")) {
+        need(1);
+        o.move_test = argv[++i];
+    } else if (arg("--stats")) {
+        o.show_stats = true;
+    } else if (arg("--show-items")) {
+        need(1);
+        o.show_items = std::atoi(argv[++i]);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_model_args(Options& o, int argc, char** argv, int& i) {
+    auto arg = [&](const char* name) { return std::strcmp(argv[i], name) == 0; };
+    auto need = [&](int n) {
+        if (i + n >= argc) throw std::runtime_error(std::string(argv[i]) + " needs " + std::to_string(n) + " value(s)");
+    };
+    if (arg("--camera-distance")) {
+        need(1);
+        o.camera_distance = std::strtof(argv[++i], nullptr);
+    } else if (arg("--character")) {
+        need(1);
+        o.character = argv[++i];
+    } else if (arg("--model")) {
+        need(1);
+        std::string list = argv[++i];
+        for (std::size_t p = 0; p <= list.size();) {
+            std::size_t q = std::min(list.find(',', p), list.size());
+            if (q > p) o.model.codes.push_back(list.substr(p, q - p));
+            p = q + 1;
+        }
+    } else if (arg("--luclin")) {
+        o.model.luclin = true;
+    } else if (arg("--ride")) {
+        o.model.ride = true;
+    } else if (arg("--dress")) {
+        need(1);
+        o.model.look = argv[++i];
+    } else if (arg("--anim")) {
+        need(1);
+        o.model.anim = argv[++i];
+    } else if (arg("--upper-anim")) {
+        need(1);
+        o.model.upper_anim = argv[++i];
+    } else if (arg("--spell-stage")) {
+        need(1);
+        o.model.spell_stage = std::atoi(argv[++i]);
+    } else if (arg("--spell-id")) {
+        need(1);
+        o.model.spell_id = std::atoi(argv[++i]);
+    } else if (arg("--anim-time")) {
+        need(1);
+        o.model.anim_time = std::strtof(argv[++i], nullptr);
+    } else if (arg("--size")) {
+        need(1);
+        o.model.size = std::strtof(argv[++i], nullptr);
+    } else if (arg("--heading")) {
+        need(1);
+        o.model.heading = std::strtof(argv[++i], nullptr);
+    } else if (arg("--model-at")) {
+        need(3);
+        o.model.at = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
+                               std::strtof(argv[i + 3], nullptr));
+        i += 3;
+    } else if (arg("--verbose")) {
+        hailstone::log::set_level(hailstone::log::Level::Debug);
+    } else if (arg("--help") || arg("-h")) {
+        usage();
+        std::exit(0);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 Options parse_args(int argc, char** argv) {
     Options o;
     if (const char* env = std::getenv("EQ_GAME_DIR")) o.game_dir = env;
@@ -402,409 +831,9 @@ Options parse_args(int argc, char** argv) {
             continue;
         }
         const int flag_at = i;
-        auto arg = [&](const char* name) { return std::strcmp(argv[i], name) == 0; };
-        auto need = [&](int n) {
-            if (i + n >= argc) throw std::runtime_error(std::string(argv[i]) + " needs " + std::to_string(n) + " value(s)");
-        };
-        if (arg("--validation")) {
-            o.validation = true;
-        } else if (arg("--frames")) {
-            need(1);
-            o.frames = std::atoi(argv[++i]);
-        } else if (arg("--bench")) {
-            need(1);
-            o.bench_frames = std::max(0, std::atoi(argv[++i]));
-        } else if (arg("--bench-settle")) {
-            need(1);
-            o.bench_settle = std::max(0.0, std::atof(argv[++i]));
-        } else if (arg("--game-dir")) {
-            need(1);
-            o.game_dir = argv[++i];
-        } else if (arg("--classic-dir")) {
-            need(1);
-            o.classic_dir = argv[++i];
-        } else if (arg("--zone")) {
-            need(1);
-            o.zone = argv[++i];
-        } else if (arg("--clip-plane")) {
-            need(1);
-            o.clip_plane = std::atoi(argv[++i]);
-        } else if (arg("--pos")) {
-            need(3);
-            float x = std::strtof(argv[i + 1], nullptr), y = std::strtof(argv[i + 2], nullptr),
-                  z = std::strtof(argv[i + 3], nullptr);
-            o.position = glm::vec3(x, y, z);
-            i += 3;
-        } else if (arg("--look")) {
-            need(2);
-            o.yaw_deg = std::strtof(argv[i + 1], nullptr);
-            o.pitch_deg = std::strtof(argv[i + 2], nullptr);
-            i += 2;
-        } else if (arg("--screenshot")) {
-            need(1);
-            o.screenshot = hailstone::platform::screenshot_path(argv[++i]).string();
-        } else if (arg("--fog")) {
-            need(2);
-            o.fog = glm::vec2(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr));
-            i += 2;
-        } else if (arg("--zone-fog")) {
-            need(9);
-            hailstone::game::ZoneFogInput z;
-            z.fog_enabled = std::atoi(argv[i + 1]) != 0;
-            z.fog_color = glm::vec3(std::strtof(argv[i + 2], nullptr), std::strtof(argv[i + 3], nullptr),
-                                    std::strtof(argv[i + 4], nullptr)) / 255.0f;
-            z.fog_minclip = std::strtof(argv[i + 5], nullptr);
-            z.fog_maxclip = std::strtof(argv[i + 6], nullptr);
-            z.fog_density = std::strtof(argv[i + 7], nullptr);
-            z.minclip = std::strtof(argv[i + 8], nullptr);
-            z.maxclip = std::strtof(argv[i + 9], nullptr);
-            o.zone_fog = z;
-            i += 9;
-        } else if (arg("--sky")) {
-            need(1);
-            o.sky = std::atoi(argv[++i]);
-        } else if (arg("--vision")) {
-            need(1);
-            std::string_view v = argv[++i];
-            o.vision = v == "infra" ? 1 : v == "ultra" ? 2 : 0;
-        } else if (arg("--time")) {
-            need(1);
-            o.time_hour = std::strtof(argv[++i], nullptr);
-        } else if (arg("--spell-effect")) {
-            need(1);
-            o.spell_effect = std::atoi(argv[++i]);
-        } else if (arg("--plate-test")) {
-            o.plate_test = true;
-        } else if (arg("--plate-test-ghost")) {
-            need(1);
-            o.plate_test = true;
-            o.plate_ghost = std::strtof(argv[++i], nullptr);
-        } else if (arg("--plate-test-no-depth")) {
-            o.plate_test = o.plate_plain = true;
-        } else if (arg("--spell-bolt")) {
-            need(1);
-            o.spell_bolt = std::atoi(argv[++i]);
-        } else if (arg("--sky-timescale")) {
-            need(1);
-            o.sky_timescale = std::strtof(argv[++i], nullptr);
-        } else if (arg("--time-type")) {
-            need(1);
-            o.time_type = std::atoi(argv[++i]);
-        } else if (arg("--lighting")) {
-            need(1);
-            std::string m = argv[++i];
-            using hailstone::render::VertexLighting;
-            o.lighting = m == "none" ? VertexLighting::None : VertexLighting::Classic;
-            o.modern = m == "modern";
-            o.classic_smooth = m == "smooth";
-        } else if (arg("--msaa")) {
-            need(1);
-            o.scene.msaa = static_cast<std::uint32_t>(std::clamp(std::atoi(argv[++i]), 1, static_cast<int>(hailstone::render::kMaxMsaa)));
-        } else if (arg("--tonemap")) {
-            need(1);
-            o.scene.tonemap = hailstone::render::parse_tonemap(argv[++i]);
-            o.tonemap_given = true;
-        } else if (arg("--view-distance")) {
-            need(1);
-            o.view_distance = std::strtof(argv[++i], nullptr);
-        } else if (arg("--no-grass")) {
-            o.no_grass = true;
-        } else if (arg("--no-smooth-ground")) {
-            o.no_smooth_ground = true;
-        } else if (arg("--flora-push")) {
-            need(3);
-            o.flora_push = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
-                                     std::strtof(argv[i + 3], nullptr));
-            i += 3;
-        } else if (arg("--flora-distance")) {
-            need(1);
-            o.flora_distance = std::strtof(argv[++i], nullptr);
-        } else if (arg("--grass-density")) {
-            need(1);
-            o.grass_density = std::strtof(argv[++i], nullptr);
-        } else if (arg("--no-ao")) {
-            o.scene.ambient_occlusion = false;
-        } else if (arg("--no-relief")) {
-            o.no_relief = true;
-        } else if (arg("--gpu-timing")) {
-            o.gpu_timing = true;
-        } else if (arg("--depth-prepass")) {
-            o.scene.depth_prepass = true;
-        } else if (arg("--weather-age")) {
-            need(1);
-            o.weather_age = std::strtof(argv[++i], nullptr);
-        } else if (arg("--weather-stopped")) {
-            need(1);
-            o.weather_stopped = std::strtof(argv[++i], nullptr);
-        } else if (arg("--no-grade")) {
-            o.scene.color_grade = false;
-        } else if (arg("--no-horizon")) {
-            o.no_horizon = true;
-        } else if (arg("--no-land-trees")) {
-            o.no_land_trees = true;
-        } else if (arg("--stand")) {
-            o.stand = true;
-        } else if (arg("--no-clouds")) {
-            o.no_clouds = true;
-        } else if (arg("--no-zone-fog")) {
-            o.no_zone_fog = true;
-        } else if (arg("--tree-detail")) {
-            need(1);
-            o.tree_detail = std::strtof(argv[++i], nullptr) / 100.0f;
-        } else if (arg("--weather")) {
-            need(2);
-            std::string kind = argv[++i];
-            o.weather = std::pair(kind == "snow" ? 1 : 0, std::atoi(argv[++i]));
-        } else if (arg("--textures")) {
-            need(1);
-            o.textures = argv[++i];
-        } else if (arg("--no-material-maps")) {
-            o.no_material_maps = true;
-        } else if (arg("--no-fire")) {
-            o.no_fire = true;
-        } else if (arg("--fire")) {
-            need(5);
-            hailstone::render::FireSource f;
-            f.base = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
-                               std::strtof(argv[i + 3], nullptr));
-            f.height = std::strtof(argv[i + 4], nullptr);
-            f.width = std::strtof(argv[i + 5], nullptr);
-            f.seed = static_cast<float>(o.fires.size()) * 1.37f;
-            o.fires.push_back(f);
-            i += 5;
-        } else if (arg("--moon")) {
-            need(1);
-            o.moon_phase = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
-        } else if (arg("--blood-moon")) {
-            need(1);
-            o.blood_moon = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
-        } else if (arg("--aurora")) {
-            need(1);
-            o.aurora = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
-        } else if (arg("--bloom")) {
-            need(1);
-            o.scene.bloom = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
-        } else if (arg("--render-scale")) {
-            need(1);
-            o.scene.render_scale =
-                static_cast<float>(std::clamp(std::atoi(argv[++i]), hailstone::render::kMinRenderScalePercent, 100)) / 100.0f;
-        } else if (arg("--frame-gen")) {
-            o.scene.frame_gen = true;
-        } else if (arg("--screenshot-generated")) {
-            o.screenshot_generated = true;
-        } else if (arg("--upscaler")) {
-            need(1);
-            o.upscaler_name = argv[++i];
-            o.scene.upscaler = hailstone::render::upscaler_from_setting(o.upscaler_name);
-        } else if (arg("--sharpness")) {
-            need(1);
-            o.scene.sharpness = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);
-        } else if (arg("--shadows")) {
-            need(1);
-            o.scene.shadow_size = static_cast<std::uint32_t>(std::max(0, std::atoi(argv[++i])));
-        } else if (arg("--light-shadows")) {
-            need(1);
-            o.scene.light_shadows = static_cast<std::uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 8));
-        } else if (arg("--exposure")) {
-            need(1);
-            o.scene.exposure = std::strtof(argv[++i], nullptr);
-        } else if (arg("--ui-demo")) {
-            need(1);
-            hailstone::app::DemoScreen screen{};
-            if (!hailstone::app::parse_demo_screen(argv[++i], screen))
-                throw std::runtime_error(std::string("unknown --ui-demo screen: ") + argv[i]);
-            o.ui_demo = screen;
-        } else if (arg("--window-size")) {
-            need(1);
-            std::sscanf(argv[++i], "%dx%d", &o.window_width, &o.window_height);
-            o.window_size_given = true;
-        } else if (arg("--window-rect")) {
-            // X,Y,W,H: the window's place and size, not saved
-            need(1);
-            int x = 0, y = 0, w = 0, h = 0;
-            if (std::sscanf(argv[++i], "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w >= 160 && h >= 120) {
-                o.window_position = {{x, y}};
-                o.window_width = w;
-                o.window_height = h;
-                o.window_size_given = true;
-            }
-        } else if (arg("--minimized")) {
-            o.start_minimized = true;
-        } else if (arg("--background-fps")) {
-            need(1); // (display.background_fps for this run: app/display_flags.h)
-            ++i;
-        } else if (arg("--ui-scale")) {
-            need(1);
-            o.ui_scale = std::strtof(argv[++i], nullptr);
-        } else if (arg("--host")) {
-            need(1);
-            o.host = argv[++i];
-            if (o.host.empty()) throw std::runtime_error("--host needs a login server address.");
-        } else if (arg("--server")) {
-            need(1);
-            o.server = argv[++i];
-            if (o.server.empty()) throw std::runtime_error("--server needs a saved server id or name.");
-        } else if (arg("--account")) {
-            need(1);
-            o.account = argv[++i];
-        } else if (arg(hailstone::app::kBoxChildArg)) {
-            o.box_child = true;
-        } else if (arg("--no-enter")) {
-            o.no_enter = true;
-        } else if (arg("--drive-file")) {
-            need(1);
-            o.drive_file = argv[++i];
-            if (o.drive_file.empty()) throw std::runtime_error("--drive-file needs a path.");
-        } else if (arg("--port")) {
-            need(1);
-            const std::string_view text(argv[++i]);
-            const auto result = std::from_chars(text.data(), text.data() + text.size(), o.port);
-            if (result.ec != std::errc() || result.ptr != text.data() + text.size() || o.port < 1 || o.port > 65535)
-                throw std::runtime_error("--port must be an integer between 1 and 65535.");
-        } else if (arg("--user")) {
-            need(1);
-            o.user = argv[++i];
-        } else if (arg("--password")) {
-            need(1);
-            o.password = argv[++i];
-        } else if (arg("--auto-walk")) {
-            need(1);
-            o.auto_walk = std::strtof(argv[++i], nullptr);
-        } else if (arg("--watch")) {
-            need(1);
-            o.watch = argv[++i];
-        } else if (arg("--auto-target")) {
-            o.auto_target = true;
-        } else if (arg("--pick-test")) {
-            o.pick_test = true;
-        } else if (arg("--auto-cast")) {
-            need(1);
-            o.auto_cast = std::atoi(argv[++i]);
-        } else if (arg("--auto-scribe")) {
-            o.auto_scribe = true;
-        } else if (arg("--watch-turn")) {
-            need(1);
-            o.watch_turn = std::strtof(argv[++i], nullptr);
-        } else if (arg("--auto-door")) {
-            need(1);
-            o.auto_door = std::atoi(argv[++i]);
-        } else if (arg("--auto-commands")) {
-            need(1);
-            o.auto_commands = argv[++i];
-        } else if (arg("--auto-keys")) {
-            need(1);
-            o.auto_keys = argv[++i];
-        } else if (arg("--input-script")) {
-            need(1);
-            o.input_script = argv[++i];
-        } else if (arg("--melee-test")) {
-            need(1);
-            o.melee_test = std::atoi(argv[++i]);
-        } else if (arg("--abilities-test")) {
-            need(1);
-            o.abilities_test = argv[++i];
-        } else if (arg("--no-audio")) {
-            o.no_audio = true;
-        } else if (arg("--no-vsync")) {
-            o.no_vsync = true;
-        } else if (arg("--frame-dt")) {
-            need(1);
-            o.frame_dt = std::strtof(argv[++i], nullptr);
-        } else if (arg("--record")) {
-            need(1);
-            o.model.record = argv[++i];
-        } else if (arg("--record-every")) {
-            need(1);
-            o.model.record_every = std::max(1, std::atoi(argv[++i]));
-        } else if (arg("--record-width")) {
-            need(1);
-            o.model.record_width = std::max(0, std::atoi(argv[++i]));
-        } else if (arg("--orbit")) {
-            need(1);
-            o.model.orbit = std::strtof(argv[++i], nullptr);
-        } else if (arg("--spin")) {
-            need(1);
-            o.model.spin = std::strtof(argv[++i], nullptr);
-        } else if (arg("--fly")) {
-            need(3);
-            const float x = std::strtof(argv[++i], nullptr);
-            const float y = std::strtof(argv[++i], nullptr);
-            o.fly = glm::vec3(x, y, std::strtof(argv[++i], nullptr));
-        } else if (arg("--pan")) {
-            need(1);
-            o.pan = std::strtof(argv[++i], nullptr);
-        } else if (arg("--auto-accept")) {
-            o.auto_accept_invite = true;
-        } else if (arg("--max-fps")) {
-            need(1);
-            ++i;
-            o.max_fps = std::string_view(argv[i]) == "auto" ? hailstone::app::kMaxFpsAuto : std::atoi(argv[i]);
-        } else if (arg("--load-stall")) {
-            need(1);
-            o.load_stall_ms = std::atoi(argv[++i]);
-        } else if (arg("--move-test")) {
-            need(1);
-            o.move_test = argv[++i];
-        } else if (arg("--stats")) {
-            o.show_stats = true;
-        } else if (arg("--show-items")) {
-            need(1);
-            o.show_items = std::atoi(argv[++i]);
-        } else if (arg("--camera-distance")) {
-            need(1);
-            o.camera_distance = std::strtof(argv[++i], nullptr);
-        } else if (arg("--character")) {
-            need(1);
-            o.character = argv[++i];
-        } else if (arg("--model")) {
-            need(1);
-            std::string list = argv[++i];
-            for (std::size_t p = 0; p <= list.size();) {
-                std::size_t q = std::min(list.find(',', p), list.size());
-                if (q > p) o.model.codes.push_back(list.substr(p, q - p));
-                p = q + 1;
-            }
-        } else if (arg("--luclin")) {
-            o.model.luclin = true;
-        } else if (arg("--ride")) {
-            o.model.ride = true;
-        } else if (arg("--dress")) {
-            need(1);
-            o.model.look = argv[++i];
-        } else if (arg("--anim")) {
-            need(1);
-            o.model.anim = argv[++i];
-        } else if (arg("--upper-anim")) {
-            need(1);
-            o.model.upper_anim = argv[++i];
-        } else if (arg("--spell-stage")) {
-            need(1);
-            o.model.spell_stage = std::atoi(argv[++i]);
-        } else if (arg("--spell-id")) {
-            need(1);
-            o.model.spell_id = std::atoi(argv[++i]);
-        } else if (arg("--anim-time")) {
-            need(1);
-            o.model.anim_time = std::strtof(argv[++i], nullptr);
-        } else if (arg("--size")) {
-            need(1);
-            o.model.size = std::strtof(argv[++i], nullptr);
-        } else if (arg("--heading")) {
-            need(1);
-            o.model.heading = std::strtof(argv[++i], nullptr);
-        } else if (arg("--model-at")) {
-            need(3);
-            o.model.at = glm::vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
-                                   std::strtof(argv[i + 3], nullptr));
-            i += 3;
-        } else if (arg("--verbose")) {
-            hailstone::log::set_level(hailstone::log::Level::Debug);
-        } else if (arg("--help") || arg("-h")) {
-            usage();
-            std::exit(0);
-        } else {
+        if (!parse_scene_args(o, argc, argv, i) && !parse_client_args(o, argc, argv, i) &&
+            !parse_model_args(o, argc, argv, i))
             unknown.emplace_back(argv[i]);
-        }
         // The display flags the client takes too, for this run only (app/display_flags.h).
         if (auto setting = hailstone::app::display_flag_setting(argv[flag_at], i > flag_at ? argv[i] : ""))
             o.client_display.push_back(std::move(*setting));

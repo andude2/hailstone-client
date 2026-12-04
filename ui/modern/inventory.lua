@@ -16,6 +16,15 @@ local T = hud.T
 local C = T.color
 local WINDOW = "InventoryWindow"
 
+-- An inherited items library may provide only the original public slot painter.
+local function drawSlot(slot, x, y, size, scale, placeholder)
+  if items.DrawInvSlot then
+    items.DrawInvSlot(slot, nil, x, y, size, scale, placeholder, items)
+  else
+    items.InvSlot(slot, nil, x, y, size, scale, placeholder)
+  end
+end
+
 -- Equipment surrounds the paper doll, with weapons and ammo along the bottom.
 local DOLL_ROWS = {
   {  1,     2,     3,  4 },
