@@ -91,7 +91,11 @@ function BL.Table(v, s, height)
     end
     ui.TableNextColumn()
     if r.running then
-      if ui.SmallButton("Focus") then do_("focus", i) end
+      local focus_label = r.headless and "Control" or "Focus"
+      if ui.SmallButton(focus_label) then do_("focus", i) end
+      if r.headless and ui.IsItemHovered and ui.IsItemHovered() and ui.SetTooltip then
+        ui.SetTooltip("Drive this headless character in this window")
+      end
       if not r.self then
         ui.SameLine()
         if ui.SmallButton("Close") then do_("close", i) end

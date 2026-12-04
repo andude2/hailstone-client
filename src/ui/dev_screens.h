@@ -213,6 +213,7 @@ struct BoxLaunchRow {
     bool self = false;    // this window
     bool running = false; // its process runs (this window's: always)
     int launches = 0;
+    bool headless = false; // headless child (Control instead of Focus)
 };
 
 struct BoxLaunchView {
@@ -247,13 +248,14 @@ struct BoxPickView {
     std::vector<BoxPickRow> rows;  // the picked set's entries, in its order
     int ticked = 0;
     std::vector<std::string> missing; // ticked accounts with no saved password: Start refuses
+    bool headless_available = false;  // hailstone_headless binary found beside hailstone
     std::string blocked;              // why no set can start from here ("" it can)
     StatusLine status;                // what the last Start did
 };
 
 // What the window asks (hs.BoxSetsDo), with an index: PickSet the set, Toggle the row, All 1 ticks every row that can
-// be and 0 none, Start the ticked rows.
-enum class BoxPickAction { None, PickSet, Toggle, All, Start };
+// be and 0 none, Start the ticked rows, StartHeadless launches row `index` (>= 0) or all ticked rows (< 0) headless.
+enum class BoxPickAction { None, PickSet, Toggle, All, Start, StartHeadless };
 
 // The fields are the picked saved server's (core/server_profile.h), as the player edits them; Save or Login
 // writes them back to its servers/<id>/server.ini.

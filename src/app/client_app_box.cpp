@@ -5,9 +5,13 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <utility>
 
 #include "app/client_app_internal.h"
+#include "app/crew_actors.h"
+#include "app/headless_app.h"
 #include "app/updater.h"
 #include "core/ascii_case.h"
 #include "core/character_copy.h"
@@ -50,6 +54,122 @@ std::string join(const std::vector<std::string>& list) {
     std::string out;
     for (const auto& s : list) out += (out.empty() ? "" : ", ") + s;
     return out;
+}
+
+struct BoxPickSource {
+    BoxSet set;
+    CrewFile crew_defaults;
+    std::vector<CrewMember> crew_members;
+    std::vector<std::string> crew_labels;
+    std::vector<std::string> crew_servers;
+    bool is_crew_ini = false;
+};
+
+std::string safe_drive_name(std::string_view label) {
+    std::string out(label);
+    for (char& c : out)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') c = '_';
+    return out;
+}
+
+std::filesystem::path headless_exe_path() {
+#if defined(_WIN32)
+    return platform::install_dir() / "hailstone_headless.exe";
+#else
+    return platform::install_dir() / "hailstone_headless";
+#endif
+}
+
+std::string resolve_crew_server_id(const std::vector<ServerProfile>& profiles, std::string_view configured,
+                                   std::string_view fallback_id) {
+    if (!configured.empty()) {
+        for (const ServerProfile& p : profiles)
+            if (iequals(p.id, configured) || iequals(p.name, configured)) return p.id;
+        return std::string(configured);
+    }
+    return std::string(fallback_id);
+}
+
+std::filesystem::path box_window_status_dir(const BoxLauncher::Window& w, const std::filesystem::path& fallback_dir) {
+    return !w.server_id.empty() ? box_status_dir(w.server_id) : fallback_dir;
+}
+
+std::string unique_crew_set_name(const std::vector<BoxPickSource>& existing) {
+    auto taken = [&](std::string_view name) {
+        for (const auto& s : existing)
+            if (iequals(s.set.name, name)) return true;
+        return false;
+    };
+    if (!taken("Crew (crew.ini)")) return "Crew (crew.ini)";
+    if (!taken("Crew [crew.ini]")) return "Crew [crew.ini]";
+    return "crew.ini";
+}
+
+std::vector<BoxPickSource> build_box_pick_sources(const BoxSets& saved, const std::filesystem::path& crew_ini,
+                                                  const std::vector<SavedAccount>& accounts) {
+    std::vector<BoxPickSource> out;
+    out.reserve(saved.sets.size() + 1);
+    for (const BoxSet& s : saved.sets) {
+        BoxPickSource src;
+        src.set = s;
+        out.push_back(std::move(src));
+    }
+    if (crew_ini.empty()) return out;
+    std::ifstream in(crew_ini);
+    if (!in) return out;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const CrewFile crew = parse_crew_file(text);
+    if (!crew.error.empty() || crew.members.empty()) return out;
+    BoxPickSource src;
+    src.is_crew_ini = true;
+    src.crew_defaults = crew;
+    src.set.name = unique_crew_set_name(out);
+    src.set.launcher = true;
+    src.set.relaunch = true;
+    src.set.delay = std::max(0, crew.stagger);
+    for (const CrewMember& m : crew.members) {
+        BoxEntry e;
+        e.username = m.account;
+        e.character = m.character;
+        if (e.character.empty()) {
+            for (const SavedAccount& a : accounts) {
+                if (iequals(a.username, m.account)) {
+                    e.character = a.character;
+                    if (e.world.empty()) e.world = a.world;
+                    break;
+                }
+            }
+        }
+        if (e.character.empty()) e.character = m.label;
+        if (e.world.empty()) e.world = m.world;
+        e.tag = !m.label.empty() && !iequals(m.label, e.character) ? m.label : std::string();
+        e.on = true;
+        src.set.entries.push_back(std::move(e));
+        src.crew_members.push_back(m);
+        src.crew_labels.push_back(m.label);
+        src.crew_servers.push_back(m.server);
+    }
+    out.push_back(std::move(src));
+    return out;
+}
+
+const BoxPickSource* pick_box_source(const std::vector<BoxPickSource>& sources, std::string_view preferred,
+                                     std::string_view self_account, const BoxSet* login_selected) {
+    if (!preferred.empty()) {
+        for (const auto& s : sources)
+            if (iequals(s.set.name, preferred)) return &s;
+    }
+    if (!self_account.empty()) {
+        for (const auto& s : sources)
+            if (std::any_of(s.set.entries.begin(), s.set.entries.end(),
+                            [&](const BoxEntry& e) { return iequals(e.username, self_account); }))
+                return &s;
+    }
+    if (login_selected) {
+        for (const auto& s : sources)
+            if (iequals(s.set.name, login_selected->name)) return &s;
+    }
+    return sources.empty() ? nullptr : &sources.front();
 }
 
 } // namespace
@@ -95,34 +215,83 @@ void ClientApp::start_box_set() {
     }
 }
 
+void ClientApp::configure_headless_box_window(std::size_t index, std::string_view label,
+                                              std::string_view server_id, std::string autoload, std::string exec,
+                                              std::string exec_zone, std::string game_dir, int chat_log,
+                                              std::string drive_file) {
+    BoxLauncher::Window* w = box_launcher_.mutable_window(index);
+    if (!w) return;
+    w->headless = true;
+    w->server_id = std::string(server_id);
+    const std::string effective_label = !label.empty() ? std::string(label)
+                                                       : (!w->entry.character.empty() ? w->entry.character : w->entry.username);
+    w->drive_file =
+        !drive_file.empty()
+            ? std::move(drive_file)
+            : (platform::data_dir() / "run" / ("drive-" + safe_drive_name(effective_label) + ".txt")).string();
+    w->autoload = std::move(autoload);
+    w->exec = std::move(exec);
+    w->exec_zone = std::move(exec_zone);
+    w->game_dir = std::move(game_dir);
+    w->chat_log = chat_log;
+}
+
 void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
     const auto& w = box_launcher_.windows()[i];
     const BoxEntry& e = w.entry;
+    const std::string server = !w.server_id.empty() ? w.server_id : box_server_id_;
+    const std::filesystem::path status_dir = box_window_status_dir(w, box_dir_);
+    std::vector<std::string> args;
+    if (w.headless) {
+        const std::filesystem::path exe = headless_exe_path();
+        args = {path_utf8(exe), "--server", server, "--account", e.username, std::string(kBoxChildArg)};
+        args.insert(args.end(), {"--data-dir", path_utf8(platform::data_dir())});
+        const std::string game_dir = !w.game_dir.empty() ? w.game_dir
+                                     : (!opts_.game_dir.empty() ? opts_.game_dir : path_utf8(game_.root()));
+        if (!game_dir.empty()) args.insert(args.end(), {"--game-dir", game_dir});
+        if (!e.character.empty()) args.insert(args.end(), {"--character", e.character});
+        if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
+        if (!w.autoload.empty()) args.insert(args.end(), {"--autoload", w.autoload});
+        if (!w.exec.empty()) args.insert(args.end(), {"--exec", w.exec});
+        if (!w.exec_zone.empty()) args.insert(args.end(), {"--exec-zone", w.exec_zone});
+        if (w.chat_log <= 0) args.emplace_back("--no-chat-log");
+        args.emplace_back("--quiet");
+        if (!w.drive_file.empty()) {
+            std::error_code ec;
+            const std::filesystem::path drive_path(w.drive_file);
+            if (!drive_path.parent_path().empty()) std::filesystem::create_directories(drive_path.parent_path(), ec);
+            std::filesystem::remove(drive_path, ec);
+            args.emplace_back("--drive-control");
+            args.insert(args.end(), {"--drive-file", w.drive_file});
+        }
+    } else {
 #if defined(_WIN32)
-    const std::filesystem::path exe = platform::install_dir() / "hailstone.exe";
+        const std::filesystem::path exe = platform::install_dir() / "hailstone.exe";
 #else
-    const std::filesystem::path exe = platform::install_dir() / "hailstone";
+        const std::filesystem::path exe = platform::install_dir() / "hailstone";
 #endif
-    // --box-child: only the first window updates the folder and its add-ons (app/updater.h kBoxChildArg)
-    std::vector<std::string> args{path_utf8(exe), "--server", box_server_id_, "--account", e.username,
-                                  std::string(kBoxChildArg)};
-    if (!e.character.empty()) args.insert(args.end(), {"--character", e.character});
-    else args.push_back("--no-enter");
-    if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
-    if (e.minimized) args.push_back("--minimized");
-    if (box_launcher_.set().background_fps != 0)
-        args.insert(args.end(), {"--background-fps", std::to_string(box_launcher_.set().background_fps)});
-    if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
-    if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
-    remove_box_status(box_dir_, e.username);
-    (void)take_box_command(box_dir_, e.username);
+        // --box-child: only the first window updates the folder and its add-ons (app/updater.h kBoxChildArg)
+        args = {path_utf8(exe), "--server", server, "--account", e.username, std::string(kBoxChildArg)};
+        if (!e.character.empty()) args.insert(args.end(), {"--character", e.character});
+        else args.push_back("--no-enter");
+        if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
+        if (e.minimized) args.push_back("--minimized");
+        if (box_launcher_.set().background_fps != 0)
+            args.insert(args.end(), {"--background-fps", std::to_string(box_launcher_.set().background_fps)});
+        if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
+        if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
+    }
+    if (!status_dir.empty()) {
+        remove_box_status(status_dir, e.username);
+        (void)take_box_command(status_dir, e.username);
+    }
     std::string error;
     int process = -1;
     if (box_clients_.start(args, error, &process)) {
-        log::info("box: started a window for {}", e.username);
+        log::info("box: started a {} for {}", w.headless ? "headless client" : "window", e.username);
         box_launcher_.started(i, process, now);
     } else {
-        log::warn("box: could not start a window for {}: {}", e.username, error);
+        log::warn("box: could not start a {} for {}: {}", w.headless ? "headless client" : "window", e.username, error);
         box_launcher_.start_failed(i, "Could not start: " + error, now);
     }
 }
@@ -134,11 +303,18 @@ void ClientApp::update_box_launch() {
         box_launch_action(static_cast<ui::BoxLaunchAction>(act->first), act->second);
     for (const auto& [process, code] : box_clients_.poll()) {
         const auto i = box_launcher_.find_process(process);
+        if (i && box_launcher_.windows()[*i].headless && !box_launcher_.windows()[*i].drive_file.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(box_launcher_.windows()[*i].drive_file), ec);
+        }
         if (box_launcher_.exited(process, code))
-            log::warn("box: the window for {} closed with error {}: starting it again",
+            log::warn("box: the {} for {} closed with error {}: starting it again",
+                      box_launcher_.windows()[*i].headless ? "headless client" : "window",
                       box_launcher_.windows()[*i].entry.username, code);
         else if (i)
-            log::info("box: the window for {} closed ({})", box_launcher_.windows()[*i].entry.username, code);
+            log::info("box: the {} for {} closed ({})",
+                      box_launcher_.windows()[*i].headless ? "headless client" : "window",
+                      box_launcher_.windows()[*i].entry.username, code);
     }
     if (screen_ == Screen::Loading || screen_ == Screen::InGame) box_entering_ = false;
     update_box_pick(now);
@@ -171,8 +347,10 @@ void ClientApp::update_box_launch() {
             if (w.self) {
                 box_launcher_.report(i, own_box_status());
             } else if (w.process >= 0) {
-                if (auto st = read_box_status(box_dir_, w.entry.username); st && box_status_fresh(*st, wall))
-                    box_launcher_.report(i, *st);
+                const std::filesystem::path status_dir = box_window_status_dir(w, box_dir_);
+                if (!status_dir.empty())
+                    if (auto st = read_box_status(status_dir, w.entry.username); st && box_status_fresh(*st, wall))
+                        box_launcher_.report(i, *st);
             }
         }
         // the panel's view
@@ -190,6 +368,7 @@ void ClientApp::update_box_launch() {
             if (w.skipped && w.state == BoxWindowState::Waiting) r.note = "Left out";
             r.self = w.self;
             r.running = w.self || w.process >= 0;
+            r.headless = w.headless;
             r.launches = w.launches;
             if (w.state == BoxWindowState::Waiting && !w.skipped) ++v.waiting;
             else if (box_state_loading(w.state)) ++v.loading;
@@ -235,74 +414,112 @@ void ClientApp::update_box_pick(Clock::time_point now) {
 
 void ClientApp::refresh_box_pick() {
     ui::BoxPickView& v = box_pick_view_;
-    const BoxSets& all = login_view_.box.sets;
+    refresh_headless_launcher();
+    refresh_crew_entries();
     const std::string id = ui::selected_profile_id(login_view_);
     const std::string self = box_self_account();
+    const std::vector<BoxPickSource> sources =
+        build_box_pick_sources(login_view_.box.sets, login_view_.crew_ini, login_view_.accounts);
+    v.headless_available = login_view_.headless_available;
     v.sets.clear();
-    for (const auto& set : all.sets) v.sets.push_back(set.name);
-    // the set shown: the one picked here before, else the first holding this window's account, else the login
-    // screen's
-    const BoxSet* set = box_pick_set_.empty() ? nullptr : find_box_set(all, box_pick_set_);
-    if (!set && !self.empty())
-        for (const auto& s : all.sets)
-            if (std::any_of(s.entries.begin(), s.entries.end(),
-                            [&](const BoxEntry& e) { return iequals(e.username, self); })) {
-                set = &s;
-                break;
-            }
-    if (!set) set = ui::selected_box_set(login_view_);
-    if (!set && !all.sets.empty()) set = &all.sets.front();
-    box_pick_set_ = set ? set->name : std::string();
-    v.selected = set ? static_cast<int>(set - all.sets.data()) : -1;
+    for (const auto& s : sources) v.sets.push_back(s.set.name);
+    const BoxPickSource* chosen =
+        pick_box_source(sources, box_pick_set_, self, ui::selected_box_set(login_view_));
+    box_pick_set_ = chosen ? chosen->set.name : std::string();
+    v.selected = chosen ? static_cast<int>(chosen - sources.data()) : -1;
     v.rows.clear();
     v.ticked = 0;
     v.missing.clear();
     v.blocked.clear();
-    if (id.empty()) {
+    if (!chosen) {
+        v.blocked = id.empty()
+                        ? "Box sets belong to a saved server, and no crew.ini was found."
+                        : "This server has no box sets: make one on the login screen's Box set, or add a crew.ini.";
+        return;
+    }
+    if (id.empty() && !chosen->is_crew_ini) {
         v.blocked = "Box sets belong to a saved server, and this login has none.";
         return;
     }
-    if (!set) {
-        v.blocked = "This server has no box sets: make one on the login screen's Box set.";
-        return;
-    }
-    const auto dir = box_status_dir(id);
+    const BoxSet& set = chosen->set;
+    const auto dir = id.empty() ? std::filesystem::path{} : box_status_dir(id);
     const std::int64_t wall = box_now_seconds();
-    std::vector<std::size_t> ticked;
-    for (std::size_t k = 0; k < set->entries.size(); ++k) {
-        const BoxEntry& e = set->entries[k];
+    const std::vector<CrewInventoryPeer> mesh_peers =
+        automation_ ? automation_->crew().inventory_for("", char_view_.server_name, id) : std::vector<CrewInventoryPeer>{};
+    std::vector<std::size_t> password_check;
+    for (std::size_t k = 0; k < set.entries.size(); ++k) {
+        const BoxEntry& e = set.entries[k];
         ui::BoxPickRow r;
         r.username = e.username;
         r.character = e.character;
         r.world = e.world;
         r.tag = e.tag;
         r.self = !self.empty() && iequals(e.username, self);
-        if (!r.self)
-            if (auto st = read_box_status(dir, e.username); st && box_status_fresh(*st, wall)) {
-                r.online = true;
-                if (!st->character.empty()) r.character = st->character;
+        const std::string& label = chosen->is_crew_ini ? chosen->crew_labels[k] : std::string{};
+        if (!r.self) {
+            if (!dir.empty()) {
+                if (auto st = read_box_status(dir, e.username); st && box_status_fresh(*st, wall)) {
+                    r.online = true;
+                    if (!st->character.empty()) r.character = st->character;
+                }
             }
-        const auto pick = box_picks_.find(pick_key(set->name, e.username));
+            if (!r.online && (!e.character.empty() || !label.empty())) {
+                for (const auto& entry : crew_entries_) {
+                    const bool char_hit = (!e.character.empty() && iequals(entry.character, e.character)) ||
+                                          (!label.empty() && iequals(entry.character, label));
+                    if (char_hit && (chosen->is_crew_ini || entry.profile.empty() || iequals(entry.profile, id))) {
+                        r.online = true;
+                        break;
+                    }
+                }
+            }
+            if (!r.online && (!e.character.empty() || !label.empty())) {
+                for (const auto& mp : mesh_peers) {
+                    if ((!e.character.empty() && iequals(mp.name, e.character)) ||
+                        (!label.empty() && iequals(mp.name, label))) {
+                        r.online = true;
+                        break;
+                    }
+                }
+            }
+            if (!r.online) {
+                for (const auto& lw : box_launcher_.windows()) {
+                    if (!lw.self && iequals(lw.entry.username, e.username) &&
+                        (lw.process >= 0 || (lw.state == BoxWindowState::Waiting && !lw.skipped))) {
+                        r.online = true;
+                        break;
+                    }
+                }
+            }
+        }
+        const auto pick = box_picks_.find(pick_key(set.name, e.username));
         r.on = !r.self && !r.online && (pick != box_picks_.end() ? pick->second : e.on);
         if (r.on) {
             ++v.ticked;
-            ticked.push_back(k);
+            const bool same_server = !chosen->is_crew_ini || chosen->crew_servers[k].empty() ||
+                                     iequals(chosen->crew_servers[k], id) ||
+                                     iequals(chosen->crew_servers[k], server_profile_.name);
+            if (same_server) password_check.push_back(k);
         }
         v.rows.push_back(std::move(r));
     }
-    v.missing = ui::box_missing_passwords(login_view_, *set, ticked);
+    v.missing = id.empty() ? std::vector<std::string>{} : ui::box_missing_passwords(login_view_, set, password_check);
 }
 
 void ClientApp::box_pick_action(ui::BoxPickAction action, int index) {
     using A = ui::BoxPickAction;
     ui::BoxPickView& v = box_pick_view_;
-    const BoxSet* set = find_box_set(login_view_.box.sets, box_pick_set_);
+    const std::vector<BoxPickSource> sources =
+        build_box_pick_sources(login_view_.box.sets, login_view_.crew_ini, login_view_.accounts);
+    const BoxPickSource* chosen =
+        pick_box_source(sources, box_pick_set_, box_self_account(), ui::selected_box_set(login_view_));
+    const BoxSet* set = chosen ? &chosen->set : nullptr;
     const bool row = set && index >= 0 && index < static_cast<int>(v.rows.size()) &&
                      v.rows.size() == set->entries.size();
     switch (action) {
     case A::PickSet:
-        if (index >= 0 && index < static_cast<int>(login_view_.box.sets.sets.size())) {
-            box_pick_set_ = login_view_.box.sets.sets[static_cast<std::size_t>(index)].name;
+        if (index >= 0 && index < static_cast<int>(sources.size())) {
+            box_pick_set_ = sources[static_cast<std::size_t>(index)].set.name;
             v.status = {};
         }
         break;
@@ -320,6 +537,9 @@ void ClientApp::box_pick_action(ui::BoxPickAction action, int index) {
     case A::Start:
         start_box_entries();
         break;
+    case A::StartHeadless:
+        start_box_entries_headless(index);
+        break;
     case A::None:
         break;
     }
@@ -330,7 +550,11 @@ void ClientApp::box_pick_action(ui::BoxPickAction action, int index) {
 void ClientApp::start_box_entries() {
     ui::BoxPickView& v = box_pick_view_;
     refresh_box_pick(); // who is online now, just before starting
-    const BoxSet* found = find_box_set(login_view_.box.sets, box_pick_set_);
+    const std::vector<BoxPickSource> sources =
+        build_box_pick_sources(login_view_.box.sets, login_view_.crew_ini, login_view_.accounts);
+    const BoxPickSource* chosen =
+        pick_box_source(sources, box_pick_set_, box_self_account(), ui::selected_box_set(login_view_));
+    const BoxSet* found = chosen ? &chosen->set : nullptr;
     const std::string id = ui::selected_profile_id(login_view_);
     if (!found || id.empty() || !v.blocked.empty() || v.rows.size() != found->entries.size()) return;
     std::vector<std::size_t> entries;
@@ -365,6 +589,176 @@ void ClientApp::start_box_entries() {
                                        false};
     log::info("box: in the world, starting {} of the set {}", n, set.name);
     box_poll_at_ = {};
+}
+
+void ClientApp::start_box_entries_headless(int row_index) {
+    ui::BoxPickView& v = box_pick_view_;
+    refresh_box_pick();
+    const std::vector<BoxPickSource> sources =
+        build_box_pick_sources(login_view_.box.sets, login_view_.crew_ini, login_view_.accounts);
+    const BoxPickSource* chosen =
+        pick_box_source(sources, box_pick_set_, box_self_account(), ui::selected_box_set(login_view_));
+    const BoxSet* found = chosen ? &chosen->set : nullptr;
+    const std::string id = ui::selected_profile_id(login_view_);
+    if (!found || (id.empty() && !chosen->is_crew_ini) || !v.blocked.empty() || v.rows.size() != found->entries.size())
+        return;
+    if (!v.headless_available) {
+        v.status = {"hailstone_headless not found beside hailstone.", true};
+        return;
+    }
+
+    std::vector<std::size_t> targets;
+    if (row_index >= 0) {
+        if (row_index >= static_cast<int>(v.rows.size())) return;
+        const auto idx = static_cast<std::size_t>(row_index);
+        if (v.rows[idx].self || v.rows[idx].online) {
+            v.status = {v.rows[idx].self ? "This character is already playing in this window."
+                                         : (found->entries[idx].character.empty() ? found->entries[idx].username
+                                                                                  : found->entries[idx].character) +
+                                               " is already online.",
+                        true};
+            return;
+        }
+        targets.push_back(idx);
+    } else {
+        for (std::size_t k = 0; k < v.rows.size(); ++k)
+            if (v.rows[k].on) targets.push_back(k);
+        if (targets.empty()) {
+            v.status = {"Nothing ticked to start headless.", true};
+            return;
+        }
+    }
+
+    const std::vector<ServerProfile> profiles = chosen->is_crew_ini ? list_profiles() : std::vector<ServerProfile>{};
+    std::vector<std::string> target_server_ids;
+    target_server_ids.reserve(targets.size());
+    std::vector<std::size_t> password_check;
+    std::vector<std::string> off_server_missing;
+    for (const std::size_t idx : targets) {
+        const std::string resolved_id =
+            chosen->is_crew_ini ? resolve_crew_server_id(profiles, chosen->crew_servers[idx], id) : id;
+        target_server_ids.push_back(resolved_id);
+        if (!resolved_id.empty() && iequals(resolved_id, id)) {
+            password_check.push_back(idx);
+        } else if (!resolved_id.empty() && login_view_.credentials) {
+            const auto prof = std::find_if(profiles.begin(), profiles.end(),
+                                           [&](const ServerProfile& p) { return iequals(p.id, resolved_id); });
+            if (prof != profiles.end()) {
+                auto pw = login_view_.credentials->load(platform::credential_server(prof->host, prof->port),
+                                                        found->entries[idx].username);
+                const bool ok = pw && !pw->empty();
+                if (pw) core::wipe(*pw);
+                if (!ok) off_server_missing.push_back(found->entries[idx].username);
+            }
+        }
+    }
+    std::vector<std::string> missing = ui::box_missing_passwords(login_view_, *found, password_check);
+    missing.insert(missing.end(), off_server_missing.begin(), off_server_missing.end());
+    if (!missing.empty()) {
+        v.status = {"No saved password for " + join(missing) + ": save them on the login screen's Box set (Passwords).",
+                    true};
+        return;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path exe = headless_exe_path();
+    if (!std::filesystem::is_regular_file(exe, ec)) {
+        v.status = {"hailstone_headless not found beside hailstone.", true};
+        return;
+    }
+
+    if (!box_launcher_.empty() && !iequals(box_launcher_.set().name, found->name)) {
+        if (box_launcher_.queued() || box_clients_.running() > 0) {
+            v.status = {"The set " + box_launcher_.set().name +
+                            " still runs from this window: close its windows or let it finish first.",
+                        true};
+            return;
+        }
+        box_launcher_.clear();
+        box_launch_view_ = {};
+    }
+
+    std::filesystem::path crew_path;
+    if (chosen->is_crew_ini) {
+        crew_path = login_view_.crew_ini;
+    } else {
+        // Include every non-self member of this box set in run/box-crew.ini so `/crew launch <name>` can later
+        // relaunch any member independently.
+        const std::string self = box_self_account();
+        std::vector<BoxEntry> crew_entries;
+        for (const auto& entry : found->entries) {
+            if (self.empty() || !iequals(entry.username, self)) crew_entries.push_back(entry);
+        }
+        if (crew_entries.empty()) return;
+        std::string err;
+        auto written = write_box_crew_file(crew_entries, id, err);
+        if (!written) {
+            v.status = {err, true};
+            return;
+        }
+        crew_path = *written;
+    }
+
+    if (addons_) addons_->wait_moves();
+    BoxSet set = *found;
+    const std::string default_autoload = config_.get_string("plugins.autoload", "*");
+    const std::string default_exec = config_.get_string("headless.exec", "");
+    const std::string default_game_dir = !opts_.game_dir.empty() ? opts_.game_dir : path_utf8(game_.root());
+    if (!chosen->is_crew_ini && set.delay == 0) set.delay = std::max(0, config_.get_int("headless.stagger", 3));
+    if (box_server_id_.empty() || !chosen->is_crew_ini) {
+        const std::string base_server = !id.empty() ? id : (!target_server_ids.empty() ? target_server_ids.front() : "");
+        if (!base_server.empty()) {
+            box_server_id_ = base_server;
+            box_dir_ = box_status_dir(base_server);
+        }
+    }
+
+    const std::size_t added = box_launcher_.add(set, targets, box_self_account(), /*headless=*/true);
+    std::vector<std::string> labels;
+    labels.reserve(targets.size());
+    for (std::size_t ti = 0; ti < targets.size(); ++ti) {
+        const std::size_t idx = targets[ti];
+        const BoxEntry& e = found->entries[idx];
+        const std::string label =
+            chosen->is_crew_ini ? chosen->crew_labels[idx] : (!e.character.empty() ? e.character : e.username);
+        labels.push_back(label);
+        const std::string& srv = target_server_ids[ti];
+        const std::string& autoload = chosen->is_crew_ini && !chosen->crew_members[idx].autoload.empty()
+                                          ? chosen->crew_members[idx].autoload
+                                          : (chosen->is_crew_ini ? chosen->crew_defaults.autoload : default_autoload);
+        const std::string& exec = chosen->is_crew_ini ? chosen->crew_members[idx].exec : default_exec;
+        const std::string& exec_zone = chosen->is_crew_ini ? chosen->crew_members[idx].exec_zone : std::string{};
+        const std::string& gdir = chosen->is_crew_ini
+                                      ? (!chosen->crew_members[idx].game_dir.empty() ? chosen->crew_members[idx].game_dir
+                                                                                     : chosen->crew_defaults.game_dir)
+                                      : default_game_dir;
+        const int chat_log = chosen->is_crew_ini
+                                 ? (chosen->crew_members[idx].chat_log >= 0 ? chosen->crew_members[idx].chat_log
+                                                                            : (chosen->crew_defaults.chat_log ? 1 : 0))
+                                 : 0;
+        for (std::size_t wi = 0; wi < box_launcher_.windows().size(); ++wi) {
+            const auto& w = box_launcher_.windows()[wi];
+            if (!w.self && w.process < 0 && w.state == BoxWindowState::Waiting && iequals(w.entry.username, e.username)) {
+                configure_headless_box_window(wi, label, srv, autoload, exec, exec_zone, gdir, chat_log);
+                const std::filesystem::path sdir = box_window_status_dir(*box_launcher_.mutable_window(wi), box_dir_);
+                if (!sdir.empty()) {
+                    remove_box_status(sdir, e.username);
+                    (void)take_box_command(sdir, e.username);
+                }
+                break;
+            }
+        }
+    }
+    crew_file_ = crew_path;
+    box_poll_at_ = {};
+    if (added == 0) {
+        v.status = {"Nothing to start: those entries run or wait already.", false};
+    } else if (labels.size() == 1) {
+        v.status = {"Starting " + labels.front() + " headless.", false};
+    } else {
+        v.status = {std::format("Starting {} headless member{} of {}.", added, added == 1 ? "" : "s", set.name), false};
+    }
+    log::info("crew: starting {} from {} via {}", join(labels), set.name, crew_path.string());
 }
 
 void ClientApp::update_box_self_status(Clock::time_point now) {
@@ -402,8 +796,41 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
     switch (action) {
     case A::Focus:
         if (!row) break;
-        if (ws[i].self) window_.raise_focused();
-        else if (ws[i].process >= 0) write_box_command(box_dir_, ws[i].entry.username, "focus");
+        if (ws[i].self) {
+            if (viewing_observe_ || viewing_control_) release_observe();
+            window_.raise_focused();
+        } else if (ws[i].headless) {
+            const std::string target_char = !ws[i].character.empty() ? ws[i].character : ws[i].entry.character;
+            if ((viewing_observe_ || viewing_control_) && conn_ && !target_char.empty() &&
+                iequals(conn_->character_name(), target_char)) {
+                release_observe();
+                break;
+            }
+            std::filesystem::path drive_path =
+                !ws[i].drive_file.empty() ? std::filesystem::path(ws[i].drive_file) : std::filesystem::path{};
+            std::error_code ec;
+            if (drive_path.empty() || !std::filesystem::is_regular_file(drive_path, ec)) {
+                drive_path.clear();
+                refresh_crew_entries();
+                for (std::size_t k = 0; k < crew_entries_.size() && k < crew_entry_paths_.size(); ++k) {
+                    if (!target_char.empty() && iequals(crew_entries_[k].character, target_char)) {
+                        drive_path = crew_entry_paths_[k];
+                        break;
+                    }
+                }
+            }
+            if (!drive_path.empty() && std::filesystem::is_regular_file(drive_path, ec)) {
+                switch_to_control(drive_path);
+            } else {
+                const std::string label = !target_char.empty() ? target_char : ws[i].entry.username;
+                const std::string note = label + " is not ready for Control yet (" + box_state_name(ws[i].state) + ").";
+                log::info("crew: {}", note);
+                if (conn_) conn_->ui_message("[Crew] " + note);
+            }
+        } else if (ws[i].process >= 0) {
+            const std::filesystem::path status_dir = box_window_status_dir(ws[i], box_dir_);
+            if (!status_dir.empty()) write_box_command(status_dir, ws[i].entry.username, "focus");
+        }
         break;
     case A::Relaunch:
         if (row) box_launcher_.relaunch(i);
@@ -413,7 +840,8 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
         break;
     case A::Close:
         if (row && !ws[i].self && ws[i].process >= 0) {
-            write_box_command(box_dir_, ws[i].entry.username, "quit");
+            const std::filesystem::path status_dir = box_window_status_dir(ws[i], box_dir_);
+            if (!status_dir.empty()) write_box_command(status_dir, ws[i].entry.username, "quit");
             box_launcher_.note_quit(i);
         }
         break;
@@ -424,7 +852,8 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
         box_launcher_.stop();
         for (std::size_t k = 0; k < ws.size(); ++k)
             if (!ws[k].self && ws[k].process >= 0) {
-                write_box_command(box_dir_, ws[k].entry.username, "quit");
+                const std::filesystem::path status_dir = box_window_status_dir(ws[k], box_dir_);
+                if (!status_dir.empty()) write_box_command(status_dir, ws[k].entry.username, "quit");
                 box_launcher_.note_quit(k);
             }
         break;
@@ -443,7 +872,8 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
 BoxStatus ClientApp::own_box_status() const {
     BoxStatus s;
     s.beat = box_now_seconds();
-    s.character = conn_ ? conn_->character_name() : box_character_;
+    const net::GameConnection* self_conn = parked_conn_ ? parked_conn_.get() : conn_.get();
+    s.character = self_conn ? self_conn->character_name() : box_character_;
     if (box_retry_at_) {
         s.state = BoxWindowState::Retrying;
         s.note = login_view_.status.text;

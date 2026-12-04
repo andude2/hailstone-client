@@ -31,6 +31,7 @@
 #include "app/zone_move_world.h"
 #include "assets/texture.h"
 #include "assets/zone.h"
+#include "core/box_status.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -461,6 +462,7 @@ HeadlessArgs parse_headless_args(const std::vector<std::string_view>& args) {
         else if (a == "--drive-interact") out.options.drive_interact = true;
         else if (a == "--drive-control") out.options.drive_control = true;
         else if (a == "--drive-file") out.options.drive_file = need(a);
+        else if (a == "--box-child") out.options.box_child = true;
         else if (!out.error.empty()) break;
         else out.error = "unknown argument: " + std::string(a);
         if (!out.error.empty()) break;
@@ -964,6 +966,54 @@ int run_headless(HeadlessOptions options) {
     }
     log::open_file(platform::logs_dir() /
                    ("headless-" + sanitize_file_name(options.character) + ".log"));
+    struct BoxStatusReporter {
+        std::filesystem::path dir;
+        std::string account;
+        bool active = false;
+        Clock::time_point last_beat{};
+        Clock::time_point last_cmd{};
+        BoxWindowState last_state = BoxWindowState::Waiting;
+        std::string last_char;
+        std::string last_note;
+
+        ~BoxStatusReporter() {
+            if (active && !dir.empty() && !account.empty()) remove_box_status(dir, account);
+        }
+        void report(BoxWindowState state, const std::string& character, const std::string& note = {}) {
+            if (!active || dir.empty() || account.empty()) return;
+            const auto now = Clock::now();
+            const bool changed = state != last_state || character != last_char || note != last_note;
+            if (!changed && last_beat != Clock::time_point{} && now - last_beat < kBoxStatusBeat) return;
+            BoxStatus s;
+            s.state = state;
+            s.character = character;
+            s.note = note;
+            s.beat = box_now_seconds();
+            write_box_status(dir, account, s);
+            last_state = state;
+            last_char = character;
+            last_note = note;
+            last_beat = now;
+        }
+        bool poll_quit() {
+            if (!active || dir.empty() || account.empty()) return false;
+            const auto now = Clock::now();
+            if (last_cmd != Clock::time_point{} && now - last_cmd < std::chrono::milliseconds(500)) return false;
+            last_cmd = now;
+            if (auto cmd = take_box_command(dir, account)) {
+                log::info("headless: box command: {}", *cmd);
+                return *cmd == "quit";
+            }
+            return false;
+        }
+    } box_status;
+    if (options.box_child && !saved_profile_id.empty() && !options.account.empty()) {
+        box_status.dir = box_status_dir(saved_profile_id);
+        box_status.account = options.account;
+        box_status.active = true;
+        box_status.report(BoxWindowState::LoggingIn, options.character);
+    }
+
     GameDir game(options.game_dir);
     if (!saved_profile_id.empty()) game.set_overlay(profile_assets_dir(saved_profile_id));
 
@@ -973,9 +1023,14 @@ int run_headless(HeadlessOptions options) {
     core::wipe(options.password);
     auto deadline = Clock::now() + std::chrono::seconds(30);
     while (Clock::now() < deadline && !stop_requested) {
+        if (box_status.poll_quit()) {
+            stop_requested = true;
+            break;
+        }
         login.update();
         if (login.state() == net::LoginState::LoggedIn) login.request_server_list();
         if (login.state() == net::LoginState::ServerList) {
+            box_status.report(BoxWindowState::ServerSelect, options.character);
             if (login.servers().empty()) { log::error("headless: no servers"); return 1; }
             if (options.list_servers) {
                 for (const auto& s : login.servers())
@@ -996,7 +1051,12 @@ int run_headless(HeadlessOptions options) {
         if (login.state() == net::LoginState::PlayAccepted || login.state() == net::LoginState::Failed) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    if (stop_requested) {
+        login.close();
+        return 0;
+    }
     if (login.state() != net::LoginState::PlayAccepted) { log::error("headless login: {}", login.error()); return 1; }
+    box_status.report(BoxWindowState::Entering, options.character);
     auto ticket = *login.ticket();
     login.close();
     log::info("headless: login ok, world {}:{}", ticket.world_host, ticket.world_port);
@@ -1436,6 +1496,10 @@ int run_headless(HeadlessOptions options) {
     net::ConnectionState last = net::ConnectionState::Idle;
     int result = 1;
     while (!stop_requested) {
+        if (box_status.poll_quit()) {
+            stop_requested = true;
+            break;
+        }
         const auto now_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
         auto steps = step_clock.advance(now_us);
@@ -1897,6 +1961,13 @@ int run_headless(HeadlessOptions options) {
             last_status = Clock::now();
             std::ofstream(options.status_file, std::ios::trunc)
                 << "state=" << net::to_string(last) << " zone=" << zone_seen << " character=" << options.character << "\n";
+        }
+        if (box_status.active) {
+            const BoxWindowState st = last == net::ConnectionState::InZone            ? BoxWindowState::InWorld
+                                      : last == net::ConnectionState::CharacterSelect ? BoxWindowState::CharacterSelect
+                                                                                      : BoxWindowState::Entering;
+            const std::string& ch = (conn && !conn->character_name().empty()) ? conn->character_name() : options.character;
+            box_status.report(st, ch);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }

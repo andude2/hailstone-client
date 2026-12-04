@@ -1335,11 +1335,12 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     ui::BoxLaunchView launch;
     launch.set = "Raid";
     launch.in_world = 1;
-    launch.rows = {{"second", "Cid", "World One", "", "inWorld", "", true, true, 1},
-                   {"first", "Ann", "World Two", "tanks", "crashed", "Closed with error 3", false, false, 1}};
+    launch.rows = {{"second", "Cid", "World One", "", "inWorld", "", true, true, 1, false},
+                   {"first", "Ann", "World Two", "tanks", "crashed", "Closed with error 3", false, false, 1, true}};
     ui.host.box_launch = &launch;
-    CHECK(ui("local v = hs.BoxLaunch() return v.set .. ' ' .. #v.rows .. ' ' .. v.rows[2].state .. ' ' .. v.inWorld") ==
-          "Raid 2 crashed 1");
+    CHECK(ui("local v = hs.BoxLaunch() return v.set .. ' ' .. #v.rows .. ' ' .. v.rows[2].state .. ' ' .. "
+             "tostring(v.rows[1].headless) .. ' ' .. tostring(v.rows[2].headless) .. ' ' .. v.inWorld") ==
+          "Raid 2 crashed false true 1");
     CHECK(ui("local v = hs.BoxLaunch() return tostring(hs.BoxLaunch(v.revision))") == "true");
     CHECK(ui("return hs.BoxLaunchDo('relaunch', 2)") == "true");
     REQUIRE(ui.host.box_launch_action);
@@ -1380,7 +1381,19 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     CHECK(ui.host.box_pick_action->second == 0);
     CHECK(ui("return hs.BoxSetsDo('start')") == "true");
     CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::Start));
+    CHECK(ui("return tostring(hs.BoxSets().headlessAvailable)") == "false");
+    CHECK(ui("return hs.BoxSetsDo('startHeadless')") == "false");
+    pick.headless_available = true;
+    CHECK(ui("return tostring(hs.BoxSets().headlessAvailable)") == "true");
+    CHECK(ui("return hs.BoxSetsDo('startHeadless')") == "true");
+    CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::StartHeadless));
+    CHECK(ui.host.box_pick_action->second == -1);
+    CHECK(ui("return hs.BoxSetsDo('startHeadless', 2)") == "true");
+    CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::StartHeadless));
+    CHECK(ui.host.box_pick_action->second == 1);
+    CHECK(ui("return hs.BoxSetsDo('startHeadless', 9)") == "false");
     pick.blocked = "This server has no box sets.";
     CHECK(ui("return hs.BoxSetsDo('start')") == "false");
+    CHECK(ui("return hs.BoxSetsDo('startHeadless')") == "false");
     CHECK(ui("return (pcall(hs.BoxSetsDo, 'explode'))") == "false");
 }

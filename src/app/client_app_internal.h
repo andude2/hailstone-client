@@ -936,6 +936,12 @@ private:
     void refresh_box_pick();
     void box_pick_action(ui::BoxPickAction action, int index);
     void start_box_entries();
+    void start_box_entries_headless(int row_index);
+    void configure_headless_box_window(std::size_t index, std::string_view label, std::string_view server_id,
+                                       std::string autoload, std::string exec, std::string exec_zone,
+                                       std::string game_dir, int chat_log, std::string drive_file = {});
+    std::optional<std::filesystem::path> write_box_crew_file(const std::vector<BoxEntry>& entries,
+                                                             std::string_view server_id, std::string& error) const;
     // The account this window plays (--account in a box window, else the login screen's), "" before a login.
     std::string box_self_account() const;
     // The status file of a window that started a launch and plays in it (BoxLauncher's self row), as a box window
@@ -954,7 +960,8 @@ private:
     void start_box_login_headless();
     void start_login_with_crew();
     void refresh_headless_launcher();
-    bool launch_crew_file(const std::filesystem::path& crew_path);
+    bool launch_crew_file(const std::filesystem::path& crew_path, bool self_plays = false,
+                          std::string_view self_world = {}, std::string_view self_character = {});
     // "/crew launch <name>": start (or restart) one member of the remembered crew file headless
     // (a --crew --only supervisor, so its link deaths relaunch) without touching the members
     // already running; refuses a member that is already up. Feedback goes to this window's chat.

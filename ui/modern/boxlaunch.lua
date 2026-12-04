@@ -64,6 +64,17 @@ local function drawSets(p, s, height)
       .. ": save them on the login screen's Box set (Passwords)")
       or "Start the ticked characters, each in a window of its own")
   end
+  if p.headlessAvailable then
+    ui.SameLine()
+    ui.BeginDisabled(p.ticked == 0 or #p.missing > 0)
+    if ui.Button(string.format("Start headless (%d)", p.ticked)) then setsDo("startHeadless") end
+    ui.EndDisabled()
+    if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
+      ui.SetTooltip(#p.missing > 0 and ("No saved password for " .. table.concat(p.missing, ", ")
+        .. ": save them on the login screen's Box set (Passwords)")
+        or "Launch the ticked characters headless in the background")
+    end
+  end
   if p.status.text ~= "" then
     local col = p.status.error and C.danger or C.muted
     ui.TextColored(col[1], col[2], col[3], 1, p.status.text)
@@ -86,6 +97,17 @@ local function drawSets(p, s, height)
     ui.EndDisabled()
     if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
       ui.SetTooltip(r.username .. (r.world ~= "" and ("  \194\183  " .. r.world) or ""))
+    end
+    if p.headlessAvailable and not fixed then
+      ui.SameLine()
+      local launchW = 64 * s
+      local avail = ui.GetContentRegionAvail()
+      local cx, cy = ui.GetCursorPos()
+      if avail > launchW then ui.SetCursorPos(cx + avail - launchW, cy) end
+      if ui.SmallButton("Launch") then setsDo("startHeadless", i) end
+      if ui.IsItemHovered() then
+        ui.SetTooltip("Launch this character headless in the background (same as /crew launch)")
+      end
     end
     ui.PopID()
   end

@@ -148,4 +148,21 @@ TEST_CASE("Box launcher: added from a window already playing, its own row by acc
     CHECK(solo.add(set, {0}, "elsewhere") == 1);
     REQUIRE(solo.windows().size() == 1);
     CHECK_FALSE(solo.windows()[0].self);
+    CHECK_FALSE(solo.windows()[0].headless);
+
+    // headless launches mark non-self entries headless on both start() and add()
+    BoxLauncher hl;
+    hl.start(set, true, t0, true);
+    REQUIRE(hl.windows().size() >= 2);
+    CHECK(hl.windows()[0].self);
+    CHECK_FALSE(hl.windows()[0].headless);
+    CHECK_FALSE(hl.windows()[1].self);
+    CHECK(hl.windows()[1].headless);
+
+    BoxLauncher hl_add;
+    CHECK(hl_add.add(set, {1, 2}, "acct2", true) == 1);
+    REQUIRE(hl_add.windows().size() == 2);
+    CHECK(hl_add.windows()[0].self);
+    CHECK_FALSE(hl_add.windows()[0].headless);
+    CHECK(hl_add.windows()[1].headless);
 }

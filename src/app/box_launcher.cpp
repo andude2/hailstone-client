@@ -6,7 +6,7 @@
 
 namespace hailstone::app {
 
-void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
+void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now, bool headless) {
     set_ = set;
     windows_.clear();
     any_started_ = false;
@@ -14,11 +14,13 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
         if (!e.on) continue;
         Window w;
         w.entry = e;
+        w.headless = headless;
         windows_.push_back(std::move(w));
     }
     if (self_plays && !windows_.empty()) {
         Window& w = windows_.front();
         w.self = true;
+        w.headless = false;
         w.state = BoxWindowState::LoggingIn;
         w.launches = 1;
         w.started = now;
@@ -28,7 +30,7 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
 }
 
 std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& entries,
-                             std::string_view self_account) {
+                             std::string_view self_account, bool headless) {
     if (windows_.empty()) any_started_ = false; // (this window is already playing: the first start need not wait)
     set_ = set;
     if (!self_account.empty() && !find_account(self_account)) {
@@ -51,11 +53,13 @@ std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& 
         if (const auto i = find_account(e.username)) {
             if (!relaunch(*i)) continue; // this window's, or running, or already waiting
             windows_[*i].entry = e;
+            windows_[*i].headless = headless;
             ++waiting;
             continue;
         }
         Window w;
         w.entry = e;
+        w.headless = headless;
         windows_.push_back(std::move(w));
         ++waiting;
     }

@@ -1184,7 +1184,7 @@ int LoginDo(lua_State* L) {
 // view: revision, set (its name), queued (windows still wait: Stop can go), waiting, loading, inWorld, failed,
 //   rows {username, character, world, tag, state ("waiting", "starting", "loggingIn", "retrying", "serverSelect",
 //   "characterSelect", "entering", "inWorld", "atLogin", "exited", "crashed"), note, self (this window), running,
-//   launches}.
+//   launches, headless}.
 int BoxLaunch(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.box_launch || plugin_window() || !h.trusted_ui) {
@@ -1212,6 +1212,7 @@ int BoxLaunch(lua_State* L) {
             o.boolean("self", r.self);
             o.boolean("running", r.running);
             o.integer("launches", r.launches);
+            o.boolean("headless", r.headless);
             o.close(i);
         }
         o.close("rows");
@@ -1251,7 +1252,7 @@ int BoxLaunchDo(lua_State* L) {
 // own), the picked one's characters and which are ticked to start; nil elsewhere. revision: as hs.LoginScreen's.
 // view: revision, sets {names}, selected (1-based; 0 none), rows {username, character, world, tag, on (ticked),
 //   online (its window runs now: never ticked), self (this window: never ticked)}, ticked, missing {accounts with no
-//   saved password}, blocked ("" a set can start; else why not), status {text, error}.
+//   saved password}, headlessAvailable, blocked ("" a set can start; else why not), status {text, error}.
 // The ticks start from the set's own and last this run only: nothing here changes the saved set.
 int BoxSets(lua_State* L) {
     UiHost& h = host_of(L);
@@ -1280,6 +1281,7 @@ int BoxSets(lua_State* L) {
         o.close("rows");
         o.integer("ticked", v.ticked);
         emit_strings(o, "missing", v.missing);
+        o.boolean("headlessAvailable", v.headless_available);
         o.str("blocked", v.blocked);
         o.table();
         o.str("text", v.status.text);
@@ -1290,7 +1292,8 @@ int BoxSets(lua_State* L) {
 
 // ok = hs.BoxSetsDo(action [, i]): the in-game Box Set window's controls. "pick", i shows set i; "toggle", i ticks row
 // i or not (an online row or this window's cannot be); "all", on ticks every row that can be (on true) or none;
-// "start" starts the ticked rows, each in a window of its own, this window's launch (hs.BoxLaunch) showing them.
+// "start" starts the ticked rows, each in a window of its own, this window's launch (hs.BoxLaunch) showing them;
+// "startHeadless" [, i] starts row i (or all ticked rows when i is omitted) headless.
 // False outside the world or with no such set or row.
 int BoxSetsDo(lua_State* L) {
     UiHost& h = host_of(L);
@@ -1311,6 +1314,15 @@ int BoxSetsDo(lua_State* L) {
         act = {static_cast<int>(A::All), lua_toboolean(L, 2) ? 1 : 0};
     } else if (what == "start") {
         if (h.box_pick->blocked.empty()) act = {static_cast<int>(A::Start), 0};
+    } else if (what == "startHeadless") {
+        if (h.box_pick->headless_available && h.box_pick->blocked.empty()) {
+            if (lua_isnoneornil(L, 2)) {
+                act = {static_cast<int>(A::StartHeadless), -1};
+            } else {
+                const int i = index_arg(L, 2, h.box_pick->rows.size());
+                if (i >= 0) act = {static_cast<int>(A::StartHeadless), i};
+            }
+        }
     } else {
         return luaL_error(L, "hs.BoxSetsDo: no action %s", lua_tostring(L, 1));
     }

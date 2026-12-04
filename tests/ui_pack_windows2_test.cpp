@@ -299,6 +299,7 @@ TEST_CASE("UI packs: the Box Set window shows the server's sets with their ticks
                      {"alt2", "Alttwo", "World", "", false, true, false},
                      {"alt3", "", "World", "", true, false, false}};
         pick.ticked = 2;
+        pick.headless_available = true;
         Session s(dir, pack);
         s.host.box_pick = &pick;
         auto no_errors = [] { return ImGui::FindWindowByName("UI errors") == nullptr; };
@@ -311,8 +312,8 @@ TEST_CASE("UI packs: the Box Set window shows the server's sets with their ticks
         // with a launch running beside the sets, and with no set to start
         ui::BoxLaunchView launch;
         launch.set = "Raid";
-        launch.rows = {{"main", "Mainchar", "World", "", "inWorld", "", true, true, 1},
-                       {"alt1", "Altone", "World", "", "loggingIn", "", false, true, 1}};
+        launch.rows = {{"main", "Mainchar", "World", "", "inWorld", "", true, true, 1, false},
+                       {"alt1", "Altone", "World", "", "loggingIn", "", false, true, 1, true}};
         s.host.box_launch = &launch;
         s.frames(3);
         CHECK(no_errors());

@@ -68,6 +68,7 @@ struct HeadlessOptions {
     // --drive-control: freeze this character and lend its live sessions to a control viewer (app::DriveRelay).
     bool drive_control = false;
     std::string drive_file;
+    bool box_child = false; // --box-child: publish Cache/box status and honor quit commands
 };
 
 // The arguments for one headless run; `error` empty means they parsed.

@@ -10,6 +10,7 @@
 #include "app/zone_entry.h"
 #include "app/lua_ui.h"
 #include "app/addon_install.h"
+#include "core/ascii_case.h"
 #include "core/asset_folder.h"
 #include "game/chat_windows.h"
 #include "mq/chat_text_filter.h"
@@ -159,7 +160,8 @@ void ClientApp::refresh_headless_launcher() {
     if (std::filesystem::is_regular_file(install_crew, ec)) login_view_.crew_ini = install_crew;
 }
 
-bool ClientApp::launch_crew_file(const std::filesystem::path& crew_path) {
+bool ClientApp::launch_crew_file(const std::filesystem::path& crew_path, bool self_plays, std::string_view self_world,
+                                 std::string_view self_character) {
     std::error_code ec;
 #if defined(_WIN32)
     const std::filesystem::path exe = platform::install_dir() / "hailstone_headless.exe";
@@ -168,6 +170,10 @@ bool ClientApp::launch_crew_file(const std::filesystem::path& crew_path) {
 #endif
     if (!std::filesystem::is_regular_file(exe, ec)) {
         login_view_.status = {"hailstone_headless not found beside hailstone.", true};
+        return false;
+    }
+    if (!box_launcher_.empty() && (box_launcher_.queued() || box_clients_.running() > 0)) {
+        login_view_.status = {"A box launch is already running: stop or close it first.", true};
         return false;
     }
     std::ifstream in(crew_path);
@@ -181,17 +187,130 @@ bool ClientApp::launch_crew_file(const std::filesystem::path& crew_path) {
         login_view_.status = {crew_path.filename().string() + ": " + crew.error, true};
         return false;
     }
-    const std::filesystem::path data_dir =
-        !crew.data_dir.empty() ? std::filesystem::path(crew.data_dir) : platform::data_dir();
-    clear_stale_drive_files(crew_drive_dir(crew, data_dir));
-    std::vector<std::string> args{exe.string(), "--quiet", "--crew", crew_path.string()};
-    std::string error;
-    if (!box_clients_.start(args, error)) {
-        login_view_.status = {"Could not start hailstone_headless: " + error, true};
+    if (crew.members.empty()) {
+        login_view_.status = {crew_path.filename().string() + ": no [member] sections found.", true};
         return false;
     }
+
+    const std::vector<ServerProfile> profiles = list_profiles();
+    const std::string fallback_server = ui::selected_profile_id(login_view_);
+    auto resolve_server = [&](std::string_view configured) -> std::string {
+        if (!configured.empty()) {
+            for (const ServerProfile& p : profiles)
+                if (iequals(p.id, configured) || iequals(p.name, configured)) return p.id;
+            return std::string(configured);
+        }
+        return fallback_server;
+    };
+
+    std::vector<std::string> resolved_servers;
+    resolved_servers.reserve(crew.members.size());
+    std::vector<std::string> missing_passwords;
+    for (const CrewMember& m : crew.members) {
+        const std::string srv = resolve_server(m.server);
+        resolved_servers.push_back(srv);
+        if (self_plays && !login_view_.username.empty() && iequals(m.account, login_view_.username)) continue;
+        if (!srv.empty() && login_view_.credentials) {
+            const auto prof = std::find_if(profiles.begin(), profiles.end(),
+                                           [&](const ServerProfile& p) { return iequals(p.id, srv); });
+            if (prof != profiles.end()) {
+                auto pw = login_view_.credentials->load(platform::credential_server(prof->host, prof->port), m.account);
+                const bool ok = pw && !pw->empty();
+                if (pw) core::wipe(*pw);
+                if (!ok) missing_passwords.push_back(m.label + " (" + m.account + ")");
+            }
+        }
+    }
+    if (!missing_passwords.empty()) {
+        std::string names;
+        for (const std::string& n : missing_passwords) names += (names.empty() ? "" : ", ") + n;
+        login_view_.status = {"No saved password for " + names + ": log in with it once with Save password ticked.",
+                              true};
+        return false;
+    }
+
+    const std::filesystem::path data_dir =
+        !crew.data_dir.empty() ? std::filesystem::path(crew.data_dir) : platform::data_dir();
+    const std::filesystem::path drive_dir = crew_drive_dir(crew, data_dir);
+    auto safe_name = [](std::string name) {
+        for (char& c : name)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') c = '_';
+        return name;
+    };
+
+    auto taken = [&](std::string_view name) {
+        for (const auto& s : login_view_.box.sets.sets)
+            if (iequals(s.name, name)) return true;
+        return false;
+    };
+    BoxSet launch_set;
+    if (iequals(crew_path.filename().string(), "crew.ini")) {
+        launch_set.name = !taken("Crew (crew.ini)") ? "Crew (crew.ini)"
+                          : !taken("Crew [crew.ini]") ? "Crew [crew.ini]"
+                                                      : "crew.ini";
+    } else {
+        launch_set.name = "Crew (" + crew_path.filename().string() + ")";
+    }
+    launch_set.launcher = !self_plays;
+    launch_set.relaunch = true;
+    launch_set.delay = std::max(0, crew.stagger);
+
+    std::vector<std::size_t> member_for_window;
+    if (self_plays && !login_view_.username.empty()) {
+        BoxEntry self_entry;
+        self_entry.username = login_view_.username;
+        self_entry.character = std::string(self_character);
+        self_entry.world = std::string(self_world);
+        self_entry.on = true;
+        launch_set.entries.push_back(std::move(self_entry));
+        member_for_window.push_back(std::size_t(-1));
+    }
+    for (std::size_t mi = 0; mi < crew.members.size(); ++mi) {
+        const CrewMember& m = crew.members[mi];
+        if (self_plays && !login_view_.username.empty() && iequals(m.account, login_view_.username)) continue;
+        BoxEntry e;
+        e.username = m.account;
+        e.character = !m.character.empty() ? m.character : m.label;
+        e.world = m.world;
+        e.tag = !m.label.empty() && !iequals(m.label, e.character) ? m.label : std::string();
+        e.on = true;
+        launch_set.entries.push_back(std::move(e));
+        member_for_window.push_back(mi);
+    }
+
+    if (addons_) addons_->wait_moves();
+    clear_stale_drive_files(drive_dir);
+    const std::string base_server =
+        !fallback_server.empty() ? fallback_server : (!resolved_servers.empty() ? resolved_servers.front() : "");
+    box_server_id_ = base_server;
+    box_dir_ = !base_server.empty() ? box_status_dir(base_server) : std::filesystem::path{};
+
+    box_launcher_.start(launch_set, self_plays, Clock::now(), /*headless=*/true);
+    for (std::size_t wi = 0; wi < box_launcher_.windows().size() && wi < member_for_window.size(); ++wi) {
+        const auto& w = box_launcher_.windows()[wi];
+        const std::size_t mi = member_for_window[wi];
+        const std::string srv = (mi < resolved_servers.size() && !resolved_servers[mi].empty())
+                                    ? resolved_servers[mi]
+                                    : base_server;
+        const std::filesystem::path sdir = !srv.empty() ? box_status_dir(srv) : box_dir_;
+        if (!sdir.empty()) {
+            remove_box_status(sdir, w.entry.username);
+            (void)take_box_command(sdir, w.entry.username);
+        }
+        if (!w.self && mi < crew.members.size()) {
+            const CrewMember& m = crew.members[mi];
+            const std::string autoload = !m.autoload.empty() ? m.autoload : crew.autoload;
+            const std::string gdir = !m.game_dir.empty() ? m.game_dir : crew.game_dir;
+            const int chat_log = m.chat_log >= 0 ? m.chat_log : (crew.chat_log ? 1 : 0);
+            const std::string drive_file = (drive_dir / ("drive-" + safe_name(m.label) + ".txt")).string();
+            configure_headless_box_window(wi, m.label, srv, autoload, m.exec, m.exec_zone, gdir, chat_log, drive_file);
+        }
+    }
     crew_file_ = crew_path;
-    log::info("crew: started headless supervisor for {} ({} members)", crew_path.string(), crew.members.size());
+    login_view_.box_launching = box_launcher_.queued() || box_clients_.running() > 0;
+    box_poll_at_ = {};
+    log::info("crew: launching {} via BoxLauncher ({} members, self_plays={})", crew_path.string(),
+              crew.members.size(), self_plays);
     return true;
 }
 
@@ -256,6 +375,21 @@ bool ClientApp::launch_crew_member(std::string_view name) {
             say(member.label + " is already running headless; not launching a second login");
             return false;
         }
+    for (std::size_t wi = 0; wi < box_launcher_.windows().size(); ++wi) {
+        const auto& w = box_launcher_.windows()[wi];
+        if (w.self || (!iequals(w.entry.username, member.account) && !iequals(w.entry.character, member.label) &&
+                       (member.character.empty() || !iequals(w.entry.character, member.character))))
+            continue;
+        if (w.process >= 0 || (w.state == BoxWindowState::Waiting && !w.skipped)) {
+            say(member.label + " is already running or queued headless; not launching a second login");
+            return false;
+        }
+        if (box_launcher_.relaunch(wi)) {
+            box_poll_at_ = {};
+            say("relaunching " + member.label + " headless in BoxLauncher");
+            return true;
+        }
+    }
     // No clear_stale_drive_files here: the other members' files are live. The member's own
     // file is removed by its new supervisor before the child starts.
     std::vector<std::string> args{exe.string(), "--quiet", "--crew", crew_path.string(), "--only", member.label};
@@ -270,6 +404,49 @@ bool ClientApp::launch_crew_member(std::string_view name) {
     return true;
 }
 
+std::optional<std::filesystem::path> ClientApp::write_box_crew_file(const std::vector<BoxEntry>& entries,
+                                                                     std::string_view server_id,
+                                                                     std::string& error) const {
+    CrewFile crew;
+    crew.data_dir = platform::data_dir().generic_string();
+    crew.game_dir = !opts_.game_dir.empty() ? opts_.game_dir : game_.root().generic_string();
+    crew.stagger = std::max(0, config_.get_int("headless.stagger", 3));
+    crew.autoload = config_.get_string("plugins.autoload", "*");
+    crew.chat_log = false;
+    crew.observe = true;
+    crew.interact = true;
+    crew.control = true;
+    crew.drive_dir = "run";
+    const std::string exec_cmd = config_.get_string("headless.exec", "");
+    for (const auto& entry : entries) {
+        CrewMember m;
+        m.label = !entry.character.empty() ? entry.character : entry.username;
+        m.server = std::string(server_id);
+        m.account = entry.username;
+        m.character = entry.character;
+        m.world = entry.world;
+        m.exec = exec_cmd;
+        crew.members.push_back(std::move(m));
+    }
+    const std::filesystem::path run_dir = platform::data_dir() / "run";
+    std::error_code ec;
+    std::filesystem::create_directories(run_dir, ec);
+    const std::filesystem::path crew_path = run_dir / "box-crew.ini";
+    std::ofstream out(crew_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "Could not write " + crew_path.string() + ".";
+        return std::nullopt;
+    }
+    const std::string text = format_crew_file(crew);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.close();
+    if (!out) {
+        error = "Could not write " + crew_path.string() + ".";
+        return std::nullopt;
+    }
+    return crew_path;
+}
+
 void ClientApp::start_box_login_headless() {
     auto saved = ui::store_login_settings(login_view_, config_);
     if (!saved) return;
@@ -277,10 +454,11 @@ void ClientApp::start_box_login_headless() {
     remember_profile_game_files(game_.root(), false);
     // The picked box set's ticked accounts, in its order (core/box_sets.h): the first plays in this window, each of
     // the rest as a headless crew member.
+    const BoxSet* picked = ui::selected_box_set(login_view_);
+    if (!picked) return;
     std::vector<BoxEntry> set;
-    if (const BoxSet* picked = ui::selected_box_set(login_view_))
-        for (const auto& entry : picked->entries)
-            if (entry.on) set.push_back(entry);
+    for (const auto& entry : picked->entries)
+        if (entry.on) set.push_back(entry);
     if (set.empty()) return;
     // Keep the currently selected account in this GUI window when it is part of the box set; otherwise use the first.
     if (!login_view_.username.empty()) {
@@ -306,44 +484,48 @@ void ClientApp::start_box_login_headless() {
         passwords.push_back(std::move(*pw));
     }
     if (set.size() > 1) {
-        CrewFile crew;
-        crew.data_dir = platform::data_dir().generic_string();
-        crew.game_dir = !opts_.game_dir.empty() ? opts_.game_dir : game_.root().generic_string();
-        crew.stagger = std::max(0, config_.get_int("headless.stagger", 3));
-        crew.autoload = config_.get_string("plugins.autoload", "*");
-        crew.chat_log = false;
-        crew.observe = true;
-        crew.interact = true;
-        crew.control = true;
-        crew.drive_dir = "run";
-        const std::string exec_cmd = config_.get_string("headless.exec", "");
-        for (std::size_t i = 1; i < set.size(); ++i) {
-            CrewMember m;
-            m.label = !set[i].character.empty() ? set[i].character : set[i].username;
-            m.server = saved->id;
-            m.account = set[i].username;
-            m.character = set[i].character;
-            m.world = set[i].world;
-            m.exec = exec_cmd;
-            crew.members.push_back(std::move(m));
-        }
-        const std::filesystem::path run_dir = platform::data_dir() / "run";
+#if defined(_WIN32)
+        const std::filesystem::path exe = platform::install_dir() / "hailstone_headless.exe";
+#else
+        const std::filesystem::path exe = platform::install_dir() / "hailstone_headless";
+#endif
         std::error_code ec;
-        std::filesystem::create_directories(run_dir, ec);
-        const std::filesystem::path crew_path = run_dir / "box-crew.ini";
-        std::ofstream out(crew_path, std::ios::binary | std::ios::trunc);
-        if (!out) {
+        if (!std::filesystem::is_regular_file(exe, ec)) {
             for (auto& pw : passwords) core::wipe(pw);
-            login_view_.status = {"Could not write " + crew_path.string() + ".", true};
+            login_view_.status = {"hailstone_headless not found beside hailstone.", true};
             return;
         }
-        const std::string text = format_crew_file(crew);
-        out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        out.close();
-        if (!out || !launch_crew_file(crew_path)) {
+        if (addons_) addons_->wait_moves();
+        std::vector<BoxEntry> headless_entries(set.begin() + 1, set.end());
+        std::string err;
+        auto crew_path = write_box_crew_file(headless_entries, saved->id, err);
+        if (!crew_path) {
             for (auto& pw : passwords) core::wipe(pw);
+            if (!err.empty()) login_view_.status = {err, true};
             return;
         }
+        crew_file_ = *crew_path;
+        box_server_id_ = saved->id;
+        box_dir_ = box_status_dir(saved->id);
+        BoxSet launch_set = *picked;
+        launch_set.entries = set;
+        launch_set.relaunch = true;
+        if (launch_set.delay == 0) launch_set.delay = std::max(0, config_.get_int("headless.stagger", 3));
+        box_launcher_.start(launch_set, /*self_plays=*/true, Clock::now(), /*headless=*/true);
+        const std::string autoload = config_.get_string("plugins.autoload", "*");
+        const std::string exec_cmd = config_.get_string("headless.exec", "");
+        const std::string game_dir = !opts_.game_dir.empty() ? opts_.game_dir : game_.root().generic_string();
+        for (std::size_t wi = 0; wi < box_launcher_.windows().size(); ++wi) {
+            const auto& w = box_launcher_.windows()[wi];
+            remove_box_status(box_dir_, w.entry.username);
+            (void)take_box_command(box_dir_, w.entry.username);
+            if (!w.self) {
+                const std::string label =
+                    !w.entry.character.empty() ? w.entry.character : w.entry.username;
+                configure_headless_box_window(wi, label, saved->id, autoload, exec_cmd, {}, game_dir, 0);
+            }
+        }
+        login_view_.box_launching = true;
     }
     login_view_.username = set.front().username;
     login_view_.password = passwords.front();
@@ -382,7 +564,12 @@ void ClientApp::start_login_with_crew() {
         }
     }
     if (login_view_.username.empty() || login_view_.password.empty() || login_view_.host.empty()) return;
-    if (!launch_crew_file(login_view_.crew_ini)) return;
+    if (opts_.auto_user.empty() && opts_.account.empty() && !login_view_.transient) {
+        auto saved = ui::store_login_settings(login_view_, config_);
+        if (!saved) return;
+        config_.save(config_path_);
+    }
+    if (!launch_crew_file(login_view_.crew_ini, true, target_world, target_char)) return;
     box_play_ = true;
     box_world_ = std::move(target_world);
     box_character_ = std::move(target_char);

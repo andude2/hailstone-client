@@ -126,11 +126,14 @@ ui.window("Box Set", function()
     if #p.missing > 0 then subtitle = subtitle .. " (no saved password for " .. table.concat(p.missing, ", ") .. ")" end
     hints = { { "a", "Tick" }, { "lb", "Playing" }, { "b", "Close" } }
     if #p.sets > 1 then table.insert(hints, 2, { "x", "Next set" }) end
-    if p.ticked > 0 and #p.missing == 0 then table.insert(hints, 2, { "y", "Start" }) end
+    if p.ticked > 0 and #p.missing == 0 then
+      if p.headlessAvailable then table.insert(hints, 2, { "rt", "Start headless" }) end
+      table.insert(hints, 2, { "y", "Start" })
+    end
   else
     local rows = v and v.rows or {}
     subtitle = v and string.format("%s: %d of %d in the world", v.set, v.inWorld, #rows) or "Nothing playing"
-    hints = { { "a", "Focus / start again" }, { "x", "Close it" }, { "b", "Close" } }
+    hints = { { "a", "Focus / control / start again" }, { "x", "Close it" }, { "b", "Close" } }
     if v and v.queued then table.insert(hints, 3, { "y", "Stop starting" }) end
     if p then table.insert(hints, 3, { "lb", "Sets" }) end
   end
@@ -148,6 +151,9 @@ ui.window("Box Set", function()
         if W.pressed("y") and p.ticked > 0 and #p.missing == 0 then
           API.pregame.BoxSetsDo("start")
           page, listState.focusNext = 2, 1
+        end
+        if p.headlessAvailable and W.pressed("rt") and p.ticked > 0 and #p.missing == 0 then
+          API.pregame.BoxSetsDo("startHeadless")
         end
       end
     else

@@ -155,7 +155,7 @@ The header's Shared members control shows the roster count and opens a managemen
 
 #### Advanced (crew) view
 
-The header's Advanced toggle (`tasks.advanced`) replaces the journal's own list and detail with the crew's: A crew plugin can publish every connected client's journal natively on `ezquests/progress.v3` (a quest-snapshot format; the script-published v2 topic is not read), and `tasks.lua` decodes each peer's snapshot when its revision changes (`BusState`/`BusStateHex`). The pane follows an Advanced task view: a one-line task list (`[Type] (# who have it) Task Name`) with a peer filter, and a detail pane with a "View objectives from" source picker (Auto = self if available), status and current step, a "Who has this task" table (one row per owner, however large the crew), then the chosen source's numbered objectives in three columns, each Progress cell's tooltip listing every owner's progress on that objective. No publisher script is needed on the crew; other quest windows keep reading their own v2 data.
+The header's Advanced toggle (`tasks.advanced`) replaces the journal's own list and detail with the crew's: connected graphical and headless clients on the same server publish their journals natively over Hailstone's local actors mesh (`hs.UI.crew`), and `tasks.lua` updates its cached peer list whenever `CrewTasksRevision` changes. The pane follows an Advanced task view: a one-line task list (`[Type] (# who have it) Task Name`) with a peer filter, and a detail pane with a "View objectives from" source picker (Auto = self if available), status and current step, a "Who has this task" table (one row per owner, however large the crew), then the chosen source's numbered objectives in three columns, each Progress cell's tooltip listing every owner's progress on that objective. Because crew sharing runs over Hailstone's actors mesh in both graphical and headless clients, viewing or driving a headless character in-window still shows the rest of the crew (including the parked character).
 
 #### The tracker
 
@@ -182,22 +182,9 @@ Every build syncs the UI packs beside the client (the `hailstone_ui_sync` target
 
 ## The Lua windows
 
-Modern Inventory arranges equipment around an open paper doll, with weapons and ammo at the bottom. With a
-crew inventory plugin loaded, its Compare tab selects slots on the doll and shows the local item alongside
-the items worn in that slot by connected peers. Advanced Inventory's sidebar OWNER section offers My Character,
-All Connected and individual peers; a peer view keeps the same toolbar, filter sidebar, list/grid and footer
-as My Character, with icons, owner/place/level/quantity/value/tribute/weight columns and, on a detailed
-(inventory.v2) snapshot, kind, flag and value/tribute filters. Crew results show equipped, carried and bagged
-items and are read-only. A legacy (v1) snapshot shows name, icon, count and AC/HP/mana only.
-An empty equipment slot and an unavailable peer inventory have separate labels.
+Modern Inventory arranges equipment around an open paper doll, with weapons and ammo at the bottom. With the actors mesh enabled (`actors.network`, on by default), its Compare tab selects slots on the doll and shows the local item alongside the items worn in that slot by connected peers. Advanced Inventory's sidebar OWNER section offers My Character, All Connected and individual peers; a peer view keeps the same toolbar, filter sidebar, list/grid and footer as My Character, with icons, owner/place/level/quantity/value/tribute/weight columns and kind, flag and value/tribute filters. Crew results show equipped, carried and bagged items across connected graphical and headless clients and are read-only. An empty equipment slot and an unavailable peer inventory have separate labels.
 
-Trading: a row's right-click menu (**Trade to**), in your view and the crew view alike, asks the
-item's owner to trade it to a chosen character (a crew inventory plugin's Give/Trade). The inventory plugin hands the owner's automation its
-`/crewtradeask`; the owner publishes it (`traderequest`), walks to the recipient and runs the client's
-`/crewtrade <slot> <sub> <target>` job, which picks the whole stack up, opens the trade, offers it and
-accepts; the recipient's automation accepts as a crew peer, and the outcome returns (`traderesult`, shown
-with `/crew relay`). Worn and carried items only: the bank is not in the crew snapshot, and a bag with
-anything in it, a kept item and a No Trade item are refused by the job.
+Trading: a row's right-click menu (**Trade to**), in your view and the crew view alike, asks the item's owner over the actors mesh to trade it to a chosen character (`API.crew.TradeRequest`). The owner hands off to `/crewtradeask` if an automation plugin provides it, or walks to the recipient using navigation and runs Hailstone's `/crewtrade <slot> <sub> <target>` job, which picks the whole stack up, opens the trade, offers it and accepts; the outcome returns to chat over the mesh. Worn and carried items only: the bank is not in the crew snapshot, and a bag with anything in it, a kept item and a No Trade item are refused by the job.
 
 
 ### UI packs
@@ -1151,16 +1138,23 @@ Hailstone's own login, server select, character select and creation screens, dra
     accounts. A connection that fails while a started window logs in is tried again up to 8 times, waiting 5 seconds
     and doubling to a minute; a refused password is not.
   - **The launch** (`hs.BoxLaunch`, `hs.BoxLaunchDo`; app/box_launcher.h): each window's state (waiting, logging in,
-    entering the world, in the world, at the login screen, closed, crashed), Focus, Close, Skip and Start again, with
-    Stop (start no more) and Close all. It shows on the Playing tab and in BoxLaunchWnd (the EQ menu's Box Set row),
-    which opens by itself in the world while windows still wait. Started windows open without taking the focus.
-  - **Starting from the world** (`hs.BoxSets`, `hs.BoxSetsDo`): BoxLaunchWnd also lists the server's box sets. Pick
+    entering the world, in the world, at the login screen, closed, crashed), **Focus** (for graphical windows) or
+    **Control** (for headless children, driving them in this window), **Close**, **Skip** and **Start again**, with
+    **Stop** (start no more) and **Close all**. It shows on the Playing tab and in BoxLaunchWnd (the EQ menu's Box Set row),
+    which opens by itself in the world while windows still wait. Both login **Play headless** and `<toon> + crew.ini`
+    (as well as login **Launch crew.ini**) start their headless members through `BoxLauncher` so they appear here too.
+    Graphical windows open without taking the focus.
+  - **Starting from the world** (`hs.BoxSets`, `hs.BoxSetsDo`): BoxLaunchWnd also lists the server's box sets, plus `Crew (crew.ini)` whenever a `crew.ini` is present beside the data/install folder. Pick
     one (it opens on the set holding this window's account) and tick its characters, then Start launches the ticked
-    ones, each in a window of its own, with the set's pacing, grid, background frame rate and relaunch. The ticks
-    start from the set's own, as the login screen loaded them, and last until the client quits: nothing in the world
-    writes `boxsets.ini`. A character whose window already runs (a fresh status file, from any window) or that this
-    window plays is greyed out and unticked. The started windows join this window's launch (`BoxLauncher::add`), so
-    the launch's table and buttons work on them; this window is never moved by the grid. A box window can start
+    ones, each in a window of its own, with the set's pacing, grid, background frame rate and relaunch; when
+    `hailstone_headless` is present beside the client, **Start headless** launches the ticked characters (and per-row
+    **Launch** launches that single offline character) in the background as `--box-child --drive-control` processes
+    tracked in `BoxLauncher` (and also writes `run/box-crew.ini` for `/crew launch <name>` when launching a saved box
+    set). The ticks start from the set's own, as the login screen loaded
+    them, and last until the client quits: nothing in the world writes `boxsets.ini`. A character whose window or
+    headless process already runs (fresh status file, live `run/drive-*.txt`, actor mesh peer, or active launch queue) or that this window
+    plays is greyed out and unticked. The started windows and headless children join this window's launch (`BoxLauncher::add`), so
+    the launch's table and buttons work on them (including **Control**, **Close**, **Close all**, **Start again**, and auto-relaunch on crash); this window is never moved by the grid. A box window can start
     characters too, and is then the one that relaunches them after a crash. The status files are read every 3 seconds
     while the window is shown, not when it is hidden. A login with no saved server (`--host`) has no sets.
   - **First start** (`view.firstStart`): a Setup with three steps, game files, server and account, with Skip setup.
