@@ -14,10 +14,9 @@ using Clock = std::chrono::steady_clock;
 
 } // namespace
 
-void SocialUi::update(net::GameConnection& conn) {
+void SocialUi::update(net::GameConnection& conn, Clock::time_point now) {
     const auto& g = conn.guild();
     const auto& r = conn.raid();
-    const auto now = Clock::now();
 
     // CRaid_HandleInvite: "click the accept button in the raid window".
     if (!r.inviter.empty() && !raid_invited_) raid_.open = true;

@@ -256,7 +256,8 @@ local function description(win, raw, width)
       onLink = function(link) API.windows.StmlLink(win, "ItemDescription", link[1], link[2]) end }
     stmlCache[win] = c
   end
-  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink, key) end
   return #c.lines
 end
 
@@ -274,7 +275,8 @@ local function socketText(win, id, width)
     c = { raw = raw, lines = stml.Lines(raw, C.text), onLink = function(link) API.windows.StmlLink(win, id, link[1], link[2]) end }
     socketCache[key] = c
   end
-  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink, key) end
 end
 
 local function socketButton(win, id, size, s)

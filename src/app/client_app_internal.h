@@ -9,6 +9,7 @@
 #include "app/updater.h"
 #include "app/frame_pace.h"
 #include "app/config_save_debounce.h"
+#include "app/device_loss.h"
 #include "platform/process.h"
 #include "core/step_clock.h"
 #include "core/worker_pool.h"
@@ -93,6 +94,7 @@
 #include "game/zone_ladders.h"
 #include "game/combat.h"
 #include "game/accessibility.h"
+#include "game/qol_options.h"
 #include "game/picking.h"
 #include "game/zoning.h"
 #include "game/mechanics/character.h"
@@ -785,6 +787,17 @@ public:
             conn_->ui_message("[debug_animinfo] " + who + ":");
             for (const auto& line : lines) conn_->ui_message("  " + line);
         });
+        // /debug_gpulost: the GPU device taken as lost at the next frame (the device really idle first), so recovery
+        // (recover_device, docs/research/device-loss.md) can be tried without a GPU reset. The player's alone.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_gpulost", [this](std::string_view) {
+            if (!plugin::caller_name().empty()) {
+                if (conn_) conn_->ui_message(std::format("[MQ] {}: /debug_gpulost is the player's", plugin::caller_name()));
+                return;
+            }
+            log::info("/debug_gpulost: the GPU device is taken as lost at the next frame");
+            if (conn_) conn_->ui_message("[debug_gpulost] The GPU device is taken as lost; the renderer is made again.");
+            vk_.simulate_device_lost();
+        });
         // /web [address]: the in-game browser (docs/browser.md; a client extension), on the address in a new tab.
         // The player's own: a script or plugin opens pages with /url, under its 'web' permission.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/web", [this](std::string_view args) {
@@ -852,13 +865,8 @@ public:
             std::filesystem::create_directories(platform::ui_packs_dir() / ui::kPictureFolder, ec);
         }
         audio_->music_selection(audio::kMusicLogin, pregame_music_); // CDisplay_InitDisplay
-        spell_particles_ = std::make_unique<SpellParticles>(vk_, game_, shader_dir_, [this] {
-            return collision_ ? &*collision_ : nullptr;
-        });
+        make_effect_renderers();
         log_memory("startup: spell particles");
-        spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
-        actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
-        actor_glows_ = std::make_unique<ActorGlows>(vk_, game_, shader_dir_);
         apply_particle_densities();
         weather_renderer_ = std::make_unique<render::WeatherRenderer>(vk_, shader_dir_);
         load_precipitation();
@@ -916,11 +924,23 @@ private:
     void box_copy_settings();
     void box_copy_undo();
     void box_save_passwords();
+    void box_add_account(); // the box set screen's New account (ui::box_add_account), then saved
     // Once a frame: the launch's windows (their processes, their status files), the next start, the panel's view
     // and its buttons; on the login screen, which accounts' windows run.
     void update_box_launch();
     void start_box_window(std::size_t i, Clock::time_point now);
     void box_launch_action(ui::BoxLaunchAction action, int index);
+    // The in-game Box Set window's sets (ui::BoxPickView): the picked set's characters, ticked for this run only, and
+    // Start, which adds the ticked ones to this window's launch (BoxLauncher::add) while this window plays.
+    void update_box_pick(Clock::time_point now);
+    void refresh_box_pick();
+    void box_pick_action(ui::BoxPickAction action, int index);
+    void start_box_entries();
+    // The account this window plays (--account in a box window, else the login screen's), "" before a login.
+    std::string box_self_account() const;
+    // The status file of a window that started a launch and plays in it (BoxLauncher's self row), as a box window
+    // writes its own, so other windows count its character as online. Removed once it no longer plays in one.
+    void update_box_self_status(Clock::time_point now);
     // Once a frame in a box window: its status file and the launcher's commands; its login tried again.
     void update_box_child();
     void end_box_child(); // a box window leaving: its status file goes, so no one counts it as playing
@@ -1067,10 +1087,20 @@ private:
     // /channel, /url, /www and /outputfile (app/client_app_info.cpp).
     bool client_info_command(std::string_view handler, const std::string& args);
     void outputfile_command(const std::string& args);
-    void load_zone(const std::string& short_name);
-    void unload_zone();
+    // `gpu_reload`: the same zone again after a lost GPU device (recover_device): its weather, missiles in flight
+    // and sounds go on, as they would have had the device not been lost.
+    void load_zone(const std::string& short_name, bool gpu_reload = false);
+    void unload_zone(bool gpu_reload = false);
     bool can_reuse_observe_scene(const net::GameConnection& next, std::string_view profile) const;
     void rebind_observe_scene();
+    // A lost GPU device (docs/research/device-loss.md, app/client_app_device.cpp): everything holding the device's
+    // objects goes, the device is made again (tried for a while) and so is all of it; the zone is loaded again behind
+    // the loading screen. The connection, the game and the UI's state carry on. Throws when it gives up.
+    // A new member that owns GPU objects (and is not per zone) must be reset and made again there.
+    void recover_device();
+    // The spell effects, bolts, emitters and glows (made at start, again when the game files change and after a lost
+    // device).
+    void make_effect_renderers();
     // The precipitation's definitions (Resources/Precipitation/default.ini) and textures, and the sky's colour maps
     // (Resources/Sky), once the asset folder is known.
     void load_precipitation();
@@ -1270,6 +1300,8 @@ private:
     // (app/client_app_options.cpp): the display ones above, the window and frame ones (video_option), the names,
     // mouse and sound settings; nullopt for a name the client does not have.
     std::optional<int> option_value(std::string_view name) const;
+    // The server's hailstone.cfg rules for this session (net::GameConnection::server_rules), or null.
+    const plugin::Rules* server_rules() const { return conn_ && conn_->server_rules() ? &*conn_->server_rules() : nullptr; }
     void set_option_value(std::string_view name, int value);
     // Hailstone: the Test button of the Individual Sounds window (audio/individual_sounds.h).
     bool play_sound_test(std::string_view option);
@@ -1421,6 +1453,8 @@ private:
             scene.render_scale = 1.0f;
             scene.frame_gen = false;
         }
+        // A second lost device soon after another (recover_device): no frame generation for the rest of the session.
+        if (safe_graphics_) scene.frame_gen = false;
         vk_.set_scene_options(scene, shader_dir_);
     }
     // hailstone.ini a moment after the Options window's last change (app/config_save_debounce.h): the settings
@@ -1432,6 +1466,8 @@ private:
     }
     ConfigSaveDebounce config_save_;
     std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
+    DeviceLossPolicy device_loss_; // recover_device: when to give up
+    bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
     std::optional<render::Upscaler> upscaler_at_start_; // and display.upscaler
     // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
     // asks every frame it is open, so the folder is listed once and again only after the add-on manager changed
@@ -1618,6 +1654,16 @@ private:
     Clock::time_point box_poll_at_{};
     Clock::time_point box_online_at_{};
     ui::BoxLaunchView box_launch_view_;
+    ui::BoxPickView box_pick_view_;
+    std::string box_pick_set_; // the set the in-game window shows ("" not picked yet)
+    // The in-game window's ticks that differ from the set's own, by "<set>\n<account>" (lower case); this run only.
+    std::map<std::string, bool> box_picks_;
+    Clock::time_point box_pick_at_{};
+    // update_box_self_status: the status file written (its folder and account; empty: none) and when next.
+    std::filesystem::path box_self_dir_;
+    std::string box_self_written_;
+    Clock::time_point box_self_beat_at_{};
+    BoxStatus box_self_last_;
     // A box window's own side (--box-child --account): its status file, what it wrote last and when, when it last
     // looked for a command, and its login's retries when the login server does not answer.
     std::filesystem::path box_child_dir_;
@@ -1709,6 +1755,7 @@ private:
     bool auto_enter_sent_ = false;
 
     std::optional<assets::Zone> zone_;
+    std::string loaded_zone_name_; // load_zone's short name while its zone is loaded (recover_device loads it again)
     std::unique_ptr<render::ZoneRenderer> zone_renderer_;
     std::unique_ptr<render::SkyRenderer> sky_renderer_; // outdoor zones (OP_NewZone sky > 0)
     bool outdoor_light_ = false;                        // time-of-day light (time type 1, 2 or 5)
@@ -1879,6 +1926,8 @@ private:
     std::uint32_t grounded_doors_ = 0;                      // world_objects_' floor_generation the spawns were grounded on
     // The land round an outdoor zone in the modern lighting (render/horizon.h); display.horizon_hills.
     bool horizon_hills_ = true;
+    // A texture pack's height maps drawn in relief on the zone (render/zone_renderer.h set_relief); display.relief.
+    bool relief_ = true;
     // The modern sky's volumetric clouds (render/cloud_renderer.h); display.volumetric_clouds.
     bool volumetric_clouds_ = true;
     // The modern lighting's darkness controls, percent (100 as before, 0 none): the fill light in the dark
@@ -1966,6 +2015,7 @@ private:
     bool particle_offscreen_hold_ = true;
     std::optional<glm::mat4> emitter_view_proj_;
     game::Weather weather_;                                 // OP_Weather played out (game/weather.h)
+    bool weather_flash_ = false; // a lightning strike in this frame's weather steps (the scene fog's flash)
     render::WeatherLook weather_look_;                      // its wet ground, snow and storm light
     render::HazeBlend haze_blend_;                          // the modern haze, eased between places (zone-in resets)
     render::AmbientProbe ambient_probe_;                    // the zone's baked light round a point (characters, doors)
@@ -2003,6 +2053,7 @@ private:
     bool target_plate_through_walls_ = false; // Hailstone: the target's name shown behind walls (display.target_plate_through_walls)
     bool target_plate_highlight_ = true; // Hailstone: the target's name on a dark plate with a marker (display.target_plate_highlight)
     game::PlateStyle plate_style_;    // Hailstone: the name plates' font, size, edge and shrink (game/nameplate_style.h)
+    game::QolOptions qol_;            // Hailstone: the Options window's QoL tab switches (game/qol_options.h)
     // Hailstone: colour vision, con labels, minimum text size and screen effects (game/accessibility.h), also put in
     // force for the process (game::set_accessibility) and the UI layer (ui::ImGuiLayer::set_min_text_size).
     game::Accessibility accessibility_;

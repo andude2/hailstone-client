@@ -2621,6 +2621,16 @@ solid_ladders = on        ; the player's movement meets a ladder as one solid sl
                           ; every race climbs it (default on). Off: the rungs, as in the original client, where a
                           ; small race slips between them and any race can stick partway up
 
+[qol]
+npc_level = on            ; the QoL tab's features (docs/dev-ui.md "QoL tab"), each on by default. Off: the feature
+npc_class = on            ; stops on this server, its row says so, and the player's choice stays for other servers.
+spell_slot_details = on   ; map_npcs holds the NPC map filter (and NPCConColor), map_target_line TargetLine;
+buff_slot_details = on    ; map_shift_nav also needs /nav allowed by [commands]
+map_npcs = on
+map_target_line = on
+map_click_target = on
+map_shift_nav = on
+
 [web]
 allow = example.org       ; the hosts scripts and plugins may open, and those below them (default: any;
                           ; docs/browser.md). The player's own /url and the server's OP_Weblink are not limited
@@ -2644,6 +2654,15 @@ The player's `/mapfilter vanilla` setting is shared by every character and saved
 locks the effective mode on without overwriting that saved choice. With no rule, or `vanilla = off`, the player's
 choice decides. A GM can switch the rule in Server Management (Client & gameplay, Vanilla maps). This is client-side and
 advisory: a modified client can ignore `hailstone.cfg`.
+
+#### QoL features
+
+`[qol]` turns off the features of the players' QoL options tab (docs/dev-ui.md "QoL tab") on this server. Each key is
+on unless set off; a server without the section, or without `hailstone.cfg`, leaves them all on. Off, the feature
+stops, the player's row reads "Off on this server", and their own choice is kept for other servers, as Fast Camp's
+rule does. `map_npcs` and `map_target_line` hold `/mapfilter`'s NPC and TargetLine options off the same way a
+`[commands]` block of `/mapfilter` holds them all. A GM can switch each one in Server Management (QoL). Like the
+rest of `hailstone.cfg`, it is advisory: a modified client can ignore it.
 
 #### Autoskill
 

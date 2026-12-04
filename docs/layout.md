@@ -191,6 +191,11 @@ Names from a server (a world's or character's name, kept as a `char:<name>@<worl
 lines (`core/ini_file.h`): in a key, a line break or `=` becomes `_` (also a leading `;`, `#` or `[`); in a section
 name, a line break or `]` does. The saved list is compared in that form.
 
+A `char:<name>@<world>` key's value is the character's level and classes (`12 WAR`). A character typed in on the box
+set screen's New account, not yet seen at character select, is `0` with no classes (`SavedCharacter::unchecked`). The
+account's next character select replaces that world's characters with the server's list, so a real one gets its level
+and classes and a mistyped one goes.
+
 ### Shared archive memory
 
 Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default.
@@ -300,7 +305,7 @@ spaces, hyphens or underscores and match without regard to case.
 
 #### Modern Hotbar Manager
 
-Open **Hotbar Manager** in the Modern EQ menu or a hotbar's frame menu. Drag its title bar to move the manager.
+Open **Hotbar Manager** from **EQ → UI Managers** in Modern or from a hotbar's frame menu. Drag its title bar to move the manager.
 The manager remembers its position per character. Selecting a visible bar in the sidebar outlines and labels
 it on the HUD. The preview explains why a selected bar is hidden, and **Visibility settings** takes you to its rules.
 **Place bars** gives each enabled bar and the selected bar a handle, including bars hidden by a condition.
@@ -332,6 +337,15 @@ the bar's rows, columns and order, and its combat, pet, and target buttons let y
 modifier or leave the state to return to the latest manually selected page. A Shift, Ctrl or Alt page applies to a
 key press only when that chord (Shift+1, say) is itself bound to the slot. Reducing the visible button count
 preserves the actions and keys of every slot.
+
+**Discipline Window** and **Actions** have their own entries and live sample previews. Choose a per-window
+palette or inherit the Modern palette, adjust opacity and tile spacing and height, or lock its position.
+Discipline Window (formerly Combat Abilities) keeps all eight slots, with Auto and fixed grids. Its
+**Show cooldown overlay** and **Show cooldown timers** switches independently control slot shading and
+countdowns. The active discipline still shows its remaining time. Actions keeps its Main, Abilities,
+Combat and Socials tabs. Adjust its minimum button width to change how the grid fits, and switch preview
+tabs to inspect each layout. **Reset window** stages the window's default appearance and layout, including
+its position and size. Assigned abilities, skills and socials stay in their slots.
 
 The paging rules are a Hailstone extension: RoF2 bars change page only by hand. They are saved per character in the
 bar's UI.ini section (`HotbarStartPage`, `HotbarShiftPage`, `HotbarCtrlPage`, `HotbarAltPage`, `HotbarCombatPage`,
@@ -677,7 +691,7 @@ out of the list.
 
 A server keeps any number of box sets in `servers/<profile>/boxsets.ini` (`core/box_sets.h`): `[Boxsets] last=` the
 set the screen shows, and a `[Set:<name>]` section per set with `pacing` (`ready` or `delay`), `delay` (seconds, at most
-600), `max_loading` (1 to 64), `launcher`, `arrange`, `background_fps` (0 the window's own setting, -1 paused) and
+600), `max_loading` (1 to 64), `launcher`, `background_fps` (0 the window's own setting, -1 paused) and
 `relaunch`, then `entryN=account|world|character|tag|flags` in order (`flags` holds `off` and `min`). A set has at
 most 512 entries. No password is ever in the file or in an export: each account's password stays in the system
 keyring. Until the file is first written, the accounts ticked for the old single box set (each account's `box` in `server.ini`) show
@@ -687,7 +701,8 @@ While a set plays, the window that started it and each window it started talk th
 `cache/box/<server>/`:
 
 - `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes and
-  every 5 seconds (`core/box_status.h`). A status older than 20 seconds counts as gone.
+  every 5 seconds (`core/box_status.h`). The starting window writes its own too while it plays a character of the
+  set, so another window's Box Set counts that character as online. A status older than 20 seconds counts as gone.
 - `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
 
 A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
@@ -702,6 +717,13 @@ Undo puts the last copy's files back and removes the ones it added. The parts an
 | Options | `options.ini` |
 | Client settings and keys | the character's `hailstone.ini` |
 | Lua scripts' autorun | `scripts.ini` |
+| Window and frame rate | only `window.*`, `display.window_mode`, `display.resolution`, `display.max_fps` and `display.background_fps` of the character's `hailstone.ini`, set in the target's own file (nothing more with Client settings and keys) |
+
+Window and frame rate merges keys rather than replacing a file: the target's other settings and keys stay. A target
+that has no `hailstone.ini` yet (a character that has never logged in) gets one that starts with `hailstone.ini`'s
+keys that are not shared, as its first login would, then the copied keys. The window's place is copied too, so the
+target's window opens where the source's does until it is moved. `window.*`, the mode and the resolution are read from
+a character's file only in a box set's windows.
 
 #### Deleting a server
 
@@ -760,6 +782,14 @@ selection and lets you clear a setting or an entire file.
 | `BZR_<name>_<server>.ini` and `userdata/BART_<name>_<server>.ini` | `BZR.ini` and `BART.ini` for trader prices and barter settings |
 | `userdata/HB_<n>_<name>_<server>.ini` | `HB_<n>.ini` for saved hotbar sets |
 | `eqclient.ini` | `chat.ini`, `options.ini`, and the character's `hailstone.ini` for supported filters, colors, game, display, audio and mouse preferences, and key bindings |
+
+Trader prices from `[ItemToSell]` refresh for the active character as soon as they are imported or restored, including
+when an add-on has prepared and hidden the stock Trader window. Finish starting or end an active Trader session before
+replacing those prices.
+Add-ons can set an individual copy's price in `[ItemInstanceToSell]` in the character's `BZR.ini`. The key
+identifies the item and its server serial. Clearing one copy saves a zero for it. Stock `[ItemToSell]` imports
+update the default price for copies without a specific override. Setting a group price in the stock Trader
+window replaces the overrides of matching copies currently in the satchels.
 
 Character and layout INIs also supply their relevant game options. Original values without a Hailstone mapping,
 including legacy interface defaults, are retained in `imported-settings/` or in the corresponding character INI.

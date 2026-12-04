@@ -218,6 +218,10 @@ public:
     // Its instance and device requirements are added here; one the GPU or the loader cannot meet, or that says no,
     // is dropped (logged), and External then falls back.
     VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr);
+    // A context with no instance or device, lost from the start: what stands in while a lost device is made again
+    // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
+    struct Unusable {};
+    VkContext(platform::Window& window, Unusable) noexcept;
     ~VkContext();
     VkContext(const VkContext&) = delete;
     VkContext& operator=(const VkContext&) = delete;
@@ -237,6 +241,9 @@ public:
     bool hud_cache_valid() const { return hud_cache_valid_; }
     // A swapchain rebuild can discard the HUD within begin_frame_commands, after the UI's paint decision.
     bool hud_cache_refresh_pending() const { return resize_pending_ || surface_watch_ > 0; }
+    // The window's framebuffer size the swapchain was made for (its own extent may be the surface's currentExtent
+    // instead, for good on some desktops: render/swapchain_size.h).
+    VkExtent2D swapchain_made_for() const { return made_for_; }
     void invalidate_hud_cache() { hud_cache_valid_ = false; }
     bool begin_hud_cache(const FrameInfo& frame);
     void end_hud_cache(const FrameInfo& frame);
@@ -396,6 +403,17 @@ public:
     void retire_after_upload(std::uint64_t serial, std::function<void()> release);
     // Waits for the device to be idle; what was retired is released.
     void wait_idle();
+
+    // The device was lost (docs/research/device-loss.md): a call of this context's returned VK_ERROR_DEVICE_LOST.
+    // From then on nothing waits on the GPU: begin_frame_commands returns nullopt, end_frame submits nothing, uploads
+    // record nothing, wait_idle and retire release at once. The owner tears down what holds the device's objects and
+    // makes the context again.
+    bool device_lost() const { return device_lost_; }
+    // The call that found it, for the log.
+    const std::string& device_lost_reason() const { return device_lost_reason_; }
+    // /debug_gpulost: at the next begin_frame_commands, between frames, the device is waited for (really) and then
+    // taken as lost, so recovery can be tried without a GPU reset.
+    void simulate_device_lost();
     static constexpr VkDeviceSize kMaxStagingInFlight = VkDeviceSize{256} << 20;
     // The frame slot the next begin_frame_commands uses (per-frame resources picked before it, by the UI).
     std::uint32_t next_frame_slot() const { return frame_index_; }
@@ -808,6 +826,18 @@ private:
     bool recording_ = false; // frame frames_begun_ is being recorded (begun, not yet submitted)
     void recycle_upload(const Upload& u);
     void collect_retired();
+    // The destructor's work, also run when the constructor fails part way: what was made goes, the device first.
+    void destroy();
+    std::optional<FrameInfo> begin_frame_commands_impl();
+    FrameOutcome end_frame_impl(const FrameInfo& frame);
+    // Sets device_lost_ (once; logged) and lets go of everything waiting on the GPU.
+    void note_device_lost(std::string_view where);
+    // vkWaitForFences in slices of a second, logging once while the GPU does not answer: a hang that no GPU reset
+    // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
+    void wait_fence(VkFence fence, const char* what);
+    bool device_lost_ = false;
+    bool simulate_lost_pending_ = false; // simulate_device_lost, taken at the next begin_frame_commands
+    std::string device_lost_reason_;
     bool screenshots_supported_ = false; // the swapchain was made with TRANSFER_SRC
     std::filesystem::path screenshot_path_;
     std::uint32_t screenshot_max_width_ = 0;

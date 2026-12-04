@@ -47,6 +47,7 @@
 
 #include "app/lua_ui_map_overlay.h"
 #include "app/lua_ui_windows.h"
+#include "app/map_pick.h"
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
@@ -260,6 +261,16 @@ struct MapState {
     std::optional<game::AtlasIndex> atlas_index; // every page and zone link (built when first wanted)
     std::map<std::string, game::AtlasPage> atlas_pages; // the modern map's pages (hs.AtlasPageData), by lower-case file
     std::string atlas_pending;            // AtlasWnd +0x220: a page link clicked, opened on the next frame
+
+    // The QoL tab's map clicks (app/map_pick.h): the living NPCs' marks the zone map (0) and the minimap (1) drew,
+    // the view's mapping, the frame it was drawn in, and whether it was the player's own zone.
+    struct PickView {
+        std::vector<app::MapPickMark> npcs;
+        app::MapScreenMapping mapping;
+        int frame = -1;
+        bool own_zone = false;
+    };
+    std::array<PickView, 2> pick_views;
 
     // CMapViewWnd's constructor: the zone box +-1000 at zoom 0 (range 200), then SetZoom(2) (range 1000), which
     // later zones keep (SetZoneExtents keeps the range while zoomed).
@@ -1383,8 +1394,10 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
             if (!current() || !c.matches(actor)) return nullptr;
             return &c.world().spawns.at(actor.id);
         };
+        const bool npc_level = h.get_option && h.get_option("qol_npc_level") > 0; // the QoL tab's NPC level
         auto filter_input = [&](const game::Spawn& sp, bool group) {
             mq::MapFilterSpawnInput input;
+            input.npc_level = npc_level;
             input.target = sp.id == c.world().target_id;
             input.group = group;
             input.player_level = static_cast<int>(c.player_status().level);
@@ -1948,6 +1961,9 @@ struct ZoneView {
     // line wholly outside the square round it is passed over without projecting it.
     float reach = 0.0f;
     glm::vec2 reach_from{0.0f};
+    // The QoL tab's map clicks: which MapState::pick_views entry this view fills (-1 none), and P's mapping.
+    int pick_view = -1;
+    app::MapScreenMapping mapping;
 };
 
 // The map files' colours are chosen for the map window's light background; on a dark view the dark ones are
@@ -1969,6 +1985,13 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     const float r = zv.circle, w = zv.width;
     auto at = [&](glm::vec2 p) { return ImVec2(zv.c.x + p.x, zv.c.y + p.y); };
     auto inside = [&](glm::vec2 p) { return r <= 0.0f || glm::dot(p, p) <= r * r; };
+    MapState::PickView* pick = zv.pick_view >= 0 ? &s.pick_views[static_cast<std::size_t>(zv.pick_view)] : nullptr;
+    if (pick) {
+        pick->npcs.clear();
+        pick->mapping = zv.mapping;
+        pick->frame = ImGui::GetFrameCount();
+        pick->own_zone = s.view.current_zone;
+    }
     // A segment's part inside the circle (|a + t (b - a)| <= r, t in 0..1); the rectangle clips by itself.
     auto seg = [&](glm::vec2 a, glm::vec2 b, ImU32 col, float width) {
         glm::vec2 d = b - a;
@@ -2104,6 +2127,10 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         const glm::vec2 p = zv.P(mk.at.x, mk.at.y);
         if (!inside(p)) return;
         const ImVec2 q = at(p);
+        // A living NPC's mark (one the server's NPC map policy let through, or the target's) can be clicked.
+        if constexpr (requires { mk.npc_allowed; })
+            if (pick && (mk.npc_allowed || (mk.target && mk.marker_filter == mq::MapFilter::Npc)))
+                pick->npcs.push_back({mk.actor.id, q.x, q.y});
         const float fade = v.z_fade(mk.at.z, feet);
         const ImU32 col = faded(color(mk.mark.rgb, 255), fade);
         dl->AddLine(ImVec2(q.x - 2.0f * w, q.y), ImVec2(q.x + 3.0f * w, q.y), col, w);
@@ -2222,6 +2249,8 @@ int DrawMinimap(lua_State* L) {
     };
     zv.reach = range; // the circle's radius r is `range` map units, however the map turns
     zv.reach_from = glm::vec2(me->x, me->y);
+    zv.pick_view = 1;
+    zv.mapping = {glm::vec2(cx, cy), glm::vec2(me->x, me->y), k, sn, cs};
     draw_zone_view(s, h, zv);
     MapOverlayView overlay;
     overlay.minimap = true;
@@ -2293,6 +2322,8 @@ int DrawZoneMap(lua_State* L) {
     zv.labels = labels;
     zv.hovered = hovered;
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
+    zv.pick_view = 0;
+    zv.mapping = {glm::vec2(zv.c.x, zv.c.y), glm::vec2(cx, cy), k, 0.0f, 1.0f};
     ImGui::GetWindowDrawList()->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
     draw_zone_view(s, h, zv);
     MapOverlayView overlay;
@@ -2717,6 +2748,96 @@ int MapRightClick(lua_State* L) {
     return 0;
 }
 
+// ---- the QoL tab's map clicks (app/map_pick.h; docs/dev-ui.md "QoL tab")
+
+// The view a click asks about, as last drawn: only this frame's or the one before (a pack calls after its draw), and
+// only the player's own zone's map. Null otherwise.
+const MapState::PickView* recent_pick_view(const MapState& s, bool minimap) {
+    const auto& v = s.pick_views[minimap ? 1 : 0];
+    const int now = ImGui::GetFrameCount();
+    if (v.frame < 0 || now - v.frame > 1 || !v.own_zone) return nullptr;
+    return &v;
+}
+
+// A click's reach, in screen pixels: the optional argument (the pack's scale applied), else 8; 1 to 64.
+float pick_radius(lua_State* L, int index) {
+    const lua_Number r = luaL_optnumber(L, index, 8.0);
+    return std::isfinite(r) ? std::clamp(static_cast<float>(r), 1.0f, 64.0f) : 8.0f;
+}
+
+std::optional<std::uint32_t> npc_under(lua_State* L, const MapState::PickView& v) {
+    const float x = static_cast<float>(luaL_checknumber(L, 1)), y = static_cast<float>(luaL_checknumber(L, 2));
+    return app::pick_map_mark(v.npcs, x, y, pick_radius(L, 4));
+}
+
+bool qol_switch_on(const UiHost& h, std::string_view option) { return h.get_option && h.get_option(option) > 0; }
+
+int push_result(lua_State* L, bool ok, std::string_view why) {
+    lua_pushboolean(L, ok);
+    lua_pushlstring(L, why.data(), why.size());
+    return 2;
+}
+
+// id = hs.MapNpcAt(x, y, minimap [, radius])   -- the living NPC whose mark the zone map (minimap: the minimap) drew
+// nearest that screen point this frame, within `radius` pixels (default 8); nil when none, or on another zone's map.
+int MapNpcAt(lua_State* L) {
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    const auto id = v ? npc_under(L, *v) : std::nullopt;
+    if (id) lua_pushinteger(L, *id);
+    else lua_pushnil(L);
+    return 1;
+}
+
+// ok, why = hs.MapClickTarget(x, y, minimap [, radius])   -- the QoL tab's click to target: targets the NPC whose mark
+// is under the point (as hs.MapNpcAt finds it). False and why when the switch is off or the server's [qol] turns it
+// off, the server's [commands] rules deny /target (their notice goes to chat), or no NPC's mark is there.
+int MapClickTarget(lua_State* L) {
+    UiHost& h = *host_of(L);
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    if (!h.in_game || !h.conn || !v) return push_result(L, false, "not on your zone's map");
+    if (!qol_switch_on(h, "qol_map_click_target")) return push_result(L, false, "click to target is off");
+    const auto id = npc_under(L, *v);
+    if (!id) return push_result(L, false, "no NPC there");
+    bool targeted = false;
+    plugin::cxx_guard(L, [&] {
+        if (!h.conn->allow_server_command("/target")) return;
+        h.conn->set_target(*id);
+        targeted = true;
+    });
+    return push_result(L, targeted, targeted ? "" : "this server blocks /target");
+}
+
+// ok, why = hs.MapWalkTo(x, y, minimap [, radius])   -- the QoL tab's Shift + click: walks to the NPC whose mark is
+// under the point (as the Find window's Walk there), else to that place of the map (the navigator, as /nav; the map
+// has no height, so the walk starts at the player's: docs/unknowns.md). False and why when the switch is off or the
+// server's [qol] turns it off, the server's [commands] rules deny /nav (their notice goes to chat), or the navigator
+// cannot go there.
+int MapWalkTo(lua_State* L) {
+    UiHost& h = *host_of(L);
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    if (!h.in_game || !h.conn || !v || !h.feet_valid) return push_result(L, false, "not on your zone's map");
+    if (!qol_switch_on(h, "qol_map_shift_nav")) return push_result(L, false, "Shift-click to walk is off");
+    const auto id = npc_under(L, *v);
+    const float x = static_cast<float>(luaL_checknumber(L, 1)), y = static_cast<float>(luaL_checknumber(L, 2));
+    const auto at = id ? std::nullopt : app::screen_to_map(v->mapping, glm::vec2(x, y));
+    if (!id && !at) return push_result(L, false, "not on the map");
+    lua_settop(L, 4);
+    auto& why = plugin::lua_keep<std::string>(L);
+    plugin::cxx_guard(L, [&] {
+        if (!h.conn->allow_server_command("/nav")) {
+            why = "this server blocks /nav";
+        } else if (id) {
+            why = h.walk_to ? h.walk_to(*id) : "walking is not available";
+        } else {
+            auto me = h.conn->world().player();
+            const float z = me ? me->position.z : h.feet[2];
+            why = h.walk_to_point ? h.walk_to_point(game::map_to_world(glm::vec3(at->x, at->y, z)))
+                                  : "walking is not available";
+        }
+    });
+    return push_result(L, why.empty(), why);
+}
+
 } // namespace
 
 std::vector<std::uint32_t> map_command(StockWindow& w, UiHost& h, std::string_view args) {
@@ -3117,6 +3238,7 @@ void register_map_api(lua_State* L, UiHost& host, std::vector<std::unique_ptr<St
                                    {"AtlasIndex", AtlasIndex}, {"AtlasPageData", AtlasPageData}, {"AtlasTexture", AtlasTexture},
                                    {"ZoneLinks", ZoneLinks}, {"ZoneRoute", ZoneRoute}, {"ZoneExits", ZoneExits},
                                    {"ZoneExitWalk", ZoneExitWalk}, {"ShowZoneMap", ShowZoneMap}, {"MapZoneShown", MapZoneShown},
+                                   {"MapNpcAt", MapNpcAt}, {"MapClickTarget", MapClickTarget}, {"MapWalkTo", MapWalkTo},
                                    {nullptr, nullptr}};
     lua_pushlightuserdata(L, state);
     lua_pushlightuserdata(L, &host);

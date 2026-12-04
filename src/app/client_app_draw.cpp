@@ -124,6 +124,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // "Offline ", "Trader ", "Buyer ": looked up once a frame, not once a player (the Bazaar's hundreds of traders).
     const game::NameSpriteMarketTexts market_texts = game::name_sprite_market_texts(conn_->strings());
     const bool pet_owner_names = conn_->client_option(game::ClientOption::PetOwnerNames);
+    // The QoL tab's NPC tag, as the server's [qol] allows it (option_value: app/qol_policy.h).
+    const bool npc_level = option_value("qol_npc_level").value_or(0) != 0;
+    const bool npc_class = option_value("qol_npc_class").value_or(0) != 0;
     for (const auto& [id, s] : world.spawns) {
         if (market_hidden_.contains(id)) continue; // the same viewer awareness as actors and picking
         // ToggleNpcNameSprites / ToggleCharacterNameSprites; the player's own name too, as the original draws it (not
@@ -191,6 +194,8 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         }
         if (!plate_market_prefix_.empty()) label.insert(0, plate_market_prefix_);
         if (!player) label = game::name_sprite_with_marks(s, label, marks);
+        // Hailstone (the QoL tab's NPC level and NPC class, game/qol_options.h): " [12 WAR]" after an NPC's name.
+        if (npc) game::append_npc_tag(label, s, npc_level, npc_class);
         conn_->server_ext().nameplate_text(*conn_, s, label);
         plate.pos = glm::vec2(px, py);
         plate.depth = clip.w;
@@ -412,6 +417,8 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
 void ClientApp::update_ui_host() {
     UiHost& h = ui_host_;
     h.conn = conn_.get();
+    h.real_fps = perf_ui_.real_fps();
+    h.real_frame_ms = perf_ui_.real_frame_ms();
     if (!h.item_preview_image) {
         h.item_preview_image = [this](int w, int ht, int view) -> void* {
             auto& slot = previews_[view == 1 ? 1 : 0];
@@ -615,6 +622,11 @@ void ClientApp::update_ui_host() {
             return nav_->go_to_spawn_guarded(id, 10.0f,
                 find_walk_eligibility([this] { return conn_.get(); }, *conn_, id));
         };
+        h.walk_to_point = [this](const glm::vec3& world) -> std::string {
+            if (!nav_) return "walking is not available";
+            // A map click knows no height (the player's is given): arrival ignores it (`flat`).
+            return nav_->go_to_point(world, 4.0f, "the spot on the map", false, true);
+        };
     }
     for (int i = 0; i < 3; ++i) h.feet[i] = feet_[i];
     h.zone_box_valid = collision_ && collision_->bounds();
@@ -740,6 +752,7 @@ void ClientApp::update_ui_host() {
             if (item_ui_) item_ui_->inspect(item);
         };
         h.get_option = [this](std::string_view o) { return option_value(o).value_or(0); };
+        h.slot_colors = &qol_.slot_colors;
         h.find_option = [this](std::string_view o) { return option_value(o); };
         h.set_option = [this](std::string_view o, int v) { set_option_value(o, v); };
         h.option_choices = [this](std::string_view o) { return option_choices(o); };

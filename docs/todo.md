@@ -153,7 +153,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 - [x] Explicit-position legacy particle switches drawn from server door records and the player's `spells.eff`/global sprites, waterfall cascades included.
 - [x] **Live waterfall rendering acceptance.** Seen live in the Stonebrunt Mountains (effect-142 switches, doors 41 and 44). Open: the level gates of the second and third slots (tested with a level-69 character).
-- [ ] Connect the native day/night switch mode-2 rain-screen override and one-second shutdown tail (unknowns.md).
+- [x] Connect the native day/night switch mode-2 rain-screen override (bRainScreen from the weather's fade).
+- [ ] The legacy particle switches' one-second shutdown tail (unknowns.md).
 
 ### Server map ownership
 
@@ -524,6 +525,9 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: an install from the real GitHub on Windows; measuring an integrated GPU (Intel Iris Xe), NVIDIA and Windows' drivers; the 17 live textures the decoder cannot read; a pack's settings changing without a new pack; a pack applied without a restart.
 - [x] **Photo materials in built packs** (docs/graphics.md "Photo materials"). A classic zone's ground tiles rebuilt from Poly Haven's CC0 photo textures by the studio's rules, keeping the original's layout and colour; a zone file may set a material's colour in its art. The 34 classic outdoor zones built.
   - Open: the expansions' zones; the photos' repeat on large flat areas; a material tile preview in the studio; the studio's size estimate ignores the material tiles.
+- [ ] **Relief on photo ground** (docs/graphics.md "Relief"). Built packs' photo material tiles get a height map from the materials' displacement (`relief` per material); the zones' opaque classic surfaces draw it with parallax occlusion mapping and its own sun shadow. Seen in the zone viewer (Qeynos Hills), not in a live session.
+  - Ground Relief in Options (`display.relief`), off on the Low tier. The studio's rules set `relief` per material (hailstone-texstudio).
+  - Open: the other 33 zones seen; the normal maps faded with distance (they show the photos' repeat); placed objects and EQG terrain; the upscaled textures (a height from their normal maps); the studio's size estimate leaves out the height maps.
 - [x] **Model overrides** (docs/graphics.md "Model overrides"). Binary glTF models in a texture pack drawn in place of a zone's objects; collision stays on the game's mesh.
   - Open: doors and other moving objects (the object renderer); a scale or offset for hand-made models.
 - [x] **Generated trees** (docs/graphics.md "Generated trees").
@@ -597,6 +601,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
 - [ ] Windows: a power cut between moving the running `hailstone.exe` into `previous/` and moving the new one in leaves no program (docs/updater.md "Limits and open points"). Linux and macOS keep the old file until the new one replaces it in one rename (hard link into `previous/`); Windows cannot replace a running program's file, so an order without that moment is still to find (a launcher stub, or a staged name the next start swaps in).
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
+- [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
+- [x] **Box sets started from the world** (both packs): BoxLaunchWnd lists the server's sets, ticks for this run only, characters already online greyed out, and Start adds the ticked ones to this window's launch (`hs.BoxSets`, `BoxLauncher::add`). The window that started a set writes its own status file while it plays in it. Unit, Lua bridge and UI pack tests. Open: not built or run yet; not tried live (a solo login starting a set, a box window starting the rest, the grid in game).
 - [ ] A lock between Hailstone windows the client did not start (two copies opened by hand): each still has its own updater and add-on manager on the same `download/` and `addons/` files.
 - [ ] A release job in CI (packages, manifest, signature, upload).
 - [x] **Crash reports of release builds name functions:** release and nightly builds keep their debug information aside (`HAILSTONE_SEPARATE_SYMBOLS`, `release-symbols/<version>/<platform>/`), Linux reports carry the build ID, and `tools/symbolize_crash.py` names their frames (docs/hardening.md "Crash reports from release builds").
@@ -824,6 +830,15 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Live: inventory, bags, merchant, loot, a linked item, a two-hander, a ring pair; the gamepad pack.
 - [ ] The Advanced Inventory's bank rows; focus effects by strength; the weights tuned with players.
 
+## QoL tab (docs/dev-ui.md "QoL tab")
+- [x] The tab in both packs; Spell Slot Details moved there; rows for /mapfilter's NPC consider colours and target line.
+- [x] NPC level and class on name plates and in the target window, the level on map labels too (`qol_npc_level`,
+  `qol_npc_class`); no level and no class tag for merchants, bankers and trainers.
+- [x] A click on an NPC's map mark targets it; Shift + click walks there (`qol_map_click_target`, `qol_map_shift_nav`), on the
+  map and the minimap; the minimap's closer zoom steps (40 to 100).
+- [x] Spell Slot Details: damage per mana, the resist type, an item's proc rate and required level, the delay/damage
+  ratio; the item window's generated effect slots follow the switch too.
+
 ## Isometric camera (docs/isometric.md)
 - [x] The camera (type 7): pitch, field of view, free turn, zoom, easing; fog, far plane, region and shadow cascades measured from the player; `/camera`.
 - [x] WASD relative to the camera (or classic: `camera.iso_wasd`), the turn keys turning the camera, the gamepad's sticks.
@@ -877,6 +892,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 ## 4. Check live (implemented, not confirmed)
 
+- [ ] **Weather fog band and lightning frame (classic lighting)**: rain started with the GM `#weather` command outdoors on the test server; the fog closes over about a second and returns once the rain fades; a mode-2 particle switch comes on once it is in (docs/graphics.md "Weather").
 - [x] Shift-click / Ctrl-click quantity flags (checked live).
 - [x] Modern quantity dialog: opened again for another request while its box has the keyboard, the box shows the new amount.
 - [x] Equip slot availability (the profile's slot mask) and auto-inventory's use check, ported.
@@ -940,6 +956,12 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Frame-time measurements beside the memory ones.
   - Sustained play with zoning; Intel hardware.
 - [ ] Shared GPU textures on Linux (a Unix socket passing opaque FDs) and more than 16 clients (docs/research/shared-gpu-memory.md).
+- [x] **Device loss recovery** (docs/research/device-loss.md). A lost GPU device (Windows TDR, Linux GPU recovery) rebuilds the renderer and loads the zone again while the game keeps running; `/debug_gpulost` simulates one.
+- [ ] **Device loss recovery, open** (docs/research/device-loss.md "Open").
+  - `/debug_gpulost` tried in the client: recovered. Still to do: a real TDR (`dxcap -forcetdr`) and an amdgpu reset, in game, at character select and with a box set.
+  - `VK_EXT_device_fault` read and logged on a loss.
+  - A `DeviceLost` thrown by a renderer's own call (outside `VkContext`) still ends the client.
+  - Driver restart times per vendor, and whether the external upscaler provider can be started again (its `create` is called once).
 
 - [ ] **The layer order does not hold for `net`, `assets` and `platform`: they include headers from above.**
   - The documented order: `app` -> `game` / ... -> `assets` / `net` / `web` -> `core` / `platform` (docs/plan.md and AGENTS.md).

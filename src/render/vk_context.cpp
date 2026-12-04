@@ -297,45 +297,57 @@ std::string joined(const std::vector<std::string>& names) {
 
 VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler)
     : window_(window), provider_(std::move(upscaler)) {
-    const char* benchmark = core::env("GPU_BENCHMARK");
-    gpu_benchmark_ = benchmark && std::strcmp(benchmark, "1") == 0;
-    // A developer's setting (docs/graphics.md "Forcing the GPU fallbacks"): unset for every player.
-    if (const char* forced = core::env("GPU_FALLBACKS")) {
-        const GpuFallbackParse parsed = parse_gpu_fallbacks(forced);
-        for (const std::string& word : parsed.unknown)
-            log::warn("HAILSTONE_GPU_FALLBACKS: no fallback is called \"{}\"", word);
-        fallbacks_ = parsed.forced;
-        if (fallbacks_.any()) log::warn("GPU fallbacks forced: {}", gpu_fallback_names(fallbacks_));
-    }
-    if (auto loader = window_.bundled_vulkan_loader())
-        volkInitializeCustom(loader); // the MoltenVK a macOS release ships, as the window loaded it
-    else
-        vk_check(volkInitialize(), "volkInitialize (is a Vulkan driver installed?)");
-    create_instance(validation);
-    surface_ = window_.create_surface(instance_);
-    pick_physical_device();
-    create_device();
-    if (provider_) {
-        HailstoneUpscalerDevice d{};
-        d.size = sizeof d;
-        d.api_version = VK_API_VERSION_1_3;
-        d.instance = instance_;
-        d.physical_device = physical_;
-        d.device = device_;
-        d.queue = queue_;
-        d.queue_family = queue_family_;
-        // The reactive mask is drawn beside the colour only with independentBlend (scene_motion()).
-        d.flags = caps_.independent_blend ? HAILSTONE_UPSCALER_DEVICE_REACTIVE : 0u;
-        d.get_instance_proc_addr = reinterpret_cast<void*>(vkGetInstanceProcAddr);
-        d.get_device_proc_addr = reinterpret_cast<void*>(vkGetDeviceProcAddr);
-        if (provider_->create(d))
-            log::info("upscaler {}: {} is ready", provider_->name(), provider_->label());
+    // A failure part way (a driver still starting after a GPU reset, ClientApp::recover_device) lets go of what was
+    // made, so a try can follow.
+    try {
+        const char* benchmark = core::env("GPU_BENCHMARK");
+        gpu_benchmark_ = benchmark && std::strcmp(benchmark, "1") == 0;
+        // A developer's setting (docs/graphics.md "Forcing the GPU fallbacks"): unset for every player.
+        if (const char* forced = core::env("GPU_FALLBACKS")) {
+            const GpuFallbackParse parsed = parse_gpu_fallbacks(forced);
+            for (const std::string& word : parsed.unknown)
+                log::warn("HAILSTONE_GPU_FALLBACKS: no fallback is called \"{}\"", word);
+            fallbacks_ = parsed.forced;
+            if (fallbacks_.any()) log::warn("GPU fallbacks forced: {}", gpu_fallback_names(fallbacks_));
+        }
+        if (auto loader = window_.bundled_vulkan_loader())
+            volkInitializeCustom(loader); // the MoltenVK a macOS release ships, as the window loaded it
         else
-            drop_provider("it did not start");
+            vk_check(volkInitialize(), "volkInitialize (is a Vulkan driver installed?)");
+        create_instance(validation);
+        surface_ = window_.create_surface(instance_);
+        pick_physical_device();
+        create_device();
+        if (provider_) {
+            HailstoneUpscalerDevice d{};
+            d.size = sizeof d;
+            d.api_version = VK_API_VERSION_1_3;
+            d.instance = instance_;
+            d.physical_device = physical_;
+            d.device = device_;
+            d.queue = queue_;
+            d.queue_family = queue_family_;
+            // The reactive mask is drawn beside the colour only with independentBlend (scene_motion()).
+            d.flags = caps_.independent_blend ? HAILSTONE_UPSCALER_DEVICE_REACTIVE : 0u;
+            d.get_instance_proc_addr = reinterpret_cast<void*>(vkGetInstanceProcAddr);
+            d.get_device_proc_addr = reinterpret_cast<void*>(vkGetDeviceProcAddr);
+            if (provider_->create(d))
+                log::info("upscaler {}: {} is ready", provider_->name(), provider_->label());
+            else
+                drop_provider("it did not start");
+        }
+        create_swapchain();
+        create_frames();
+        create_shadow_resources();
+    } catch (...) {
+        destroy();
+        throw;
     }
-    create_swapchain();
-    create_frames();
-    create_shadow_resources();
+}
+
+VkContext::VkContext(platform::Window& window, Unusable) noexcept : window_(window) {
+    device_lost_ = true;
+    device_lost_reason_ = "no device";
 }
 
 void VkContext::run_provider(VkCommandBuffer cmd, const FrameInfo& frame, const Image& depth, bool keep,
@@ -422,47 +434,54 @@ void VkContext::drop_provider(std::string_view why) {
     provider_.reset(); // destroys it when it was made: every caller has the device idle
 }
 
-VkContext::~VkContext() {
-    if (device_) vkDeviceWaitIdle(device_);
-    // Every upload is done and every retired object can go (before the allocator does).
-    uploads_.all_done([this](const Upload& u) { recycle_upload(u); });
-    retired_.flush();
-    if (gpu_shared_requested_) {
-        const auto stats = gpu_shared_cache_ ? gpu_shared_cache_->stats() : GpuSharedCache::Stats{};
-        log::info("GPU asset sharing totals: shared bindings {}, unique imports {}, local hits {}, broker hits {}, "
-                  "private fallbacks {}, shared frames {}, imported allocation bytes {}",
-                  gpu_shared_bindings_, stats.imports, stats.local_hits, stats.broker_hits, gpu_shared_fallbacks_,
-                  gpu_shared_frames_, stats.imported_allocation_bytes);
+VkContext::~VkContext() { destroy(); }
+
+void VkContext::destroy() {
+    // A lost device returns at once from the wait; destroying its objects is still valid (Vulkan spec, "Lost
+    // Device"). Without a device (Unusable, or a constructor that failed before it) only the instance's part goes.
+    if (device_) {
+        vkDeviceWaitIdle(device_);
+        // Every upload is done and every retired object can go (before the allocator does).
+        uploads_.all_done([this](const Upload& u) { recycle_upload(u); });
+        retired_.flush();
+        if (gpu_shared_requested_) {
+            const auto stats = gpu_shared_cache_ ? gpu_shared_cache_->stats() : GpuSharedCache::Stats{};
+            log::info("GPU asset sharing totals: shared bindings {}, unique imports {}, local hits {}, broker hits {}, "
+                      "private fallbacks {}, shared frames {}, imported allocation bytes {}",
+                      gpu_shared_bindings_, stats.imports, stats.local_hits, stats.broker_hits, gpu_shared_fallbacks_,
+                      gpu_shared_frames_, stats.imported_allocation_bytes);
+        }
+        // Imported owners retired by the renderers are released before the importing device.
+        gpu_shared_cache_.reset();
+        if (gpu_queries_) vkDestroyQueryPool(device_, gpu_queries_, nullptr);
+        for (VkFence f : free_fences_) vkDestroyFence(device_, f, nullptr);
+        free_fences_.clear();
+        if (upload_pool_) vkDestroyCommandPool(device_, upload_pool_, nullptr);
+        for (auto& f : frames_) {
+            if (f.in_flight) vkDestroyFence(device_, f.in_flight, nullptr);
+            if (f.image_available) vkDestroySemaphore(device_, f.image_available, nullptr);
+            if (f.generated_available) vkDestroySemaphore(device_, f.generated_available, nullptr);
+            if (f.pool) vkDestroyCommandPool(device_, f.pool, nullptr);
+        }
+        destroy_swapchain();
+        fsr3_.reset();
+        provider_.reset();
+        destroy_frame_gen();
+        destroy_post_pipeline();
+        destroy_shadow_map();
+        destroy_point_shadow_map();
+        if (shadow_pool_) vkDestroyDescriptorPool(device_, shadow_pool_, nullptr);
+        if (shadow_set_layout_) vkDestroyDescriptorSetLayout(device_, shadow_set_layout_, nullptr);
+        if (shadow_sampler_) vkDestroySampler(device_, shadow_sampler_, nullptr);
+        if (water_sampler_) vkDestroySampler(device_, water_sampler_, nullptr);
+        if (water_depth_sampler_) vkDestroySampler(device_, water_depth_sampler_, nullptr);
+        if (temporal_buffer_) vmaDestroyBuffer(allocator_, temporal_buffer_, temporal_alloc_);
+        // A lost device's cache data may be anything: the file on disk is kept as it was.
+        if (!device_lost_) save_pipeline_cache_file();
+        if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
+        if (allocator_) vmaDestroyAllocator(allocator_);
+        vkDestroyDevice(device_, nullptr);
     }
-    // Imported owners retired by the renderers are released before the importing device.
-    gpu_shared_cache_.reset();
-    if (gpu_queries_) vkDestroyQueryPool(device_, gpu_queries_, nullptr);
-    for (VkFence f : free_fences_) vkDestroyFence(device_, f, nullptr);
-    free_fences_.clear();
-    if (upload_pool_) vkDestroyCommandPool(device_, upload_pool_, nullptr);
-    for (auto& f : frames_) {
-        if (f.in_flight) vkDestroyFence(device_, f.in_flight, nullptr);
-        if (f.image_available) vkDestroySemaphore(device_, f.image_available, nullptr);
-        if (f.generated_available) vkDestroySemaphore(device_, f.generated_available, nullptr);
-        if (f.pool) vkDestroyCommandPool(device_, f.pool, nullptr);
-    }
-    destroy_swapchain();
-    fsr3_.reset();
-    provider_.reset();
-    destroy_frame_gen();
-    destroy_post_pipeline();
-    destroy_shadow_map();
-    destroy_point_shadow_map();
-    if (shadow_pool_) vkDestroyDescriptorPool(device_, shadow_pool_, nullptr);
-    if (shadow_set_layout_) vkDestroyDescriptorSetLayout(device_, shadow_set_layout_, nullptr);
-    if (shadow_sampler_) vkDestroySampler(device_, shadow_sampler_, nullptr);
-    if (water_sampler_) vkDestroySampler(device_, water_sampler_, nullptr);
-    if (water_depth_sampler_) vkDestroySampler(device_, water_depth_sampler_, nullptr);
-    if (temporal_buffer_) vmaDestroyBuffer(allocator_, temporal_buffer_, temporal_alloc_);
-    save_pipeline_cache_file();
-    if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
-    if (allocator_) vmaDestroyAllocator(allocator_);
-    if (device_) vkDestroyDevice(device_, nullptr);
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
     if (messenger_) vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
     if (instance_) vkDestroyInstance(instance_, nullptr);
@@ -1611,6 +1630,7 @@ bool VkContext::recreate_swapchain() {
     vk_check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps), "surface capabilities");
     if (surface_extent_empty(Extent{caps.currentExtent.width, caps.currentExtent.height})) return false;
     wait_idle();
+    if (device_lost_) return false; // the frame is skipped; recovery makes the swapchain again
     destroy_scene_targets();
     destroy_hud_cache();
     for (VkImageView v : views_) vkDestroyImageView(device_, v, nullptr);
@@ -1678,8 +1698,38 @@ std::uint64_t VkContext::on_shared_textures_moved(std::function<void()> refresh)
 
 void VkContext::remove_shared_textures_listener(std::uint64_t id) { shared_texture_listeners_.erase(id); }
 
+void VkContext::note_device_lost(std::string_view where) {
+    if (device_lost_) return;
+    device_lost_ = true;
+    device_lost_reason_ = std::string(where);
+    // What waits on the GPU (uploads, retired objects) stays queued: it is let go when the context is destroyed, after
+    // the objects holding the device's handles, so nothing a frame being recorded still names goes first.
+    log::error("GPU device lost ({}): the renderer is made again", where);
+}
+
+void VkContext::simulate_device_lost() { simulate_lost_pending_ = true; }
+
+void VkContext::wait_fence(VkFence fence, const char* what) {
+    constexpr std::uint64_t kSlice = 1'000'000'000; // 1 s
+    int waited_s = 0;
+    for (;;) {
+        const VkResult r = vkWaitForFences(device_, 1, &fence, VK_TRUE, kSlice);
+        if (r == VK_TIMEOUT) {
+            if (++waited_s == 2) log::warn("GPU not responding: {} has waited {} s; still waiting", what, waited_s);
+            continue;
+        }
+        if (r == VK_SUCCESS && waited_s >= 2) log::info("GPU responding again after {} s ({})", waited_s, what);
+        vk_check(r, what);
+        return;
+    }
+}
+
 void VkContext::wait_idle() {
-    vkDeviceWaitIdle(device_);
+    if (device_lost_) return; // nothing to wait for; what was retired goes with the context
+    if (vkDeviceWaitIdle(device_) == VK_ERROR_DEVICE_LOST) {
+        note_device_lost("vkDeviceWaitIdle");
+        return;
+    }
     // Every frame submitted is done; one being recorded is not (what it recorded so far may still be drawn).
     frames_done_ = recording_ ? frames_begun_ - 1 : frames_begun_;
     uploads_.all_done([this](const Upload& u) { recycle_upload(u); });
@@ -1707,67 +1757,82 @@ void VkContext::recycle_upload(const Upload& u) {
 }
 
 void VkContext::collect_retired() {
+    if (device_lost_) return;
     uploads_.poll([this](const Upload& u) { return vkGetFenceStatus(device_, u.fence) == VK_SUCCESS; },
                   [this](const Upload& u) { recycle_upload(u); });
     retired_.collect({frames_done_, uploads_.completed()});
 }
 
 std::uint64_t VkContext::submit_upload(const std::function<void(VkCommandBuffer)>& record, VkDeviceSize staging_bytes) {
-    VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    a.commandPool = upload_pool_;
-    a.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    a.commandBufferCount = 1;
-    Upload u;
-    vk_check(vkAllocateCommandBuffers(device_, &a, &u.cmd), "vkAllocateCommandBuffers");
+    // A lost device records nothing: the caller's staging is retired after this "upload" and goes with the context,
+    // and what it meant to fill is torn down before anything draws it.
+    if (device_lost_) return uploads_.last();
     try {
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vk_check(vkBeginCommandBuffer(u.cmd, &begin), "vkBeginCommandBuffer");
-        record(u.cmd);
-        vk_check(vkEndCommandBuffer(u.cmd), "vkEndCommandBuffer");
-        if (!free_fences_.empty()) {
-            u.fence = free_fences_.back();
-            free_fences_.pop_back();
-        } else {
-            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            vk_check(vkCreateFence(device_, &fi, nullptr, &u.fence), "vkCreateFence");
+        VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        a.commandPool = upload_pool_;
+        a.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        a.commandBufferCount = 1;
+        Upload u;
+        vk_check(vkAllocateCommandBuffers(device_, &a, &u.cmd), "vkAllocateCommandBuffers");
+        try {
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vk_check(vkBeginCommandBuffer(u.cmd, &begin), "vkBeginCommandBuffer");
+            record(u.cmd);
+            vk_check(vkEndCommandBuffer(u.cmd), "vkEndCommandBuffer");
+            if (!free_fences_.empty()) {
+                u.fence = free_fences_.back();
+                free_fences_.pop_back();
+            } else {
+                VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+                vk_check(vkCreateFence(device_, &fi, nullptr, &u.fence), "vkCreateFence");
+            }
+            VkCommandBufferSubmitInfo cmd_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+            cmd_info.commandBuffer = u.cmd;
+            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            submit.commandBufferInfoCount = 1;
+            submit.pCommandBufferInfos = &cmd_info;
+            vk_check(vkQueueSubmit2(queue_, 1, &submit, u.fence), "vkQueueSubmit2");
+        } catch (...) {
+            // Nothing reached the GPU: the buffer and the fence (unsignalled) can go back.
+            vkFreeCommandBuffers(device_, upload_pool_, 1, &u.cmd);
+            if (u.fence) free_fences_.push_back(u.fence);
+            throw;
         }
-        VkCommandBufferSubmitInfo cmd_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        cmd_info.commandBuffer = u.cmd;
-        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        submit.commandBufferInfoCount = 1;
-        submit.pCommandBufferInfos = &cmd_info;
-        vk_check(vkQueueSubmit2(queue_, 1, &submit, u.fence), "vkQueueSubmit2");
-    } catch (...) {
-        // Nothing reached the GPU: the buffer and the fence (unsignalled) can go back.
-        vkFreeCommandBuffers(device_, upload_pool_, 1, &u.cmd);
-        if (u.fence) free_fences_.push_back(u.fence);
-        throw;
+        const std::uint64_t serial = uploads_.submitted(u, staging_bytes);
+        // What is done goes; past the staging cap (a zone's whole upload at once), the oldest are waited for.
+        collect_retired();
+        while (uploads_.bytes_in_flight() > kMaxStagingInFlight && uploads_.pending() > 1) {
+            uploads_.wait_oldest([this](const Upload& w) { wait_fence(w.fence, "vkWaitForFences (upload)"); },
+                                 [this](const Upload& w) { recycle_upload(w); });
+            retired_.collect({frames_done_, uploads_.completed()});
+        }
+        return serial;
+    } catch (const DeviceLost& e) {
+        note_device_lost(e.what());
+        return uploads_.last();
     }
-    const std::uint64_t serial = uploads_.submitted(u, staging_bytes);
-    // What is done goes; past the staging cap (a zone's whole upload at once), the oldest are waited for.
-    collect_retired();
-    while (uploads_.bytes_in_flight() > kMaxStagingInFlight && uploads_.pending() > 1) {
-        uploads_.wait_oldest(
-            [this](const Upload& w) { vk_check(vkWaitForFences(device_, 1, &w.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"); },
-            [this](const Upload& w) { recycle_upload(w); });
-        retired_.collect({frames_done_, uploads_.completed()});
-    }
-    return serial;
 }
 
 void VkContext::release_finished_uploads(std::uint64_t budget_bytes) {
-    // Over the budget: wait for the oldest upload, so its staging goes now rather than at the next frame.
-    while (budget_bytes > 0 && uploads_.bytes_in_flight() > budget_bytes && uploads_.pending() > 1) {
-        uploads_.wait_oldest(
-            [this](const Upload& w) { vk_check(vkWaitForFences(device_, 1, &w.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"); },
-            [this](const Upload& w) { recycle_upload(w); });
-        retired_.collect({frames_done_, uploads_.completed()});
+    if (device_lost_) return;
+    try {
+        // Over the budget: wait for the oldest upload, so its staging goes now rather than at the next frame.
+        while (budget_bytes > 0 && uploads_.bytes_in_flight() > budget_bytes && uploads_.pending() > 1) {
+            uploads_.wait_oldest([this](const Upload& w) { wait_fence(w.fence, "vkWaitForFences (upload)"); },
+                                 [this](const Upload& w) { recycle_upload(w); });
+            retired_.collect({frames_done_, uploads_.completed()});
+        }
+    } catch (const DeviceLost& e) {
+        note_device_lost(e.what());
+        return;
     }
     collect_retired();
 }
 
 void VkContext::immediate_submit(const std::function<void(VkCommandBuffer)>& record) {
+    // A lost device runs nothing; a caller reading back what the commands wrote gets what its buffer held.
+    if (device_lost_) return;
     VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     a.commandPool = upload_pool_;
     a.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -1788,8 +1853,12 @@ void VkContext::immediate_submit(const std::function<void(VkCommandBuffer)>& rec
     VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &cmd_info;
-    vk_check(vkQueueSubmit2(queue_, 1, &submit, fence), "vkQueueSubmit2");
-    vk_check(vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    try {
+        vk_check(vkQueueSubmit2(queue_, 1, &submit, fence), "vkQueueSubmit2");
+        wait_fence(fence, "vkWaitForFences (immediate submit)");
+    } catch (const DeviceLost& e) {
+        note_device_lost(e.what());
+    }
     vkDestroyFence(device_, fence, nullptr);
     vkFreeCommandBuffers(device_, upload_pool_, 1, &cmd);
 }
@@ -1822,6 +1891,21 @@ bool VkContext::request_screenshot(std::filesystem::path path, std::uint32_t max
 }
 
 std::optional<FrameInfo> VkContext::begin_frame_commands() {
+    if (simulate_lost_pending_ && !device_lost_) {
+        simulate_lost_pending_ = false;
+        vkDeviceWaitIdle(device_); // really idle: the teardown destroys what the frames in flight used
+        note_device_lost("simulated by /debug_gpulost");
+    }
+    if (device_lost_) return std::nullopt;
+    try {
+        return begin_frame_commands_impl();
+    } catch (const DeviceLost& e) {
+        note_device_lost(e.what());
+        return std::nullopt;
+    }
+}
+
+std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     if (gpu_shared_cache_) {
         gpu_shared_cache_->keep_alive();
         if (gpu_shared_cache_->needs_localize()) localize_shared_textures();
@@ -1856,7 +1940,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands() {
     }
 
     Frame& f = frames_[frame_index_];
-    vk_check(vkWaitForFences(device_, 1, &f.in_flight, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    wait_fence(f.in_flight, "vkWaitForFences (frame)");
     // That fence was the frame kFramesInFlight before this one's: it and every frame before it are done.
     frames_done_ = std::max(frames_done_, frames_done_at(frames_begun_ + 1, kFramesInFlight));
     collect_retired();
@@ -2839,6 +2923,16 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
 }
 
 FrameOutcome VkContext::end_frame(const FrameInfo& frame) {
+    if (device_lost_) return {};
+    try {
+        return end_frame_impl(frame);
+    } catch (const DeviceLost& e) {
+        note_device_lost(e.what());
+        return {};
+    }
+}
+
+FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
     Frame& f = frames_[frame.frame_slot];
     VkImage image = images_[frame.image_index];
     begin_overlay(frame);
@@ -3083,7 +3177,7 @@ FrameOutcome VkContext::end_frame(const FrameInfo& frame) {
     }
 
     if (readback) {
-        vk_check(vkWaitForFences(device_, 1, &f.in_flight, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        wait_fence(f.in_flight, "vkWaitForFences (screenshot)");
         vk_check(vmaInvalidateAllocation(allocator_, readback_alloc, 0, VK_WHOLE_SIZE), "invalidate readback");
         for (std::size_t shot = 0; shot < (shot_generated ? 2u : 1u); ++shot) {
             std::filesystem::path path = screenshot_path_;

@@ -115,6 +115,12 @@ int ClientApp::run() {
     bool refresh_unsubmitted = false;
     for (int frame = 0; !quit_ && window_.poll_events(); ++frame) {
         if (opts_.frames && frame >= opts_.frames) break;
+        // A lost GPU device (render::VkContext::device_lost): made again, with everything drawn with it, between
+        // frames (docs/research/device-loss.md).
+        if (vk_.device_lost()) {
+            recover_device();
+            if (quit_) break;
+        }
         retired_ui_textures_.reset(); // the last frame, which may have drawn it, is submitted (waits for the GPU)
         perf_ui_.begin_frame();
         // The frame cap (display.max_fps, --max-fps), and display.background_fps while another window has the focus:
@@ -343,7 +349,7 @@ int ClientApp::run() {
         if (cached_hud) {
             std::uint32_t width = 0, height = 0;
             window_.framebuffer_size(width, height);
-            const auto size = vk_.swapchain_extent();
+            const auto size = vk_.swapchain_made_for();
             const auto& pad = window_.input().pad;
             const bool pad_changed = std::ranges::any_of(pad.pressed, std::identity{}) ||
                                      std::ranges::any_of(pad.released, std::identity{});
@@ -582,12 +588,14 @@ int ClientApp::run() {
         // Run weather before the mixer even when no frame will be drawn. The destination can send its initial
         // weather before scenery loads, so wait until the game is ready to consume it.
         const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
+        weather_flash_ = false;
         if (in_world && conn_) {
             for (const auto& w : conn_->take_weather()) weather_.handle_message(w.kind, w.intensity);
             auto random = [this] { return std::uniform_int_distribution<std::int32_t>(0, 0x7fff)(weather_random_); };
             const std::uint16_t zone_id = conn_->zone_id();
             auto weather_step = [&](double at) {
-                weather_.update(at, outdoor, random, zone_id);
+                weather_.update(at, outdoor, random, zone_id, &scene_fog_);
+                weather_flash_ = weather_flash_ || weather_.lightning();
                 if (std::int32_t sound = weather_.thunder(); sound && audio_)
                     audio_->play_group_2d(sound, audio::SoundGroup::Thunder);
                 if (std::uint32_t message = weather_.message()) conn_->show_eqstr(message);
@@ -896,6 +904,7 @@ int ClientApp::run() {
                     zone_renderer_->set_lighting(lighting);
                     zone_renderer_->set_depth_prepass(vk_.scene_options().depth_prepass);
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
+                    zone_renderer_->set_relief(relief_);
                 }
                 // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in.
                 if (in_game && zone_ && conn_ && ui_host_.zone_exits_zone == 0 && conn_->zone_id() != 0 &&
@@ -1341,11 +1350,11 @@ int ClientApp::run() {
         try {
             const auto outcome = vk_.end_frame(*f);
             if (in_game && automation_) automation_->world_finish(outcome.submitted, outcome.presented);
+            perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated(), outcome.presented);
         } catch (...) {
             retire_world_geometry();
             throw;
         }
-        perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated());
         perf_ui_.mark(FramePhase::Present);
         settle_frame_.scene = in_game;
         update_zone_settle();

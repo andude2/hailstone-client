@@ -98,8 +98,16 @@ struct HudContext {
         ImGui::Begin("Window", nullptr, ImGuiWindowFlags_NoSavedSettings);
         ImGui::TextUnformatted("text");
         ImGui::End();
+        if (second) { // (600, 100)-(800, 300)
+            ImGui::SetNextWindowPos(ImVec2(600, 100));
+            ImGui::SetNextWindowSize(ImVec2(200, 200));
+            ImGui::Begin("Second", nullptr, ImGuiWindowFlags_NoSavedSettings);
+            ImGui::TextUnformatted("text");
+            ImGui::End();
+        }
         ImGui::Render();
     }
+    bool second = false;
     ImGuiContext* ctx = nullptr;
 };
 
@@ -217,4 +225,29 @@ TEST_CASE("Water in view: a water draw needs its box and one chunk in the frustu
     CHECK_FALSE(ZoneRenderer::water_draw_seen(frustum, false, true, inside, seen_chunk));
     CHECK(ZoneRenderer::water_draw_seen(frustum, true, true, inside, seen_chunk));
     CHECK(ZoneRenderer::water_draw_seen(frustum, true, false, inside, seen_chunk));
+}
+
+TEST_CASE("HUD repaint input: a window opened or closed on the last repaint counts at once") {
+    HudContext hud;
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(1000, 600);
+    hud.paint();
+    hud.paint();
+
+    // Opened on the last repaint: a move over it repaints (ImGui's own hover test would wait a frame).
+    hud.second = true;
+    hud.paint();
+    io.AddMousePosEvent(700, 200);
+    CHECK(ui::detail::queued_input_needs_refresh(false));
+    hud.paint();
+    // Moved off it again, the UI let go of the mouse.
+    io.AddMousePosEvent(1000, 600);
+    hud.paint();
+    hud.paint();
+
+    // Closed on the last repaint: a move where it was is the scene's.
+    hud.second = false;
+    hud.paint();
+    io.AddMousePosEvent(700, 200);
+    CHECK_FALSE(ui::detail::queued_input_needs_refresh(false));
 }

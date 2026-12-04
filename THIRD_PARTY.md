@@ -67,6 +67,7 @@ original game.
   - Stock EQEmu does not send RoF2 fellowship packets.
   - Native request fields and UI behavior were independently checked against the original client.
   - The 64-member array format and the 1080-byte invitation are documented extensions beyond RoF2.
+- **hailstone-qol** (github.com/allhopeislost/hailstone-qol, MIT, © allhopeislost), a Lua add-on for this client: the ideas of the Options window's QoL tab (docs/dev-ui.md "QoL tab") and of its rules, such as no level or class tag for merchants, bankers and trainers. The client's code is its own; no add-on code is copied.
 - **kettle-framegen** (the Hailstone author's own Vulkan frame generation layer, BSD-3-Clause). Frame generation follows it for the pacing and for what to show where two frames disagree: a place being covered from the last frame, one uncovered from this one, the other frame off the screen (`docs/graphics.md` "Frame generation"). No code is copied; Hailstone's passes take the engine's motion and depth instead of its motion search.
 - **OpenEQ** (github.com/daeken/OpenEQ, © daeken), declared `MIT OR Apache-2.0` in its `Cargo.toml`. Its research docs are used as a spec for asset formats, rendering, the sky and audio. Any code here written after studying its implementation must say so in a comment and be listed below.
 - **EQEmu** (github.com/EQEmu/Server, GPL-3.0). No EQEmu code is copied.

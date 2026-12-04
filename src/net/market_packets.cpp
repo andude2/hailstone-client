@@ -134,7 +134,7 @@ std::optional<TraderMessage> decode_trader_message(const AppPacket& p) {
         m.action = r.le<std::uint32_t>();
         switch (m.action) {
         case kTraderListItems:
-            if (p.data.size() >= kTraderBeginSize) {
+            if (p.data.size() == kTraderBeginSize) {
                 std::vector<std::string> serials(kTraderSlots);
                 for (auto& s : serials) s = r.fixed_string(kItemGuidSize);
                 for (int i = 0; i < kTraderSlots; ++i)
@@ -236,7 +236,7 @@ AppPacket encode(const BazaarQuery& v) {
     w.le(v.stat);
     w.le(v.slot);
     w.le(v.type);
-    w.fixed_string(v.name.substr(0, 63), 64);
+    w.fixed_string(v.name.substr(0, kBazaarQueryNameMax), kBazaarQueryNameMax + 1);
     w.le(v.min_cost);
     w.le(v.max_cost);
     w.le(v.min_level);

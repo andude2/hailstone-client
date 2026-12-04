@@ -1194,6 +1194,7 @@ void GameConnection::update() {
         for (auto& entry : world_.spawns) refresh_new_armor_bits(entry.second);
     raise_hook_events();
     marketplace_frame(now_ms());
+    check_trader_price_reply();
     // A fade only suppresses the local cure prediction for the network update it arrived in. All of the update's
     // packets have been handled above, so a fade can no longer affect a cure in a later update.
     faded_counter_spas_ = 0;
@@ -1899,10 +1900,11 @@ bool GameConnection::update_server_rules() {
             rules.commands = std::move(received.commands);
             rules.tlos = std::move(received.tlos);
             rules.client_fast_camp = received.client_fast_camp;
+            rules.qol = received.qol;
         }
     }
     const bool transient_policy = rules.commands.enabled || !rules.tlos.default_allow || !rules.tlos.block.empty() ||
-                                  !rules.client_fast_camp;
+                                  !rules.client_fast_camp || !rules.qol.all_on();
     log::info("server rules: {}", rules.configured ? std::format("{} ({} scripts and plugins of its own)", plugin::kServerCfgName,
                                                                  rules.server_files.size())
                                                    : std::string(transient_policy ? "client policy (transient login)"

@@ -414,10 +414,13 @@ struct UiApi::Impl {
         };
         std::function<bool(int)> offered;
         if (!host.keep_cpp_windows) offered = [&](int command) { return menu_command_offered(command, replaces); };
-        const bool profiles = layout_profiles_ready() && replaces("LayoutProfilesWindow");
-        const bool hotbars = host.trusted_ui && replaces("HotbarManagerWindow");
-        const bool buff_bars = host.trusted_ui && replaces("BuffSongBarManagerWindow");
-        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, profiles, hotbars, buff_bars);
+        const CascadeWindowAvailability menu_windows{
+            .layout_profiles = layout_profiles_ready() && replaces("LayoutProfilesWindow"),
+            .hotbar_manager = host.trusted_ui && replaces("HotbarManagerWindow"),
+            .buff_manager = host.trusted_ui && replaces("BuffSongBarManagerWindow"),
+            .unit_frame_manager = replaces("UnitFrameManagerWindow"),
+        };
+        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, menu_windows);
     }
 
     explicit Impl(UiHost& h) : host(h) {
@@ -629,19 +632,27 @@ bool slot_args(lua_State* L, int first, std::int16_t& slot, std::int16_t& bag) {
     return true;
 }
 
-// The item table of hs.Item.
-int push_item(lua_State* L, const net::Item* item) {
+// The item table of hs.Item and the exchange, window and bag slot readers.
+static int push_item_record(lua_State* L, const net::Item* item, int into) {
     if (!item) {
         lua_pushnil(L);
         return 1;
     }
-    lua_createtable(L, 0, 16);
+    if (into && lua_istable(L, into)) {
+        record::push(L, into, 20);
+        // set_item_cool_down only adds these fields while a recast is active.
+        record::clear(L, "cooldown");
+        record::clear(L, "cooldownLeftMs");
+        record::text(L, "name", item->name.c_str());
+    } else {
+        lua_createtable(L, 0, 18);
+        lua_pushstring(L, item->name.c_str());
+        lua_setfield(L, -2, "name");
+    }
     auto set_int = [&](const char* k, lua_Integer v) {
         lua_pushinteger(L, v);
         lua_setfield(L, -2, k);
     };
-    lua_pushstring(L, item->name.c_str());
-    lua_setfield(L, -2, "name");
     set_int("id", item->id);
     set_int("icon", item->icon);
     set_int("count", item->stackable() ? item->stack_count : 1);
@@ -666,6 +677,10 @@ int push_item(lua_State* L, const net::Item* item) {
     lua_pushboolean(L, game::sell_refusal(*item) == 0);
     lua_setfield(L, -2, "sellable"); // a merchant buys it (game::sell_refusal)
     return 1;
+}
+
+int push_item(lua_State* L, const net::Item* item) {
+    return push_item_record(L, item, 0);
 }
 
 namespace {
@@ -723,17 +738,26 @@ int SlotName(lua_State* L) {
     return 1;
 }
 
-// hs.Item(slot [, bagSlot]) -> nil or { name, id, icon, count, charges, stackSize, stackable, bagSlots, weight,
-// magic, lore, type, size, ac, hp, mana, cooldown, cooldownLeftMs }; cooldown is the slot's recast shading fraction.
+// hs.Item(slot [, bagSlot [, into]]) -> nil or { name, id, icon, count, charges, stackSize, stackable, bagSlots, weight,
+// magic, lore, type, size, ac, hp, mana, category, sellable, cooldown, cooldownLeftMs }; cooldown is the slot's recast shading fraction.
 // cooldownLeftMs is the remaining milliseconds. Both fields are absent while idle.
+// A plain into table receives the current fields, preserves caller fields and is returned. Empty slots return nil
+// without changing into. Omitting into or passing a value with a metatable or of another type gives a fresh record.
 int Item(lua_State* L) {
     auto& h = Impl::of(L).host;
     if (!h.conn || !h.in_game) return push_item(L, nullptr);
     std::int16_t slot = 0, bag = -1;
     if (!slot_args(L, 1, slot, bag)) return push_item(L, nullptr);
     const net::Item* item = h.conn->inventory().at(net::ItemSlot::possessions(slot, bag));
-    push_item(L, item);
+    push_item_record(L, item, 3);
     Impl::of(L).set_item_cool_down(L, item, "inv:{}:{}", slot, bag);
+    return 1;
+}
+
+// ok = hs.CanReuseItemRecord(reader) -- whether reader is the stock Item function accepting a private output
+// record. A Lua or hook dispatcher keeps receiving its historical arguments and may return its own table.
+int CanReuseItemRecord(lua_State* L) {
+    lua_pushboolean(L, lua_tocfunction(L, 1) == Item);
     return 1;
 }
 
@@ -759,8 +783,9 @@ int Money(lua_State* L) {
 }
 
 // text [, r, g, b] = hs.Label(eqType [, markInvisibility])
-// The text a game label with this EQType shows. markInvisibility (Hailstone): the name plate's "(Name)" / "[Name]"
-// on the player's (1) and target's (28) names, for a spawn the player sees; the original's labels show them plain.
+// The text a game label with this EQType shows. markInvisibility (Hailstone): the name as the name plate shows it,
+// the original's labels show them plain: the name plate's "(Name)" / "[Name]" on the player's (1) and target's (28)
+// names, for a spawn the player sees, and on an NPC target's name the QoL tab's " [12 WAR]" (game/qol_options.h).
 int Label(lua_State* L) {
     const bool mark_invisibility = lua_isboolean(L, 2) && lua_toboolean(L, 2);
     LabelValue v = ui_label(Impl::of(L).host, held_int(luaL_checkinteger(L, 1)), mark_invisibility);
@@ -773,7 +798,7 @@ int Label(lua_State* L) {
 
 // fraction, text, value [, r, g, b] = hs.Gauge(eqType [, markInvisibility])
 // fraction 0..1, nil when the gauge is empty/unavailable; markInvisibility (Hailstone) as hs.Label's, on the
-// name captions of gauges 1, 6 and 27.
+// name captions of gauges 1, 6 and 27 (the QoL tag on gauge 6's).
 // value is __GetGaugeValueFromEQ's own (0..1000, -1 nothing drawn at all, -2 full in dark red, -3 empty: a corpse,
 // -110..-10 and -2000..-1000 the special bands); r, g, b the fill tint CGaugeWnd::Draw gives a special value
 // (gauge_fill), nil for a normal one.
@@ -967,6 +992,45 @@ int UiImage(lua_State* L) {
     return 3;
 }
 
+int interface_image(lua_State* L, bool content_addressed) {
+    auto& h = Impl::of(L).host;
+    std::size_t length = 0;
+    const char* relative = luaL_checklstring(L, 1, &length);
+    const ui::UiTextures::Texture* texture = nullptr;
+    plugin::cxx_guard(L, [&] {
+        if (!h.textures) return;
+        const std::string_view name(relative, length);
+        if (content_addressed) {
+            if (name.size() != 75 || !name.starts_with("assets/") || !name.ends_with(".png")) return;
+            const auto scope = ui::lua::interface_image_scope(L);
+            if (!scope) return;
+            texture = h.textures->cached_interface_content(scope, name);
+            if (texture) return;
+            if (const auto path = ui::lua::interface_image_path(L, name))
+                texture = h.textures->load_interface_content(scope, name, *path);
+        } else if (const auto path = ui::lua::interface_image_path(L, name)) {
+            texture = h.textures->interface_file(*path);
+        }
+    });
+    if (!texture) { lua_pushnil(L); return 1; }
+    lua_pushlightuserdata(L, texture->id);
+    lua_pushinteger(L, texture->width);
+    lua_pushinteger(L, texture->height);
+    return 3;
+}
+
+// texture, width, height = hs.UI.assets.InterfaceImage(relativeUiPath)
+// An editable raster in the current caller's folder, selected UI or its approved bases.
+int UiInterfaceImage(lua_State* L) {
+    return interface_image(L, false);
+}
+
+// texture, width, height = hs.UI.assets.InterfaceImageByHash(relativeUiPath)
+// An owner-approved, content-addressed RGBA image; reacquire its current texture each frame.
+int UiInterfaceImageByHash(lua_State* L) {
+    return interface_image(L, true);
+}
+
 // texture, u0, v0, u1, v1, width, height = hs.UiAnimation(name)
 // Explicitly requested stock XML art retains the frame's original aspect.
 int UiAnimation(lua_State* L) {
@@ -999,7 +1063,7 @@ bool may_replace(std::string_view name, const UiHost& host) {
     static constexpr std::string_view kPackOnly[] = {
         "PluginConsent", "AddonPolicy", "ServerManagement", "ConfirmationDialogBox", "TradeWnd", "GiveWnd", "QuantityWnd",
         "BazaarConfirmationWnd", "GroupInvite", "RespawnWnd", "LargeDialogWindow", "TaskSelectWnd", "LayoutProfilesWindow",
-        "HotbarManagerWindow", "BuffSongBarManagerWindow"};
+        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow"};
     if (!host.trusted_ui && (name == "PluginConsent" || name == "AddonPolicy" || name == "ServerManagement")) return false;
     if (ui::lua::LuaUi::caller_tag().empty()) return true;
     return std::find(std::begin(kPackOnly), std::end(kPackOnly), name) == std::end(kPackOnly);
@@ -1955,6 +2019,14 @@ int SpellGemClick(lua_State* L) {
     // tested, not the rectangle some earlier ClickChild or ClickSlot left.
     if (right) note_click_rect(m.host);
     lua_pushboolean(L, w && w->gem_click(m.host, id, right));
+    return 1;
+}
+
+// ok = hs.LookupTraderItem(slot)   -- start a Bazaar name search for a 0-based Trader slot
+int LookupTraderItem(lua_State* L) {
+    auto* conn = Impl::of(L).host.conn;
+    const auto slot = integer_as<int>(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, conn && slot && conn->trader_lookup_item(*slot));
     return 1;
 }
 
@@ -2931,6 +3003,8 @@ int CascadeClick(lua_State* L) {
     } else if (cmd && *cmd == kMenuBuffSongBarManager) {
         if (m.host.trusted_ui)
             if (StockWindow* w = m.window("BuffSongBarManagerWindow")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuUnitFrameManager) {
+        if (StockWindow* w = m.window("UnitFrameManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd >= kMenuPluginFirst) { // a plugin's entry: its command line, as the plugin
         run_plugin_menu(m.host, static_cast<std::size_t>(*cmd - kMenuPluginFirst));
     } else if (cmd && m.host.run_command) m.host.run_command(*cmd);
@@ -3421,6 +3495,7 @@ void UiApi::clear_layout_profile_undo() {
     show("LayoutProfilesWindow", false);
     show("HotbarManagerWindow", false);
     show("BuffSongBarManagerWindow", false);
+    show("UnitFrameManagerWindow", false);
 }
 
 const std::filesystem::path& UiApi::layout_file() const { return impl_->layout_file; }
@@ -3814,16 +3889,16 @@ void UiApi::register_functions(lua_State* L) {
     static const luaL_Reg fns[] = {
         {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"Name", Name}, {"SlotName", SlotName},
         {"ClassName", ClassName}, {"ClassNamesRevision", ClassNamesRevision},
-        {"Item", Item}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
+        {"Item", Item}, {"CanReuseItemRecord", CanReuseItemRecord}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
         {"GaugeValues", GaugeValues}, {"PulsingSong", PulsingSong},
-        {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"InspectItem", InspectItem}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture}, {"UiImage", UiImage}, {"UiAnimation", UiAnimation},
+        {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"InspectItem", InspectItem}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture}, {"UiImage", UiImage}, {"UiInterfaceImage", UiInterfaceImage}, {"UiInterfaceImageByHash", UiInterfaceImageByHash}, {"UiAnimation", UiAnimation},
         {"ReplaceWindow", ReplaceWindow}, {"WindowPlaced", WindowPlaced}, {"ShowWindow", ShowWindow}, {"WindowButton", WindowButton},
         {"WindowText", WindowText}, {"ChildShown", ChildShown}, {"WindowList", WindowList}, {"ChildArt", ChildArtFn},
         {"GemTint", GemTint}, {"GemOverlay", GemOverlay}, {"GemInfo", GemInfo}, {"ButtonCoolDown", ButtonCoolDown}, {"CoolDownColor", CoolDownColor}, {"ItemPreview", ItemPreview}, {"ItemPreviewImage", ItemPreviewImage}, {"ItemPreviewControl", ItemPreviewControl}, {"BuffSlot", BuffSlot}, {"BuffOverlay", BuffOverlay}, {"ClickChild", ClickChild}, {"ClickChildAt", ClickChildAt},
         {"HotButton", HotButton}, {"HotButtonFace", HotButtonFace}, {"HotButtonChecked", HotButtonChecked}, {"HotButtonState", HotButtonState}, {"HotButtonInfo", HotButtonInfoFn}, {"HotButtonPageInfo", HotButtonPageInfoFn}, {"ClickHotButton", ClickHotButton}, {"PickUp", PickUp}, {"PressButtonFrom", PressButtonFrom},
         {"HotBarFlushLayout", HotBarFlushLayout},
         {"HoldingButton", HoldingButton}, {"ClearCursorButton", ClearCursorButton}, {"SpellGemClick", SpellGemClick},
-        {"SlotItem", SlotItem}, {"ListInfo", ListInfo}, {"ListRow", ListRowFn}, {"ListClick", ListClick},
+        {"SlotItem", SlotItem}, {"LookupTraderItem", LookupTraderItem}, {"ListInfo", ListInfo}, {"ListRow", ListRowFn}, {"ListClick", ListClick},
         {"SetWindowText", SetWindowText}, {"ChildState", ChildState}, {"WindowTitle", WindowTitle},
         {"ChildGauge", ChildGauge}, {"ChildColor", ChildColor}, {"TabPage", TabPage}, {"ChildTooltip", ChildTooltip},
         {"SetTabPage", SetTabPage}, {"DebugScreens", DebugScreens}, {"ChildUnder", ChildUnder},
@@ -3854,9 +3929,9 @@ void UiApi::register_functions(lua_State* L) {
     // The functions that only read: the rest may change what a window's lists hold, so each drops the lists read
     // this frame (Impl::list) before it runs. A function missing here costs only a list built again.
     static constexpr std::string_view kReads[] = {
-        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
+        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "CanReuseItemRecord", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
         "PulsingSong", "HasSlot",
-        "AltCurrencies", "UiTexture", "UiImage", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
+        "AltCurrencies", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
         "WindowList", "ChildArt", "GemTint", "GemOverlay", "ButtonCoolDown", "CoolDownColor", "ItemPreviewImage",
         "BuffSlot", "BuffOverlay", "HotButton", "HotButtonFace", "HotButtonChecked", "HotButtonState", "HotButtonInfo", "HotButtonPageInfo",
         "GemInfo", "HoldingButton", "SlotItem", "ListInfo", "ListRow", "ChildState", "WindowTitle", "ChildGauge",

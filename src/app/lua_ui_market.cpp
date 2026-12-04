@@ -4,6 +4,7 @@
 // models lay its state out as the original windows do (addresses at each class).
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -83,6 +84,10 @@ public:
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id == "BZW_RefreshWares_Button") {
+            out.enabled = host.conn && host.conn->can_refresh_trader_wares();
+            return;
+        }
         if (!host.conn) return;
         const auto& t = host.conn->trader_state();
         bool selected = t.selected >= 0 && t.selected < static_cast<int>(t.slots.size());
@@ -126,14 +131,63 @@ public:
         return host.conn->inventory().at(t.slots[static_cast<std::size_t>(n)].where);
     }
 
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "BZW_WaresList") return nullptr;
+        const auto& t = host.conn->trader_state();
+        wares_.rows.clear();
+        wares_.selected = -1;
+        if (t.slots.empty()) return &wares_;
+        const auto& inventory = host.conn->inventory();
+        std::array<int, net::kSlotGeneral10 - net::kSlotGeneral1 + 1> satchels{};
+        int ordinal = 0;
+        for (std::int16_t i = net::kSlotGeneral1; i <= net::kSlotGeneral10; ++i) {
+            const auto* bag = inventory.at(net::ItemSlot::possessions(i));
+            if (bag && bag->is_bag() && bag->bag_type == game::kBagTraderSatchel)
+                satchels[static_cast<std::size_t>(i - net::kSlotGeneral1)] = ++ordinal;
+        }
+        wares_.rows.reserve(t.slots.size());
+        for (std::size_t i = 0; i < t.slots.size(); ++i) {
+            const auto& slot = t.slots[i];
+            const int bag_slot = slot.where.slot - net::kSlotGeneral1;
+            if (bag_slot < 0 || bag_slot >= static_cast<int>(satchels.size())) continue;
+            const int satchel = satchels[static_cast<std::size_t>(bag_slot)];
+            if (satchel == 0) continue;
+            const auto* item = inventory.at(slot.where);
+            if (!item || item->id != slot.item_id || item->serial != slot.serial) continue;
+            if (static_cast<int>(i) == t.selected) wares_.selected = static_cast<int>(wares_.rows.size());
+            const auto count = item->stackable() ? item->stack_count : 1;
+            ListRow row;
+            row.texts = {std::to_string(i), item->name, std::to_string(count), std::to_string(slot.price),
+                         t.trader && slot.active ? "1" : "0", std::to_string(item->id),
+                         std::to_string(satchel),
+                         game::has_trader_instance_serial(item->serial) ? item->serial : std::string()};
+            wares_.rows.push_back(std::move(row));
+        }
+        return &wares_;
+    }
+
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (!host.conn || id != "BZW_WaresList" || right ||
+            row < 0 || static_cast<std::size_t>(row) >= wares_.rows.size()) return false;
+        // Use the displayed snapshot. The connection checks that the serial still occupies this slot.
+        const auto& texts = wares_.rows[static_cast<std::size_t>(row)].texts;
+        if (!host.conn->trader_select_instance(atoi_text(texts[0]), texts[7])) return false;
+        wares_.selected = row;
+        return true;
+    }
+
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn) return false;
         auto& c = *host.conn;
         const auto& t = c.trader_state();
         if (int n = index_after(id, "BZR_BazaarSlot"); n >= 0) {
-            if (button == "left" && n < static_cast<int>(t.slots.size())) c.trader_select(n);
-            else if ((button == "right" || button == "rightup") && n < static_cast<int>(t.slots.size()))
+            if (button == "left" && n < static_cast<int>(t.slots.size())) {
+                const UiKeys keys = ui_keys();
+                if (keys.ctrl && keys.shift && !keys.alt) c.trader_lookup_item(n); // Hailstone: Bazaar lookup
+                else c.trader_select(n);
+            } else if ((button == "right" || button == "rightup") && n < static_cast<int>(t.slots.size())) {
                 item_right_click(host, t.slots[static_cast<std::size_t>(n)].where);
+            }
             return true;
         }
         if (button != "left") return false;
@@ -167,11 +221,17 @@ public:
             c.trader_list();
         } else if (id == "BZW_OfflineMode_Button") {
             c.offlinemode_command(); // CBazaarWnd::WndNotification @0x63a31b: Cmd_offlinemode
+        } else if (id == "BZW_RefreshWares_Button") {
+            return c.refresh_trader_wares();
         } else {
             return false;
         }
         return true;
     }
+
+private:
+    ListData wares_ = make_list({{"Slot", 32}, {"Item", 170}, {"Qty", 42}, {"Copper", 72}, {"Live", 36},
+                                {"Item ID", 64}, {"Satchel", 48}, {"Serial", 136}});
 };
 
 // ---------------------------------------------------------------- BazaarSearchWnd (CBazaarSearchWnd)
@@ -216,8 +276,16 @@ public:
     BazaarSearchWindow() : StockWindow("BazaarSearchWnd", false) { defaults(); }
 
     bool shown(UiHost& host) override {
-        bool open = host.conn && host.conn->bazaar_search_open();
-        if (open && !was_open_) defaults(); // AboutToShow (sub_00636440)
+        const bool open = host.conn && host.conn->bazaar_search_open();
+        if (open) {
+            const auto& s = host.conn->bazaar_search_state();
+            if (!was_open_ || lookup_revision_ != s.trader_lookup_revision) {
+                lookup_revision_ = s.trader_lookup_revision;
+                defaults(); // AboutToShow (sub_00636440), also used by Trader lookups
+                name_ = s.trader_lookup_name;
+                selected_ = -1;
+            }
+        }
         was_open_ = open;
         return open;
     }
@@ -231,14 +299,18 @@ public:
         if (!host.conn || show == host.conn->bazaar_search_open()) return;
         if (show) host.conn->open_bazaar_search();
         else host.conn->close_bazaar_search();
+        shown(host);
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
         if (!host.conn) return;
+        shown(host);
         const auto& s = host.conn->bazaar_search_state();
         bool row = selected_ >= 0 && selected_ < static_cast<int>(s.results.size());
         if (auto* e = edit(id)) out.text = *e;
         else if (id == "BZR_SearchResultLabel") out.text = std::to_string(s.results.size());
+        else if (id == "Hailstone_BazaarLookupRevision" && !s.trader_lookup_name.empty())
+            out.text = std::to_string(s.trader_lookup_revision);
         else if (id == "BZR_RequestItemButton" || id == "BZR_RequestPreviewButton") out.enabled = row;
         else if (id == "BZR_FindTraderButton") out.enabled = host.conn->bazaar_find_trader_enabled(selected_);
         else if (id == "BZR_HideTradersButton") out.checked = hide_;
@@ -248,7 +320,8 @@ public:
         }
         else if (id == "BZR_QueryButton") out.enabled = !s.searching;
     }
-    bool set_text(UiHost&, std::string_view id, const std::string& text) override {
+    bool set_text(UiHost& host, std::string_view id, const std::string& text) override {
+        shown(host);
         auto* e = edit(id);
         if (!e) return false;
         *e = text.substr(0, id == "BZR_ItemNameInput" ? 30 : id == "BZR_MaxPriceInput" || id == "BZR_MinPriceInput" ? 7 : 3);
@@ -257,6 +330,7 @@ public:
 
     const ComboData* combo(UiHost& host, std::string_view id) override {
         if (!host.conn) return nullptr;
+        shown(host);
         auto fill = [&](ComboData& d, std::uint32_t any, const ComboEntry* t, std::size_t n, bool race) {
             int sel = d.selected;
             d.choices.clear();
@@ -302,7 +376,8 @@ public:
         }
         return nullptr;
     }
-    bool combo_select(UiHost&, std::string_view id, int index) override {
+    bool combo_select(UiHost& host, std::string_view id, int index) override {
+        shown(host);
         ComboData* d = id == "BZR_ItemTypeCombobox"    ? &type_
                        : id == "BZR_ClassSlotCombobox" ? &class_
                        : id == "BZR_RaceSlotCombobox"  ? &race_
@@ -319,6 +394,7 @@ public:
 
     const ListData* list(UiHost& host, std::string_view id) override {
         if (!host.conn || id != "BZR_ItemList") return nullptr;
+        shown(host);
         const auto& s = host.conn->bazaar_search_state();
         // The XML's columns; doQuery names the stat column after the stat picked.
         data_ = make_list({{"", 20}, {"Item Name", 125}, {"Qty", 40}, {"", 72}, {"", 24}, {"", 24}, {"", 24},
@@ -342,6 +418,7 @@ public:
     }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         if (!host.conn || id != "BZR_ItemList") return false;
+        shown(host);
         auto& c = *host.conn;
         selected_ = row;
         const UiKeys keys = ui_keys();
@@ -366,9 +443,11 @@ public:
 
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn || button != "left") return false;
+        shown(host);
         auto& c = *host.conn;
         const auto& s = c.bazaar_search_state();
         if (id == "BZR_QueryButton") {
+            if (s.searching) return false;
             query(host);
         } else if (id == "BZR_WelcomeButton") {
             c.bazaar_welcome();
@@ -424,7 +503,7 @@ private:
     }
     void defaults() {
         name_.clear();
-        max_price_ = "9999999";
+        max_price_ = std::to_string(game::kBazaarDefaultMaxPrice);
         min_price_ = "0";
         max_level_ = "100";
         min_level_ = "1";
@@ -495,6 +574,7 @@ private:
     ListData data_;
     int selected_ = -1;
     bool was_open_ = false;
+    std::uint32_t lookup_revision_ = 0;
     ui::UiIni* ini_ = nullptr;
     bool hide_ = false;
 };

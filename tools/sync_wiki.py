@@ -104,6 +104,7 @@ PAGES = [
         ("docs/research/external-resources.md", "Research-External-Resources"),
         ("docs/research/drive-headless.md", "Research-Drive-Headless"),
         ("docs/research/headless-crew-review.md", "Research-Headless-Crew-Review"),
+        ("docs/research/device-loss.md", "Research-Device-Loss"),
         ("docs/research/m2-characters.md", "Research-M2-Characters"),
         ("docs/research/plugin-v2-inventory.md", "Research-Plugin-v2-Inventory"),
         ("docs/research/shared-asset-memory.md", "Research-Shared-Asset-Memory"),

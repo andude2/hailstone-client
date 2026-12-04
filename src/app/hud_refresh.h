@@ -30,6 +30,8 @@ struct HudPaintInputs {
     bool refresh_unsubmitted = false; // a repaint was recorded on a frame that was not submitted
     bool refresh_pending = false;     // VkContext::hud_cache_refresh_pending (the swapchain or targets were rebuilt)
     std::uint32_t framebuffer_width = 0, framebuffer_height = 0; // the window's
+    // The window size the swapchain was made for (VkContext::swapchain_made_for), not its extent: a surface may
+    // keep another currentExtent for good, which must not repaint every frame.
     std::uint32_t swapchain_width = 0, swapchain_height = 0;
     bool dragging = false;            // an item, coins, a spell or a hot button on the cursor
     bool close_top_window = false;    // the game asked to close the top window (Escape)
