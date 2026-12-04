@@ -2988,8 +2988,7 @@ public:
     std::uint8_t click_through_mask() const {
         return static_cast<std::uint8_t>(client_options_.get(game::ClientOption::ClickThroughMask));
     }
-    bool inspect_others() const { return inspect_others_; }
-    void set_inspect_others(bool on) { inspect_others_ = on; }
+    bool inspect_others() const { return client_option(game::ClientOption::InspectOthers); }
     // CEverQuest::RightClickedOnPlayer for a trader or buyer (player or NPC): its shop or barter window; for any
     // other player: inspect.
     void right_click_player(std::uint32_t spawn_id);
@@ -3072,9 +3071,13 @@ public:
     // ---- the bazaar (game/bazaar.h; net/game_connection_market.cpp) ----
     // The trader window (CBazaarWnd, /trader): opens only in the bazaar.
     bool open_trader_window();
+    bool can_refresh_trader_wares() const;
+    bool refresh_trader_wares();
     void close_trader_window();
     const game::TraderState& trader_state() const { return trader_; }
     void trader_select(int slot);                 // a click on a trader slot
+    bool trader_select_instance(int slot, std::string_view serial);
+    bool trader_lookup_item(int slot);             // search the Bazaar for the item without selecting it
     void trader_enter_price(std::uint32_t copper); // the money buttons
     void trader_set_price();                      // Set Price
     void trader_add();                            // Add (trader mode)
@@ -3662,8 +3665,15 @@ private:
     void handle_buyer_items(const AppPacket& p);
     void bazaar_text(std::uint32_t color, std::string text);
     bool stall_under_player() const; // 0x4431a0's switch test (touching_switch_ is a stall)
-    void load_trader_slots();
+    void load_trader_slots(bool report = true);
+    void reload_imported_trader_prices();
     bool store_trader_price(std::uint32_t price);
+    bool can_mutate_trader_copy(const game::TraderSlot& slot);
+    bool trader_price_pending(std::string_view serial) const;
+    void send_trader_price(const game::TraderSlot& slot, std::uint32_t price, bool refresh_after_ack = false);
+    void dispatch_trader_price();
+    void check_trader_price_reply();
+    void reset_trader_price_updates();
     void handle_trader_message(const TraderMessage& m);
     void trader_reconcile();
     void trader_buy(const Item& item, std::uint32_t quantity);
@@ -4243,7 +4253,6 @@ private:
     game::DuelState duel_;
     std::optional<game::InspectView> inspect_;
     std::int64_t inspect_check_ms_ = 0;
-    bool inspect_others_ = true; // eqclient.ini [Defaults] InspectOthers (TRUE unless set)
     std::optional<Confirmation> confirmation_;
     std::vector<game::BandolierSet> bandolier_;
     std::optional<BookView> book_;
@@ -4258,6 +4267,15 @@ private:
     // The bazaar.
     game::TraderState trader_;
     game::TraderPrices trader_prices_;
+    struct TraderPriceRequest {
+        TraderPrice update;
+        bool exact = false;
+        bool refresh_after_ack = false;
+    };
+    std::deque<TraderPriceRequest> trader_price_requests_; // only the front has been sent
+    std::int64_t trader_price_reply_due_ = 0;
+    std::size_t trader_lists_pending_ = 0;
+    std::size_t trader_price_barrier_ = 0; // position of the recovery List in the pending replies
     game::BazaarSearchState bazaar_;
     bool bazaar_search_open_ = false;
     std::uint32_t trader_click_ = 0; // OP_TraderShop 28 sent to this trader

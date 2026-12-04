@@ -111,6 +111,11 @@ public:
     // end_frame_without_render() instead so ImGui's frame is closed.
     void render(const render::FrameInfo& frame, bool cached = false);
     void end_frame_without_render();
+    // The Vulkan backend on the context's device: let go before a lost device is torn down, made again on the new one
+    // (ClientApp::recover_device). The ImGui context, its windows and settings stay; render must not be called while
+    // released.
+    void release_device();
+    void attach_device();
     // Presentation only: hiding retires input/drag/focus, not a window's shown state or saved layout.
     void set_visible(bool visible);
     bool visible() const { return visibility_.visible(); }
@@ -185,6 +190,7 @@ private:
     std::string ini_path_; // io.IniFilename points into it
     std::optional<std::string> pending_ini_; // set_ini_path's, switched to before the next frame
     float last_w_ = 0.0f, last_h_ = 0.0f; // the display size of the last frame not minimized
+    bool backend_ready_ = false; // attach_device ran, release_device not since
     VkFormat color_format_ = VK_FORMAT_UNDEFINED;
     std::uint32_t min_image_count_ = 0;
     float scale_ = 1.0f;

@@ -15,6 +15,7 @@
 #include "plugin/policy.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
+#include "ui/ui_textures.h"
 
 using namespace hailstone;
 namespace fs = std::filesystem;
@@ -58,6 +59,21 @@ struct ComposedUi {
                 return 1;
             });
             lua_setfield(L, -2, "Who");
+            lua_pushcfunction(L, [](lua_State* state) -> int {
+                std::size_t size = 0;
+                const char* name = luaL_checklstring(state, 1, &size);
+                const auto path = ui::lua::interface_image_path(state, std::string_view(name, size));
+                if (!path) { lua_pushnil(state); return 1; }
+                const auto text = path->generic_string();
+                lua_pushlstring(state, text.data(), text.size());
+                return 1;
+            });
+            lua_setfield(L, -2, "ResolveImage");
+            lua_pushcfunction(L, [](lua_State* state) -> int {
+                lua_pushinteger(state, static_cast<lua_Integer>(ui::lua::interface_image_scope(state)));
+                return 1;
+            });
+            lua_setfield(L, -2, "ImageScope");
         });
     }
     void frame(bool rescan = false, bool draw = true) {
@@ -72,6 +88,144 @@ struct ComposedUi {
 };
 
 } // namespace
+
+TEST_CASE("UI interface images: selected and approved bases resolve independently of local presentation data") {
+    ComposedUi ui;
+    ui.put(ui.root / "leaf/assets/Atlas.PNG", "selected raster fixture");
+    ui.put(ui.root / "middle/assets/Atlas.PNG", "near base raster fixture");
+    ui.put(ui.root / "base/assets/Atlas.PNG", "far base raster fixture");
+    ui.put(ui.root / "base/assets/shared.png", "shared raster fixture");
+    const auto data = ui.scratch.path() / "ui-data";
+    ui.data_roots = {data, {"leaf", "base"}};
+    ui.put(data / "leaf/assets/local-only.png", "local presentation data fixture");
+    ui.put(ui.root / "unapproved/assets/secret.png", "unapproved sibling fixture");
+    ui.start(true);
+    ui.frame();
+    const auto resolve = [&](const char* path) { return ui::lua::interface_image_path(ui.lua->state(), path); };
+    CHECK(resolve("assets/Atlas.PNG") == fs::weakly_canonical(ui.root / "leaf/assets/Atlas.PNG"));
+    CHECK(resolve("assets\\Atlas.PNG") == resolve("assets/Atlas.PNG"));
+    CHECK(resolve("assets/shared.png") == fs::weakly_canonical(ui.root / "base/assets/shared.png"));
+    REQUIRE(fs::remove(ui.root / "leaf/assets/Atlas.PNG"));
+    CHECK(resolve("assets/Atlas.PNG") == fs::weakly_canonical(ui.root / "middle/assets/Atlas.PNG"));
+    REQUIRE(fs::remove(ui.root / "middle/assets/Atlas.PNG"));
+    CHECK(resolve("assets/Atlas.PNG") == fs::weakly_canonical(ui.root / "base/assets/Atlas.PNG"));
+    for (const auto* path : {"assets/local-only.png", "assets/secret.png", "../base/assets/shared.png",
+                             "assets/../assets/shared.png", "/assets/shared.png", "C:/assets/shared.png",
+                             "assets/shared.png/", "assets//shared.png", "assets./shared.png", "assets/shared.txt"}) {
+        CAPTURE(path);
+        CHECK_FALSE(resolve(path));
+    }
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), std::string("assets/shared.png\0", 18)));
+    // The public binding keeps its single-nil result with no GPU/artwork provider.
+    CHECK(ui.run("return select('#',hs.UI.assets.InterfaceImage('assets/shared.png'))") == "1");
+    CHECK(ui.run("return hs.UI.assets.InterfaceImage('assets/shared.png')") == "nil");
+}
+
+TEST_CASE("UI immutable image grants change when owners are replaced or reloaded") {
+    ComposedUi ui;
+    const auto plugin = ui.scratch.path() / "one", replacement = ui.scratch.path() / "two";
+    ui.put(plugin / "main.lua", "loaded=true");
+    ui.put(replacement / "main.lua", "loaded=true");
+    ui.start();
+    ui.lua->set_folders({{"plugin:One", plugin}});
+    ui.frame();
+    const auto pack = ui.run("return hs.ImageScope()");
+    const auto first = ui.run("return hs.ImageScope()", "plugin:One");
+    REQUIRE(first != "0"); REQUIRE(pack != first);
+    CHECK(ui.run("return hs.ImageScope()", "plugin:One") == first);
+    ui.lua->set_folders({{"plugin:One", replacement}});
+    ui.frame();
+    const auto second = ui.run("return hs.ImageScope()", "plugin:One");
+    REQUIRE(second != first); CHECK(ui.run("return hs.ImageScope()") == pack);
+    ui.put(replacement / "new.lua", "reloaded=true");
+    ui.lua->rescan_for_test();
+    ui.frame();
+    CHECK(ui.run("return hs.ImageScope()", "plugin:One") != second);
+}
+
+TEST_CASE("UI verified image bytes reject renamed, changed, missing and malformed content") {
+    ComposedUi ui;
+    const auto file = ui.scratch.path() / "art.png";
+    // Two RGBA rows, including transparent RGB. The expected digest was produced by
+    // struct.pack("<II", 1, 2) followed by the eight top-first RGBA bytes.
+    const unsigned char png[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,2,8,6,0,0,0,153,129,182,39,0,0,0,16,73,68,65,84,120,1,99,248,207,0,4,188,245,191,100,1,12,195,2,163,65,112,111,168,0,0,0,0,73,69,78,68,174,66,96,130};
+    const std::string relative = "assets/d40b1d6f92de5393d5af29487120dfd8fc848715da5271fe3c6a5ff9c04f6710.png";
+    CHECK_FALSE(ui::read_interface_content(relative, file));
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(png), sizeof(png));
+    const auto image = ui::read_interface_content(relative, file);
+    REQUIRE(image); CHECK(image->width == 1); CHECK(image->height == 2);
+    CHECK_FALSE(ui::read_interface_content("Assets/" + relative.substr(7), file));
+    CHECK_FALSE(ui::read_interface_content(relative.substr(0, relative.size()-1), file));
+    CHECK_FALSE(ui::read_interface_content("assets/A" + relative.substr(8), file));
+    CHECK_FALSE(ui::read_interface_content("assets/" + std::string(64, '0') + ".png", file));
+    ui.put(file, "bad PNG"); CHECK_FALSE(ui::read_interface_content(relative, file));
+    ui.put(file, ""); CHECK_FALSE(ui::read_interface_content(relative, file));
+}
+
+TEST_CASE("UI interface images: plugin ownership survives saved closures and ends with folder removal") {
+    ComposedUi ui;
+    const auto plugin = ui.scratch.path() / "plugin", other = ui.scratch.path() / "other";
+    ui.put(ui.root / "leaf/assets/owned.png", "selected raster fixture");
+    ui.put(ui.root / "base/assets/shared.png", "base raster fixture");
+    ui.put(plugin / "assets/owned.png", "plugin raster fixture");
+    ui.put(other / "assets/private.png", "other plugin fixture");
+    ui.put(plugin / "a.lua", "OWNER_IMAGE=hs.ResolveImage('assets/owned.png') "
+        "SHARED_IMAGE=hs.ResolveImage('assets/shared.png') PRIVATE_IMAGE=hs.ResolveImage('assets/private.png') "
+        "SAVED_IMAGE=hs.ResolveImage");
+    ui.start();
+    ui.lua->set_folders({{"plugin:Image", plugin}, {"plugin:Other", other}});
+    ui.frame();
+    CHECK(ui.run("return OWNER_IMAGE", "plugin:Image") == fs::weakly_canonical(plugin / "assets/owned.png").generic_string());
+    CHECK(ui.run("return SHARED_IMAGE", "plugin:Image") == fs::weakly_canonical(ui.root / "base/assets/shared.png").generic_string());
+    CHECK(ui.run("return PRIVATE_IMAGE", "plugin:Image") == "nil");
+    CHECK(ui.run("return hs.ResolveImage('../other/assets/private.png')", "plugin:Image") == "nil");
+    CHECK(ui.run("return hs.ResolveImage('assets/owned.png')") == fs::weakly_canonical(ui.root / "leaf/assets/owned.png").generic_string());
+    ui.lua->push_folder_env_for_test("plugin:Image");
+    lua_getfield(ui.lua->state(), -1, "SAVED_IMAGE");
+    lua_setglobal(ui.lua->state(), "PLUGIN_IMAGE");
+    lua_pop(ui.lua->state(), 1);
+    CHECK(ui.run("return PLUGIN_IMAGE('assets/owned.png')") == fs::weakly_canonical(plugin / "assets/owned.png").generic_string());
+    ui.lua->set_folders({});
+    ui.frame();
+    CHECK(ui.run("return PLUGIN_IMAGE('assets/owned.png')") == "nil");
+    CHECK(ui.run("return PLUGIN_IMAGE('assets/shared.png')") == "nil");
+    CHECK(ui.run("return hs.ResolveImage('assets/owned.png')") == fs::weakly_canonical(ui.root / "leaf/assets/owned.png").generic_string());
+}
+
+TEST_CASE("UI interface images: symlinks cannot reach outside approved roots") {
+    ComposedUi ui;
+    ui.put(ui.root / "base/assets/good.png", "base raster fixture");
+    const auto outside = ui.scratch.path() / "outside/secret.png";
+    ui.put(outside, "outside raster fixture");
+    fs::create_directories(ui.root / "leaf/assets");
+    std::error_code ec;
+    fs::create_symlink(outside, ui.root / "leaf/assets/escape.png", ec);
+    if (ec) { MESSAGE("File link creation is unavailable on this host"); return; }
+    ui.start();
+    ui.frame();
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), "assets/escape.png"));
+    fs::create_directory_symlink(outside.parent_path(), ui.root / "leaf/linked", ec);
+    REQUIRE_FALSE(ec);
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), "linked/secret.png"));
+    CHECK(ui::lua::interface_image_path(ui.lua->state(), "assets/good.png") ==
+          fs::weakly_canonical(ui.root / "base/assets/good.png"));
+}
+
+TEST_CASE("UI interface images: empty and oversized files are refused before texture allocation") {
+    ComposedUi ui;
+    const auto file = ui.root / "leaf/assets/bounded.png";
+    ui.put(file, "");
+    ui.start();
+    ui.frame();
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), "assets/bounded.png"));
+    // Resize exercises the byte limit without allocating a 64 MiB fixture in memory.
+    fs::resize_file(file, ui::UiTextures::kMaxInterfaceImageBytes);
+    CHECK(ui::lua::interface_image_path(ui.lua->state(), "assets/bounded.png") == fs::weakly_canonical(file));
+    fs::resize_file(file, ui::UiTextures::kMaxInterfaceImageBytes + 1);
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), "assets/bounded.png"));
+    REQUIRE(fs::remove(file));
+    CHECK_FALSE(ui::lua::interface_image_path(ui.lua->state(), "assets/bounded.png"));
+}
 
 TEST_CASE("UI hidden frames: reload maintenance and garbage collection continue without any window callbacks") {
     ComposedUi ui;
@@ -469,4 +623,57 @@ TEST_CASE("UI inheritance: linked entry scripts and helpers cannot escape approv
     CHECK(ui.run("return OUTSIDE") == "nil");
     CHECK(ui.run("return dofile('lib/escape.lua')").starts_with("error:"));
     CHECK(ui.run("return OUTSIDE") == "nil");
+}
+
+TEST_CASE("UI base imports: reusable base libraries retain fresh private closures across imports and source edits") {
+    ComposedUi ui;
+    const auto file = ui.root / "base/lib/theme.lua";
+    const char* original = "local n=0 return function() n=n+1;return n end,nil,function(v) if v then _ENV=v end;return marker end";
+    ui.put(file, original);
+    ui.put(ui.root / "middle/lib/theme.lua", "local a,b,c=hs.UI.interfaces.LoadBase('lib/theme.lua') return a,b,c");
+    ui.put(ui.root / "leaf/lib/theme.lua", "return 'leaf'");
+    ui.start(true);
+    ui.frame();
+    CHECK(ui.run("marker='global'; a,x,f=hs.UI.interfaces.LoadBase('lib/theme.lua'); b,y,g=hs.UI.interfaces.LoadBase('lib/theme.lua');"
+                 "return a()..':'..a()..':'..b()..':'..tostring(x)..':'..tostring(y)") == "1:2:1:nil:nil");
+    CHECK(ui.run("return f({marker='private'})..':'..g()..':'..dofile('lib/theme.lua')") == "private:global:leaf");
+    const auto timestamp = fs::last_write_time(file);
+    ui.put(file, "local n=8 return function() n=n+1;return n end,nil,function(v) if v then _ENV=v end;return marker end");
+    fs::last_write_time(file, timestamp);
+    CHECK(ui.run("local c=hs.UI.interfaces.LoadBase('lib/theme.lua');return c()..':'..a()..':'..b()") == "9:3:2");
+    ui.put(file, "=bad Lua");
+    CHECK(ui.run("return hs.UI.interfaces.LoadBase('lib/theme.lua')").starts_with("error:"));
+    ui.put(file, original);
+    CHECK(ui.run("local c=hs.UI.interfaces.LoadBase('lib/theme.lua');return c()") == "1");
+}
+
+TEST_CASE("UI base imports: keeping many windows' closures retains one copy of reusable code") {
+    ComposedUi ui;
+    std::string source = "local count=0\nreturn function()\n";
+    for (int i = 0; i < 256; ++i) source += "count=count+1\n";
+    source += "return count end";
+    ui.put(ui.root / "base/lib/hud.lua", source.c_str());
+    ui.put(ui.root / "base/lib/ordinary.lua", source.c_str());
+    ui.start(true);
+    ui.frame();
+    auto retained = [&] {
+        int bytes = 0;
+        ui.lua->add_ui_api([&](lua_State* L) {
+            lua_gc(L, LUA_GCCOLLECT);
+            bytes = lua_gc(L, LUA_GCCOUNT) * 1024 + lua_gc(L, LUA_GCCOUNTB);
+        });
+        return bytes;
+    };
+    auto keep_imports = [&](const char* path) {
+        const auto chunk = std::string("local f=hs.UI.interfaces.LoadBase('") + path +
+                           "'); held[#held+1]=f; return f()";
+        REQUIRE(ui.run("held={} return #held") == "0");
+        const int before = retained();
+        for (int i = 0; i < 24; ++i) REQUIRE(ui.run(chunk.c_str()) == "256");
+        return retained() - before;
+    };
+    const int cached = keep_imports("lib/hud.lua");
+    const int ordinary = keep_imports("lib/ordinary.lua");
+    CHECK(cached > 0);
+    CHECK(ordinary > cached * 3);
 }

@@ -10,6 +10,7 @@
 // Files load on first use and stay loaded, up to kMaxFiles: past that the one asked for least recently goes (a
 // script may ask hs.UiTexture for any file), its texture once the frames that may draw it are done.
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -19,6 +20,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "assets/texture.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::render { class VkContext; }
@@ -48,6 +51,8 @@ public:
     // The files (and game_file pictures) held at most, loaded or not found: well past the stock UI's art and icon
     // sheets, so a UI does not load the same file again and again.
     static constexpr std::size_t kMaxFiles = 1024;
+    // A UI archive's whole unpacked limit also bounds each packaged raster.
+    static constexpr std::uintmax_t kMaxInterfaceImageBytes = 64ull * 1024 * 1024;
 
     UiTextures(render::VkContext& vk, const GameDir& game);
     ~UiTextures();
@@ -66,6 +71,12 @@ public:
     // A picture file of the disk (PNG, JPEG, BMP, TGA, DDS: the pre-game screens' pictures, app/screen_pictures.h);
     // null when it cannot be read or decoded. A few stay loaded; older ones are let go (VkContext::retire).
     const Texture* picture(const std::filesystem::path& file);
+    // A caller-approved UI package raster, sharing the bounded art LRU. The
+    // resolver owns scope checks; changed size/mtime refreshes a replaced file.
+    const Texture* interface_file(const std::filesystem::path& file);
+    // Only callers which verified their own approved file may reuse its resident texture.
+    const Texture* cached_interface_content(std::uint64_t scope, std::string_view relative);
+    const Texture* load_interface_content(std::uint64_t scope, std::string_view relative, const std::filesystem::path& approved);
     std::optional<Cell> item_icon(std::uint32_t icon);
     std::optional<Cell> spell_icon(std::int32_t icon);
     std::optional<Cell> gem_icon(std::int32_t icon);
@@ -91,8 +102,10 @@ private:
     struct Entry;
     std::optional<Cell> grid(const char* pattern, int sheet, int cell_size, int x, int y);
     const Texture* load(const std::string& key, const std::string& path);
+    void make_room();
     // Decodes and uploads; null (with a warning naming `what`) when it cannot.
     std::unique_ptr<Entry> make(std::span<const std::byte> data, const std::string& what);
+    std::unique_ptr<Entry> upload(assets::Image rgba, const std::string& what);
     // Lets the entry's texture go once no frame may draw it (VkContext::retire); the Lua bindings stop drawing its
     // ID at once.
     void retire(std::unique_ptr<Entry> e);
@@ -103,8 +116,15 @@ private:
     struct File {
         std::unique_ptr<Entry> entry; // null: missing or not decoded
         std::uint64_t used = 0;       // lookups_ when last asked for
+        struct DiskVersion {
+            std::uintmax_t size = 0;
+            std::filesystem::file_time_type written{};
+            bool operator==(const DiskVersion&) const = default;
+        };
+        std::optional<DiskVersion> disk_version;
+        std::array<std::uint64_t, 4> image_scopes{}; // a bounded list of owners which verified these bytes
     };
-    std::map<std::string, File> files_;
+    std::map<std::string, File, std::less<>> files_;
     std::uint64_t lookups_ = 0;
     std::map<std::string, std::unique_ptr<Entry>> pictures_; // by path
     std::vector<std::string> picture_order_;                 // the oldest first
@@ -143,6 +163,9 @@ std::optional<GridCell> grid_index_cell(int index, int frames, int frame_w, int 
                                         bool vertical);
 // The icon sheets of uifiles/default (item icons dragitem*, spell icons spells*, gem icons gemicons*), by file name.
 bool is_icon_file(std::string_view name);
+
+// Verify SHA-256 of little-endian pixel width, height and tightly packed RGBA rows.
+std::optional<assets::Image> read_interface_content(std::string_view relative, const std::filesystem::path& file);
 
 // The cache's rule (tested): the entry of `map` whose `used(value)` is lowest, the one asked for least recently; end()
 // for an empty map.

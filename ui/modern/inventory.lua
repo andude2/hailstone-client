@@ -617,7 +617,7 @@ local function body(x, y, w, h, s)
   -- the spacing they have at the window's own width, from the left: a wider window does not spread them
   local gap = (W * s - 10 * sz) / 9
   for i = 0, 9 do
-    items.InvSlot(GENERAL_FIRST + i, nil, x + i * (sz + gap), fy, sz, s, SLOT_NUMBERS[i])
+    drawSlot(GENERAL_FIRST + i, x + i * (sz + gap), fy, sz, s, SLOT_NUMBERS[i])
   end
   local free, total = API.inventory.InventorySpace()
   local low = free <= 5

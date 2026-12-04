@@ -413,6 +413,7 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::LoginBoxHeadless:
         case ui::LoginAction::LoginWithCrew:
         case ui::LoginAction::LaunchCrew:
+        case ui::LoginAction::BoxAccountNew:
         case ui::LoginAction::AccountsChanged:
         case ui::LoginAction::ForgetAccount:
         case ui::LoginAction::PlayCharacter:

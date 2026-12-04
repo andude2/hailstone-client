@@ -127,6 +127,7 @@ struct Options {
     float grass_density = 100.0f;                 // --grass-density: how thick the lawn is, percent
     std::optional<glm::vec3> flora_push;          // --flora-push: a foot the viewer's flora bends away from
     std::optional<std::string> textures; // --textures DIR: replacement textures (assets/texture_overrides.h)
+    bool no_relief = false;              // --no-relief: a pack's height maps not drawn in relief (display.relief)
     bool no_material_maps = false;       // --no-material-maps: a pack's colour without its normal and roughness maps
     int time_type = -1;           // viewer OP_NewZone time_type; -1: 1 with a sky, 0 without
     int vision = 0;               // --vision: 1 infravision, 2 ultravision (the race's innate)
@@ -251,7 +252,7 @@ void usage() {
         "                     shot <file>, state, close, droplink; app/input_script.h; a virtual pad is attached; testing)\n"
         "  --window-size WxH  the window's size in pixels (default: the client's window as it last closed, else\n"
         "                     1280x720; a --window-size run does not save its window)\n"
-        "  --window-rect X,Y,W,H  the window's place and size (a box set's grid); not saved either\n"
+        "  --window-rect X,Y,W,H  the window's place and size; not saved either\n"
         "  --minimized        start the window minimized\n"
         "  --background-fps N display.background_fps for this run (-1: draw nothing while another window has the\n"
         "                     focus)\n"
@@ -290,8 +291,8 @@ void usage() {
         "  --lighting MODE    classic (the original's vertex lighting, default), smooth (the classic, per pixel),\n"
         "                     modern (docs/graphics.md) or none (full-bright; the viewer only)\n"
         "                     The client takes --lighting, --msaa, --tonemap, --exposure, --shadows, --light-shadows,\n"
-        "                     --no-ao, --depth-prepass, --bloom, --render-scale, --sharpness, --upscaler, --frame-gen\n"
-        "                     and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
+        "                     --no-ao, --depth-prepass, --no-relief, --bloom, --render-scale, --sharpness, --upscaler,\n"
+        "                     --frame-gen and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
         "  --msaa N           samples per pixel (1, 2, 4, 8; default 4)\n"
         "  --tonemap NAME     none, agx, aces or soft (default: agx with --lighting modern, soft with smooth,\n"
@@ -301,6 +302,7 @@ void usage() {
         "  --light-shadows N  how many lights cast shadows (0 off; default 8, at most 8), modern\n"
         "  --no-ao            no screen-space ambient occlusion (--lighting modern)\n"
         "  --depth-prepass    draw the opaque geometry depth-only first, then colour it (--lighting modern)\n"
+        "  --no-relief        a texture pack's height maps not drawn in relief (--lighting modern)\n"
         "  --gpu-timing       viewer, with --frames: log each pass's mean GPU time over the timed frames\n"
         "  --bloom N          bloom strength 0..1 (--lighting modern; default 0.5)\n"
         "  --render-scale P   draw the 3D view at P percent of its size (33..100) and upscale it (--upscaler)\n"
@@ -522,6 +524,8 @@ Options parse_args(int argc, char** argv) {
             o.grass_density = std::strtof(argv[++i], nullptr);
         } else if (arg("--no-ao")) {
             o.scene.ambient_occlusion = false;
+        } else if (arg("--no-relief")) {
+            o.no_relief = true;
         } else if (arg("--gpu-timing")) {
             o.gpu_timing = true;
         } else if (arg("--depth-prepass")) {
@@ -615,7 +619,7 @@ Options parse_args(int argc, char** argv) {
             std::sscanf(argv[++i], "%dx%d", &o.window_width, &o.window_height);
             o.window_size_given = true;
         } else if (arg("--window-rect")) {
-            // X,Y,W,H: the window's place and size (a box set's grid), not saved
+            // X,Y,W,H: the window's place and size, not saved
             need(1);
             int x = 0, y = 0, w = 0, h = 0;
             if (std::sscanf(argv[++i], "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w >= 160 && h >= 120) {
@@ -1080,6 +1084,7 @@ int main(int argc, char** argv) {
             zone_renderer = std::make_unique<render::ZoneRenderer>(vk, *zone, shader_dir, options);
             zone_renderer->set_hide_flames(opts.modern);
             zone_renderer->set_lod_scale(opts.tree_detail);
+            zone_renderer->set_relief(!opts.no_relief);
             const auto& s = zone_renderer->stats();
             log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                       s.draws, s.chunks, s.textures, s.missing_textures);

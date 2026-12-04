@@ -241,7 +241,9 @@ std::optional<Image> decode_texture_map(std::string_view name, const std::option
     TextureOverrides& overrides = texture_overrides();
     if (!overrides.material_maps()) return std::nullopt;
     const std::optional<std::filesystem::path> file =
-        overrides.find(name, zone, hash_of(original), map == TextureMap::Normal ? ".n" : ".r");
+        overrides.find(name, zone, hash_of(original), map == TextureMap::Normal  ? ".n"
+                                                       : map == TextureMap::Height ? ".h"
+                                                                                   : ".r");
     if (!file) return std::nullopt;
     std::string why;
     std::optional<Image> img = read_override(*file, why);

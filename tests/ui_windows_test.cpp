@@ -28,6 +28,7 @@
 #include "app/lua_ui_hotbar.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
+#include "core/character_files.h"
 #include "core/config.h"
 #include "core/frame_sections.h"
 #include "core/ini_file.h"
@@ -830,6 +831,55 @@ struct RolePackRig {
     }
 };
 
+void seed_pet_window(RolePackRig& r) {
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    conn.world_for_test().player_id = 10;
+    net::Spawn pet;
+    pet.spawn_id = 21;
+    pet.name = "Fixture Pet";
+    pet.race = 1;
+    pet.class_ = 13;
+    pet.npc = 1;
+    pet.is_pet = true;
+    pet.pet_owner_id = conn.world().player_id;
+    pet.hp_percent = 80;
+    pet.targetable = pet.targetable_with_hotkey = true;
+    conn.receive_zone_packet_for_test(net::encode(pet));
+    net::Spawn other = pet;
+    other.spawn_id = 22;
+    other.name = "Other Pet";
+    other.hp_percent = 55;
+    conn.receive_zone_packet_for_test(net::encode(other));
+    conn.set_pet_list({{pet.spawn_id, 13}, {other.spawn_id, 13}});
+    conn.set_window_pet(pet.spawn_id);
+
+    net::Spawn target = pet;
+    target.spawn_id = 23;
+    target.name = "Fixture Target";
+    target.is_pet = false;
+    target.pet_owner_id = 0;
+    target.hp_percent = 36;
+    conn.receive_zone_packet_for_test(net::encode(target));
+    ByteWriter target_id;
+    target_id.le(static_cast<std::uint32_t>(target.spawn_id));
+    conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::PetHoTT), target_id.take()));
+
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(mq_test::spell_line({{0, "11"}, {1, "Fixture Ward"}, {83, "1"}})) == 1);
+    conn.set_spell_table_for_test(spells);
+    net::BuffIcons buffs;
+    buffs.entity_id = pet.spawn_id;
+    buffs.all_buffs = 1;
+    buffs.entries = {{7, 11, 10, 0, "Caster"}};
+    auto packet = net::encode(buffs, false);
+    packet.opcode = net::to_wire(net::Op::PetBuffWindow);
+    conn.receive_zone_packet_for_test(packet);
+    REQUIRE(conn.pets().focused == pet.spawn_id);
+    REQUIRE(conn.pet_buffs().size() == 1);
+    r.t.api->show("PetInfoWindow", true);
+}
+
 // The screen rectangle the script hook below saved for the drawn text starting with `prefix` (empty when none).
 std::vector<float> drawn_text_rect(RolePackRig& r) {
     std::vector<float> v;
@@ -1091,7 +1141,7 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
     };
     REQUIRE(r.run(R"lua(
       local uf = dofile('lib/unit_frames.lua')
-      assert(uf.Get('Player') == nil and uf.Get('Target') == nil and uf.Get('Party') == nil)
+      assert(uf.Get('Player') == nil and uf.Get('Target') == nil and uf.Get('Party') == nil and uf.IsStock('Pet'))
       uf.Open('Player')
       local button = ui.Button
       ui.Button = function(label, ...)
@@ -1115,7 +1165,7 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
         assert(uf.DraftPreset(id) == 'Class Blocks', id)
         assert(uf.Get(id) == nil, id)
       end
-      return uf.DraftChanges() == 5 and uf.Kind('Raid') == nil
+      return uf.DraftChanges() == 6 and uf.Kind('Raid') == nil
     )lua") == "true");
     click("Discard draft###uf-discard");
     CHECK(r.run("return dofile('lib/unit_frames.lua').DraftChanges() == 0") == "true");
@@ -1138,6 +1188,186 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
       for _, id in ipairs(uf.Frames()) do assert(uf.Get(id) == nil, id) end
       return uf.DraftChanges() == 0
     )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: Pet presets and edits change the native Pet HUD after Apply") {
+    RolePackRig r("modern", {"pet.lua"});
+    seed_pet_window(r);
+    REQUIRE(r.run(R"lua(
+      petHits, petText, petCommands = {}, {}, {}
+      local button, text = ui.InvisibleButton, ui.DrawText
+      ui.DrawText = function(x, y, red, green, blue, alpha, value, ...)
+        if type(value) == 'string' then petText[value] = true end
+        return text(x, y, red, green, blue, alpha, value, ...)
+      end
+      ui.InvisibleButton = function(id, width, height, ...)
+        local x, y = ui.GetCursorScreenPos()
+        petHits[id] = { x + width / 2, y + height / 2 }
+        if id:find('^##Pet%d+_Button') then petCommands[id] = petHits[id] end
+        return button(id, width, height, ...)
+      end
+      function petTargetDrawn()
+        for value in pairs(petText) do
+          if value:find('Fixture Target', 1, true) then return true end
+        end
+        return false
+      end
+      return true
+    )lua") == "true");
+    r.frames(3);
+    constexpr auto window = "###modern.PetInfoWindow";
+    REQUIRE(ImGui::FindWindowByName(window));
+    CHECK(r.run(R"lua(
+      return petHits['##pethp'] and petHits['##Pet2HPGauge'] and petHits['##PetBuff0']
+        and petText['Fixture Pet'] and petText['80%'] and petText['Other Pet'] and petTargetDrawn()
+        and next(petCommands) ~= nil
+    )lua") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.StagePreset('Pet', 'Value Ledger', false))
+      assert(uf.StageCopy('Player', 'Pet', 'Health appearance'))
+      assert(uf.DraftValue('Pet', 'health.color') == uf.DraftValue('Player', 'health.color'))
+      assert(uf.EditDraft('Pet', 'health.readout', 'Percent'))
+      assert(uf.EditDraft('Pet', 'width', 320))
+      assert(uf.EditDraft('Pet', 'anchor', 'Top left'))
+      assert(uf.EditDraft('Pet', 'x', 120))
+      assert(uf.EditDraft('Pet', 'y', 210))
+      assert(uf.EditDraft('Pet', 'petCommandColumns', 2))
+      assert(uf.EditDraft('Pet', 'showPetTarget', false))
+      assert(uf.EditDraft('Pet', 'hideNoPet', true))
+      assert(uf.IsStock('Pet') and not uf.IsStock('Pet', true))
+      assert(uf.IsStock('Player', true))
+      assert(uf.ApplyDraft())
+      assert(uf.Preset('Pet') == 'Value Ledger' and uf.Get('Pet').width == 320)
+      petHits, petText, petCommands = {}, {}, {}
+      return true
+    )lua") == "true");
+    r.frames(3);
+    const auto* panel = ImGui::FindWindowByName(window);
+    REQUIRE(panel);
+    CHECK(panel->Size.x == doctest::Approx(320));
+    CHECK(panel->Pos.x == doctest::Approx(120));
+    CHECK(panel->Pos.y == doctest::Approx(210));
+    CHECK(r.run(R"lua(
+      return petHits['##pethp'] and petHits['##Pet2HPGauge'] and petHits['##PetBuff0']
+        and petText['Fixture Pet'] and petText['80%'] and not petTargetDrawn()
+        and petCommands['##Pet0_Button'][2] < petCommands['##Pet2_Button'][2]
+    )lua") == "true");
+
+    const auto click_pet_bar = [&](std::string_view id) {
+        auto* state = r.lua->state();
+        const auto code = std::format("return table.unpack(assert(petHits['{}']))", id);
+        REQUIRE(luaL_dostring(state, code.c_str()) == LUA_OK);
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(static_cast<float>(lua_tonumber(state, -2)), static_cast<float>(lua_tonumber(state, -1)));
+        lua_pop(state, 2);
+        r.frames(2);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(1);
+    };
+    click_pet_bar("##Pet2HPGauge");
+    CHECK(r.t.conn.target() == 22);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'PetHPGauge'))") == "false");
+    click_pet_bar("##pethp");
+    CHECK(r.t.conn.target() == 21);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'PetHPGauge'))") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Pet', 'showOtherPets', false))
+      assert(uf.EditDraft('Pet', 'showPetCommands', false))
+      assert(uf.EditDraft('Pet', 'showAuras', false))
+      assert(uf.EditDraft('Pet', 'petClick', false))
+      assert(uf.ApplyDraft())
+      petHits, petText, petCommands = {}, {}, {}
+      return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+      return petText['Fixture Pet'] and not petText['Other Pet']
+        and not petHits['##PetBuff0'] and next(petCommands) == nil
+    )lua") == "true");
+    r.t.conn.set_target(23);
+    click_pet_bar("##pethp"); // the tooltip still uses the hit box while targeting is disabled
+    CHECK(r.t.conn.target() == 23);
+
+    r.t.conn.world_for_test().spawns.erase(21);
+    r.t.conn.world_for_test().spawns.erase(22);
+    r.frames(3);
+    CHECK_FALSE(panel->Active);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Pet', 'Hailstone Default', false))
+      return uf.IsStock('Pet') and uf.Position('Pet').x == 120
+    )lua") == "true");
+    r.t.api->show("PetInfoWindow", true);
+    r.frames(3);
+    CHECK(panel->Active);
+    CHECK(r.run("return petText['No pet'] == true") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: warmed Pet HUD and editor draws reuse their Lua allocations") {
+    RolePackRig r("modern", {"pet.lua", "unit_frame_manager.lua"});
+    seed_pet_window(r);
+    constexpr auto pet_section = "Lua window Pet";
+    constexpr auto editor_section = "Lua window Unit Frame Manager";
+    constexpr int sample_frames = 360;
+    const auto sample = [&](std::string_view scenario, std::string_view section, bool changing = false) {
+        auto& bytes = core::frame_sections::current_bytes();
+        auto& times = core::frame_sections::current();
+        bytes.clear();
+        times.clear();
+        if (changing) {
+            auto& spawns = r.t.conn.world_for_test().spawns;
+            for (int i = 0; i < sample_frames; ++i) {
+                spawns.at(21).hp_percent = static_cast<std::uint8_t>(60 + i % 21);
+                spawns.at(23).hp_percent = static_cast<std::uint8_t>(20 + i % 17);
+                r.frames(1);
+            }
+        } else {
+            r.frames(sample_frames);
+        }
+        const auto allocation = std::find_if(bytes.begin(), bytes.end(),
+                                             [&](const auto& row) { return row.first == section; });
+        const auto time = std::find_if(times.begin(), times.end(),
+                                       [&](const auto& row) { return row.first == section; });
+        REQUIRE(allocation != bytes.end());
+        REQUIRE(time != times.end());
+        MESSAGE(scenario, " - ", static_cast<double>(allocation->second) / sample_frames, " B/frame, ",
+                time->second / sample_frames, " ms/frame");
+        CHECK(allocation->second < 512 * sample_frames);
+        bytes.clear();
+        times.clear();
+    };
+    r.frames(30);
+    REQUIRE(ImGui::FindWindowByName("###modern.PetInfoWindow"));
+    sample("Stock Pet", pet_section);
+    sample("Stock Pet with changing HP", pet_section, true);
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').Open('Player'); return true") == "true");
+    r.frames(30);
+    REQUIRE(ImGui::FindWindowByName("Unit Frame Manager##hailstone"));
+    sample("Editor with stock frames", editor_section);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Pet', 'Value Ledger', false))
+      uf.Open('Pet')
+      return true
+    )lua") == "true");
+    r.frames(30);
+    sample("Pet editor with Value Ledger", editor_section);
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').editor.open = false; return true") == "true");
+    r.frames(3);
+    sample("Value Ledger Pet", pet_section);
+    sample("Value Ledger Pet with changing HP", pet_section, true);
+    r.t.api->show("PetInfoWindow", false);
+    r.frames(30);
+    CHECK_FALSE(ImGui::FindWindowByName("###modern.PetInfoWindow")->Active);
+    sample("Hidden Pet", pet_section);
 }
 
 TEST_CASE("Unit Frame Manager: the search catalog follows multiword queries and shows matching fields") {
@@ -3529,6 +3759,409 @@ TEST_CASE("Several pets (a server's plugin's list): the pet window's Pet 2 / Pet
     // A click on a gauge targets the pet it shows.
     CHECK(t.api->click_child("PetInfoWindow", "Pet2HPGauge"));
     CHECK(t.conn.target() == 22);
+}
+
+TEST_CASE("Bazaar Trader wares show imported prices with the stock window hidden") {
+    auto config = test::MockConfig::standard();
+    test::MockZone zone;
+    zone.id = static_cast<std::uint16_t>(game::kBazaarZoneId);
+    zone.short_name = "bazaar";
+    zone.long_name = "The Bazaar";
+    config.zones[zone.id] = zone;
+    config.characters.front().zone_id = zone.id;
+    test::ScratchDir profile("trader_wares_import");
+    auto options = test::quick_options();
+    options.servers_dir = profile.path();
+    test::Rig rig(std::move(config), options);
+    REQUIRE(rig.to_zone());
+
+    auto& conn = rig.conn;
+    auto& inventory = net::GameConnectionTestAccess::inventory(conn);
+    auto bag = test::make_item(17000, "Trader's Satchel", 23);
+    bag.item_class = 1;
+    bag.bag_type = game::kBagTraderSatchel;
+    bag.bag_slots = 8;
+    REQUIRE(inventory.put(net::ItemSlot::possessions(23), bag));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24), bag));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 0), test::make_item(5023, "Fine Steel Sword", 24)));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 1), test::make_item(6024, "Test Arrows", 24, 4)));
+
+    const auto dir = conn.own_files().dir;
+    fs::create_directories(dir);
+    IniFile prices;
+    prices.set("ItemToSell", "5023", "3500");
+    REQUIRE(prices.save(conn.own_files().trader_prices()));
+    Harness t(rig.game, options);
+    t.host.conn = &conn;
+    constexpr auto window = "BazaarWnd";
+    constexpr auto wares = "BZW_WaresList";
+    t.api->show(window, true);
+    REQUIRE(t.api->shown(window));
+    REQUIRE(t.api->click_child(window, "BZR_BazaarSlot0"));
+    REQUIRE(conn.trader_state().entered_price == 3500);
+    t.api->show(window, false);
+
+    prices.set("ItemToSell", "5023", "8000");
+    prices.set("ItemToSell", "6024", "203");
+    REQUIRE(prices.save(conn.own_files().trader_prices()));
+    auto& trader = const_cast<game::TraderState&>(conn.trader_state());
+    trader.start_pending = true;
+    conn.reload_imported_options(false, false, true, false);
+    CHECK(trader.entered_price == 3500);
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderAck2, 12));
+    CHECK_FALSE(trader.start_pending);
+
+    conn.reload_imported_options(false, false, true, false);
+    CHECK_FALSE(t.api->shown(window));
+    CHECK(conn.trader_state().selected == 0);
+    CHECK(conn.trader_state().entered_price == 8000);
+    const auto rows = t.api->list_rows(window, wares);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0] == std::vector<std::string>{"0", "Fine Steel Sword", "1", "8000", "0", "5023", "2", "0000000000005023"});
+    CHECK(rows[1] == std::vector<std::string>{"1", "Test Arrows", "4", "203", "0", "6024", "2", "0000000000006024"});
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), &lua_close);
+    REQUIRE(lua);
+    lua_newtable(lua.get());
+    t.api->register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    REQUIRE(luaL_dostring(lua.get(), R"(
+        local count, columns = hs.ListInfo("BazaarWnd", "BZW_WaresList")
+        local item = hs.ListRow("BazaarWnd", "BZW_WaresList", 1)
+        return count == 2 and columns == 8 and item[1] == "1" and item[4] == "203"
+            and item[8] == "0000000000006024"
+    )") == LUA_OK);
+    CHECK(lua_toboolean(lua.get(), -1));
+
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderAck2, 0));
+    conn.receive_zone_packet_for_test(net::encode_trader_listing({{trader.slots[0].serial, 8000}}));
+    const auto live = t.api->list_rows(window, wares);
+    REQUIRE(live.size() == 2);
+    CHECK(live[0][4] == "1");
+    CHECK(live[1][4] == "0");
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderEnd, 0));
+
+    // A slot with a different item can't inherit the former item's price or selection.
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 0), test::make_item(7060, "Test Staff", 24)));
+    const auto remaining = t.api->list_rows(window, wares);
+    REQUIRE(remaining.size() == 1);
+    CHECK(remaining[0] == rows[1]);
+    conn.reload_imported_options(false, false, true, false);
+    CHECK(conn.trader_state().selected == -1);
+    CHECK(conn.trader_state().entered_price == 0);
+}
+
+TEST_CASE("Bazaar Trader keeps distinct saved copy prices and refuses unsafe live edits of matching wares") {
+    auto config = test::MockConfig::standard();
+    test::MockZone zone;
+    zone.id = static_cast<std::uint16_t>(game::kBazaarZoneId);
+    zone.short_name = "bazaar";
+    zone.long_name = "The Bazaar";
+    config.zones[zone.id] = zone;
+    config.characters.front().zone_id = zone.id;
+    test::ScratchDir profile("trader_instances");
+    auto options = test::quick_options();
+    options.servers_dir = profile.path();
+    test::Rig rig(std::move(config), options);
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& inventory = net::GameConnectionTestAccess::inventory(conn);
+    auto bag = test::make_item(17000, "Trader's Satchel", 24);
+    bag.item_class = 1;
+    bag.bag_type = game::kBagTraderSatchel;
+    bag.bag_slots = 8;
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24), bag));
+    auto first = test::make_item(5023, "Identical Sword", 24);
+    auto second = first;
+    first.serial = "A000000000000001";
+    second.serial = "a000000000000001";
+    const auto first_slot = net::ItemSlot::possessions(24, 0);
+    const auto second_slot = net::ItemSlot::possessions(24, 1);
+    REQUIRE(inventory.put(first_slot, first));
+    REQUIRE(inventory.put(second_slot, second));
+    fs::create_directories(conn.own_files().dir);
+    const auto file = conn.own_files().trader_prices();
+    IniFile prices;
+    prices.set("ItemToSell", "5023", "3000");
+    REQUIRE(prices.save(file));
+
+    Harness t(rig.game, options);
+    t.host.conn = &conn;
+    constexpr auto window = "BazaarWnd";
+    constexpr auto wares = "BZW_WaresList";
+    constexpr auto refresh = "BZW_RefreshWares_Button";
+    REQUIRE(t.api->child_state(window, refresh) == true);
+    REQUIRE(t.api->click_child(window, refresh));
+    CHECK_FALSE(t.api->shown(window));
+    REQUIRE(t.api->list_rows(window, wares).size() == 2);
+    CHECK(t.api->click_child(window, "BZR_BazaarSlot1"));
+    CHECK(conn.trader_state().selected == 0); // the legacy click still groups the copies
+    CHECK(t.api->click_list(window, wares, 0, 0));
+    conn.trader_enter_price(402);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+    REQUIRE(t.api->click_list(window, wares, 1, 0));
+    CHECK(conn.trader_state().selected == 1);
+    CHECK(conn.trader_state().entered_price == 3000);
+    conn.trader_enter_price(902);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+
+    game::TraderPrices saved;
+    saved.load(file);
+    CHECK(saved.get(first) == 402);
+    CHECK(saved.get(second) == 902);
+    REQUIRE(prices.load(file));
+    CHECK(prices.get_int("ItemToSell", "5023", 0) == 3000);
+    CHECK(t.api->click_child(window, "BZW_Clear_Button"));
+    saved.load(file);
+    CHECK(saved.get(first) == 402);
+    CHECK(saved.get(second) == 0); // a cleared copy doesn't inherit the old stock default
+    conn.reload_imported_options(false, false, true, false);
+    CHECK(conn.trader_state().selected == 1);
+    CHECK(conn.trader_state().entered_price == 0);
+    conn.trader_enter_price(902);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+
+    // Quiet refresh keeps a selected serial and its draft even when inventory order changes.
+    const auto log_size = conn.trader_state().log.size();
+    conn.trader_enter_price(903);
+    REQUIRE(inventory.swap(first_slot, second_slot));
+    REQUIRE(t.api->click_child(window, refresh));
+    CHECK(conn.trader_state().log.size() == log_size);
+    CHECK(conn.trader_state().selected == 0);
+    CHECK(conn.trader_state().entered_price == 903);
+    // Lua can click a cached list row between reads. It still names the item in its former slot.
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), &lua_close);
+    REQUIRE(lua);
+    lua_newtable(lua.get());
+    t.api->register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    REQUIRE(luaL_dostring(lua.get(), "return hs.ListClick('BazaarWnd', 'BZW_WaresList', 1, 'left', 0)") == LUA_OK);
+    CHECK_FALSE(lua_toboolean(lua.get(), -1));
+    CHECK(conn.trader_state().selected == 0);
+    auto rows = t.api->list_rows(window, wares);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0][3] == "902");
+    CHECK(rows[0][7] == second.serial);
+    CHECK(rows[1][3] == "402");
+    CHECK(rows[1][7] == first.serial);
+
+    auto& doors = net::GameConnectionTestAccess::doors(conn);
+    doors.emplace_back();
+    doors.back().id = 1;
+    doors.back().type = 0x99;
+    conn.set_touching_switch(1);
+    REQUIRE(conn.trader_start() == 1);
+    CHECK(t.api->child_state(window, refresh) == false);
+    CHECK_FALSE(t.api->click_child(window, refresh));
+    std::optional<net::TraderBegin> begin;
+    REQUIRE(rig.until([&] {
+        for (const auto& packet : rig.server.zone_log)
+            if (packet.opcode == net::to_wire(net::Op::Trader) && packet.data.size() == net::kTraderBeginSize)
+                begin = net::decode_trader_begin(packet);
+        return begin.has_value();
+    }));
+    CHECK(begin->serials[0] == second.serial);
+    CHECK(begin->prices[0] == 902);
+    CHECK(begin->serials[1] == first.serial);
+    CHECK(begin->prices[1] == 402);
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderAck2, 0));
+    CHECK(t.api->child_state(window, refresh) == false);
+    CHECK_FALSE(t.api->click_child(window, refresh));
+
+    auto list_requests = [&] {
+        int total = 0;
+        for (const auto& packet : rig.server.zone_log) {
+            if (packet.opcode != net::to_wire(net::Op::Trader) || packet.data.size() != 12) continue;
+            if (auto msg = net::decode_trader_message(packet); msg && msg->action == net::kTraderListItems) ++total;
+        }
+        return total;
+    };
+    REQUIRE(rig.until([&] { return list_requests() == 1; }));
+    const auto both_listed = net::encode_trader_listing({{second.serial, 902}, {first.serial, 402}});
+    conn.receive_zone_packet_for_test(both_listed);
+    REQUIRE(t.api->click_list(window, wares, 0, 0));
+    conn.trader_enter_price(492);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+    CHECK(t.api->click_child(window, "BZW_Clear_Button"));
+    CHECK(t.api->click_child(window, "BZW_Remove_Button"));
+    REQUIRE(rig.until([&] { return list_requests() > 1; }));
+    rig.run_for(std::chrono::milliseconds(175));
+    CHECK(std::none_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const auto& packet) {
+        return packet.opcode == net::to_wire(net::Op::Trader) && net::decode_trader_price(packet).has_value() &&
+               packet.data.size() == net::kTraderPriceSize;
+    }));
+    REQUIRE(conn.trader_state().slots.size() == 2);
+    CHECK(conn.trader_state().slots[0].active);
+    CHECK(conn.trader_state().slots[1].active);
+    CHECK(conn.trader_state().slots[0].price == 902);
+    CHECK(conn.trader_state().slots[1].price == 402);
+    saved.load(file);
+    CHECK(saved.get(first) == 402);
+    CHECK(saved.get(second) == 902);
+
+    // On stock EQEmu, adding an absent serial can insert another row for an
+    // already-listed copy, at the absent copy's price.
+    for (int i = 1; i < list_requests(); ++i)
+        conn.receive_zone_packet_for_test(net::encode_trader_listing({{second.serial, 902}}));
+    const int before_add = list_requests();
+    REQUIRE_FALSE(conn.trader_state().slots[1].active);
+    REQUIRE(conn.trader_state().slots[0].active);
+    REQUIRE(t.api->click_list(window, wares, 1, 0));
+    CHECK(t.api->click_child(window, "BZW_Add_Button"));
+    REQUIRE(rig.until([&] { return list_requests() > before_add; }));
+    CHECK(std::none_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const auto& packet) {
+        return packet.opcode == net::to_wire(net::Op::Trader) && packet.data.size() == net::kTraderPriceSize;
+    }));
+    CHECK_FALSE(conn.trader_state().slots[1].active);
+    CHECK(conn.trader_state().slots[0].price == 902);
+    CHECK(std::any_of(conn.trader_state().log.begin(), conn.trader_state().log.end(), [](const auto& line) {
+        return line.text.find("matching copies") != std::string::npos && line.text.find("End Trader") != std::string::npos;
+    }));
+    conn.trader_end();
+    CHECK(t.api->child_state(window, refresh) == false);
+    CHECK_FALSE(t.api->click_child(window, refresh));
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderEnd, 0));
+    CHECK(t.api->child_state(window, refresh) == true);
+
+    CHECK(t.api->click_child(window, "BZR_BazaarSlot1"));
+    CHECK(conn.trader_state().selected == 0);
+    conn.trader_enter_price(2500);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+    saved.load(file);
+    CHECK(saved.get(first) == 2500);
+    CHECK(saved.get(second) == 2500);
+}
+
+TEST_CASE("Bazaar Trader price timeout recovers only on its complete ordered listing reply") {
+    using namespace std::chrono_literals;
+    auto config = test::MockConfig::standard();
+    test::MockZone zone;
+    zone.id = static_cast<std::uint16_t>(game::kBazaarZoneId);
+    zone.short_name = "bazaar";
+    zone.long_name = "The Bazaar";
+    config.zones[zone.id] = zone;
+    config.characters.front().zone_id = zone.id;
+    test::ScratchDir profile("trader_timeout");
+    test::ManualClock clock;
+    auto options = test::quick_options();
+    options.servers_dir = profile.path();
+    options.session.clock = clock.source();
+    test::Rig rig(std::move(config), options);
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& inventory = net::GameConnectionTestAccess::inventory(conn);
+    auto bag = test::make_item(17000, "Trader's Satchel", 24);
+    bag.item_class = 1;
+    bag.bag_type = game::kBagTraderSatchel;
+    bag.bag_slots = 8;
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24), bag));
+    auto first = test::make_item(5023, "Sword", 24);
+    auto second = test::make_item(5024, "Shield", 24);
+    auto third = test::make_item(5025, "Dagger", 24);
+    first.serial = "0000000000001111";
+    second.serial = "0000000000002222";
+    third.serial = "0000000000003333";
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 0), first));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 1), second));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(24, 2), third));
+    fs::create_directories(conn.own_files().dir);
+    IniFile prices;
+    prices.set("ItemToSell", "5023", "400");
+    prices.set("ItemToSell", "5024", "900");
+    prices.set("ItemToSell", "5025", "1100");
+    REQUIRE(prices.save(conn.own_files().trader_prices()));
+
+    Harness t(rig.game, options);
+    t.host.conn = &conn;
+    constexpr auto window = "BazaarWnd";
+    constexpr auto wares = "BZW_WaresList";
+    REQUIRE(t.api->click_child(window, "BZW_RefreshWares_Button"));
+    REQUIRE(t.api->list_rows(window, wares).size() == 3);
+    auto& doors = net::GameConnectionTestAccess::doors(conn);
+    doors.emplace_back();
+    doors.back().id = 1;
+    doors.back().type = 0x99;
+    conn.set_touching_switch(1);
+    REQUIRE(conn.trader_start() == 1);
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderAck2, 0));
+
+    auto changes = [&] {
+        std::vector<net::TraderPrice> found;
+        for (const auto& packet : rig.server.zone_log) {
+            if (packet.opcode != net::to_wire(net::Op::Trader) || packet.data.size() != net::kTraderPriceSize) continue;
+            if (auto change = net::decode_trader_price(packet); change && change->action == net::kTraderPriceUpdate)
+                found.push_back(*change);
+        }
+        return found;
+    };
+    auto list_requests = [&] {
+        return std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const auto& packet) {
+            if (packet.opcode != net::to_wire(net::Op::Trader) || packet.data.size() != 12) return false;
+            const auto msg = net::decode_trader_message(packet);
+            return msg && msg->action == net::kTraderListItems;
+        });
+    };
+    auto stock_listing = [](std::initializer_list<std::pair<std::string, std::uint32_t>> entries) {
+        // Stock EQEmu zero-pads all 200 decimal serials, including unused slots in an empty reply.
+        std::vector<std::pair<std::string, std::uint32_t>> listing(net::kTraderSlots, {"0000000000000000", 0});
+        std::copy(entries.begin(), entries.end(), listing.begin());
+        return net::encode_trader_listing(listing);
+    };
+    const auto older_listing = stock_listing({{first.serial, 400}, {second.serial, 900}, {third.serial, 1100}});
+    const auto successful_price = stock_listing({{first.serial, 802}, {second.serial, 900}, {third.serial, 1100}});
+    REQUIRE(rig.until([&] { return list_requests() == 1; }));
+    conn.receive_zone_packet_for_test(older_listing);
+
+    conn.trader_list();
+    REQUIRE(rig.until([&] { return list_requests() == 2; }));
+    REQUIRE(t.api->click_list(window, wares, 0, 0));
+    conn.trader_enter_price(802);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+    REQUIRE(t.api->click_list(window, wares, 1, 0));
+    CHECK(t.api->click_child(window, "BZW_Remove_Button"));
+    REQUIRE(t.api->click_list(window, wares, 2, 0));
+    conn.trader_enter_price(1111);
+    CHECK(t.api->click_child(window, "BZW_SetPrice_Button"));
+    REQUIRE(rig.until([&] { return changes().size() == 1; }));
+    CHECK(changes()[0].serial == first.serial);
+    CHECK(changes()[0].price == 802);
+
+    clock.hold();
+    rig.on_step = [&] { clock.advance(2ms); };
+    clock.advance(5250ms);
+    REQUIRE(rig.until([&] { return list_requests() == 3; }));
+    const auto short_listing = net::encode_trader_status(net::kTraderListItems, 0);
+    conn.receive_zone_packet_for_test(short_listing);
+    conn.receive_zone_packet_for_test(older_listing);
+    rig.run_for(175ms);
+    CHECK(changes().size() == 1);
+    CHECK(conn.trader_state().slots[0].active);
+    CHECK(conn.trader_state().slots[0].price == 802);
+
+    SUBCASE("A complete state reply settles the timed-out write") {
+        conn.receive_zone_packet_for_test(successful_price);
+        CHECK(conn.trader_state().slots[0].price == 802);
+    }
+    SUBCASE("Stock's all-zero listing is a complete empty reply") {
+        conn.receive_zone_packet_for_test(stock_listing({}));
+        CHECK_FALSE(conn.trader_state().slots[0].active);
+        CHECK_FALSE(conn.trader_state().slots[1].active);
+    }
+    SUBCASE("The original status can settle its write before a later state reply") {
+        conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderPriceUpdate, 3));
+        REQUIRE(rig.until([&] { return changes().size() == 2; }));
+        conn.receive_zone_packet_for_test(successful_price);
+        rig.run_for(175ms);
+        CHECK(changes().size() == 2); // This List preceded the second write and cannot settle it.
+    }
+
+    REQUIRE(rig.until([&] { return changes().size() == 2; }));
+    CHECK(changes()[1].serial == second.serial);
+    CHECK(changes()[1].price == 0);
+    conn.receive_zone_packet_for_test(net::encode_trader_status(net::kTraderPriceUpdate, 2));
+    REQUIRE(rig.until([&] { return changes().size() == 3; }));
+    CHECK_FALSE(conn.trader_state().slots[1].active);
+    CHECK(changes()[2].serial == third.serial);
+    CHECK(changes()[2].price == 1111);
 }
 
 TEST_CASE("Bazaar purchase window: the voucher cost by To Me (BZC_TokenLabel) from the search replies' u16") {

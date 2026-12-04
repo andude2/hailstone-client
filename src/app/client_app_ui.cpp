@@ -63,8 +63,14 @@ void ClientApp::draw_screen_picture_behind() {
 
 bool ClientApp::update_in_game_ui(AbilityView& ability) {
     // Keep simulation and command handling on the game frame clock while the HUD may reuse its last image.
+    // A bank window hiding closes every bag window (CBankWnd::OnShow @0x627760 -> CContainerMgr::CloseAllContainers
+    // @0x65d4e0), carried bags too, each with its close wave. Checked every frame so a hide still closes them when
+    // no key or click follows.
     if (item_ui_) prune_bag_windows(*conn_);
     if (stats_ui_) stats_ui_->update(*conn_);
+    // The rebuild freed last frame's player, which UiHost still points at until update_ui_host. The socials and hot
+    // buttons below run commands that reach it (a /doability by name, a plugin's use_ability).
+    ui_host_.character = stats_ui_ ? stats_ui_->character() : nullptr;
     if (actions_ui_ && player_ready_) {
         const auto* character = stats_ui_ ? stats_ui_->character() : nullptr;
         ability = ability_view();
@@ -77,26 +83,30 @@ bool ClientApp::update_in_game_ui(AbilityView& ability) {
     if (auto toggle = conn_->take_window_toggle()) {
         refresh = true;
         if (*toggle == "spellbook") {
-            // /book follows the command's open flag through CSpellBookWnd's rules.
+            // /book: the book follows the command's open flag through CSpellBookWnd's rules.
             if (conn_->spellbook_open()) {
                 if (!conn_->spell_book_open()) conn_->open_spell_book();
             } else if (conn_->spell_book_open()) {
                 conn_->close_spell_book();
             }
         } else if (toggle->starts_with("tip:")) {
+            // CTipWnd::Activate(tip, 0) on the context tip window: the duel tip (0x1a), the death tip (0x1f).
             const int tip = *toggle == "tip:duel" ? 0x1a : std::atoi(toggle->c_str() + 4);
             if (ui_api_) ui_api_->activate_tip(tip);
         } else if (*toggle == "raid") {
+            // /raidwindow: the raid key's toggle, the UI pack's RaidWindow when it draws one.
             if (ui_api_ && ui_api_->replaces("RaidWindow")) ui_api_->toggle("RaidWindow");
             else social_ui_.toggle_raid();
         } else if (toggle->starts_with("targetoftarget:")) {
+            // Leadership_ActivateAbility 0xe / 0x1d: CTargetOfTargetWnd's Show.
             if (ui_api_) ui_api_->show("TargetOfTargetWindow", toggle->back() == '1');
         } else if (toggle->starts_with("show:")) {
+            // A window the game shows itself (OP_TaskDescription's open flag: CTaskWnd's Show(1, 1, 1)).
             if (ui_api_) ui_api_->show(toggle->substr(5), true);
         }
     }
     conn_->set_spellbook_open(conn_->spell_book_open()); // /book's flag follows the book (it closes itself)
-    for (int tip : conn_->take_context_tips())
+    for (int tip : conn_->take_context_tips()) // the connection's events' context tips
         if (ui_api_ && ui_api_->activate_tip(tip)) refresh = true;
     for (const std::string& url : conn_->take_web_links()) {
         open_server_link(url);

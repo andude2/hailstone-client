@@ -52,9 +52,8 @@ Short entries stay on one line.
 
 - **Legacy particle switches** `player` (`app/switch_particles.*`, `assets/legacy_particles.*`).
   - Explicit-position stage-2 slots are drawn from the player's old `spells.eff`; actor-dependent old selectors are skipped.
-  - Native day/night switch mode 2 also activates with `CDisplay::bRainScreen` (`0x488030`); that is not connected, only its hour test is applied.
   - Closing a switch removes its particles at once, not with the native one-second shutdown fade.
-  - Waterfall seen live (Stonebrunt). Open: the unsupported selectors, the rain-screen override, the shutdown tail, the slot level gates (not tried with a low-level character).
+  - Waterfall seen live (Stonebrunt). Open: the unsupported selectors, the shutdown tail, the slot level gates (not tried with a low-level character).
 
 ## Server add-on policy
 
@@ -528,6 +527,13 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     original's phase against its clock.
 
 ## Navigation (a Hailstone addition, docs/navigation.md)
+
+- **Shift + click on a map: the walk's height.** `player` (the QoL tab, docs/dev-ui.md "QoL tab")
+  - Unknown: the map is flat, so a click gives no height; in a zone with floors above one another the spot is ambiguous.
+  - Now: the walk's goal is at the player's own height, so the navigator takes the floor nearest it, and arrival
+    ignores height (`go_to_point`'s `flat`).
+  - Settle: live tries in zones with stacked floors (Qeynos Catacombs, Plane of Knowledge's library); a map layer's
+    height range, if one is shown, could choose the floor instead.
 
 - **Find's navigation line and rainbow strands.** `player` Use the static zone collision. Need live acceptance:
   readability, winding stairs, moving platforms (not part of this ground query).
@@ -1228,7 +1234,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   colour sets, sun and moon colours, the bounce light. Sun and moon follow a simple full turn per day (the classic
   layers); the modern sky turns about a tilted pole of its own (docs/graphics.md, Sky).
 - **Fog.** `player`
-  - Not applied: the area fog distance blend, the weather fog band, lightning fog.
+  - Not applied: the area fog distance blend.
+  - The weather's fog band and the lightning frame are the classic lighting's only (docs/graphics.md, Weather). The
+    weather band and the bRainScreen override are not yet seen live against a server's rain.
   - The area fog needs `weather.ini [AreaFogSettings]`, which neither the RoF2 nor the live install has, so it shows nowhere.
   - The modern lighting has its own: the haze eased between places, a storm fog band and the lightning in the haze
     (docs/graphics.md, Modern lighting).

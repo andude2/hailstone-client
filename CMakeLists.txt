@@ -309,6 +309,7 @@ add_library(hailstone_engine STATIC
   src/game/item_display.cpp
   src/game/augments.cpp
   src/game/spell_display.cpp
+  src/game/spell_slot_colors.cpp
   src/game/targeting.cpp
   src/game/gamepad_bindings.cpp
   src/game/clicks.cpp
@@ -386,6 +387,7 @@ add_library(hailstone_engine STATIC
   src/app/perf_ui.cpp
   src/app/shared_memory_options.cpp
   src/app/fast_camp_option.cpp
+  src/app/qol_policy.cpp
   src/app/frame_bench.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
@@ -608,6 +610,7 @@ add_library(hailstone_engine STATIC
   src/game/item_options.cpp
   src/game/nameplate_overlap.cpp
   src/game/nameplate_style.cpp
+  src/game/qol_options.cpp
   src/game/accessibility.cpp
   src/game/option_commands.cpp
   src/game/output_file.cpp
@@ -657,6 +660,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_group_search.cpp
   src/app/lua_ui_marketplace.cpp
   src/app/lua_ui_map.cpp
+  src/app/map_pick.cpp
   src/app/lua_ui_map_overlay.cpp
   src/app/lua_ui_player.cpp
   src/app/window_notify_run.cpp
@@ -785,6 +789,20 @@ target_include_directories(hailstone_engine PRIVATE ${PROJECT_BINARY_DIR}/genera
 # Lua 5.5.1 (third_party/lua, MIT), for the Lua UI (src/ui/lua): compiled as C.
 file(GLOB HAILSTONE_LUA_SOURCES CONFIGURE_DEPENDS third_party/lua/*.c)
 add_library(hailstone_lua STATIC ${HAILSTONE_LUA_SOURCES})
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  get_filename_component(hailstone_lua_linker "${CMAKE_LINKER}" NAME_WE)
+  get_filename_component(hailstone_lua_librarian "${CMAKE_AR}" NAME_WE)
+  string(TOLOWER "${hailstone_lua_linker}" hailstone_lua_linker)
+  string(TOLOWER "${hailstone_lua_librarian}" hailstone_lua_librarian)
+  if(hailstone_lua_linker STREQUAL "link" AND hailstone_lua_librarian STREQUAL "lib")
+    # Optimize the interpreter and instruction-count checks together in production builds.
+    set_property(SOURCE third_party/lua/lvm.c third_party/lua/ldebug.c APPEND PROPERTY
+      COMPILE_OPTIONS "$<$<CONFIG:Release>:/GL>")
+    set_property(TARGET hailstone_lua APPEND PROPERTY
+      STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+    target_link_options(hailstone_lua INTERFACE "$<$<CONFIG:Release>:/LTCG>")
+  endif()
+endif()
 target_include_directories(hailstone_lua PUBLIC third_party/lua)
 set_target_properties(hailstone_lua PROPERTIES LINKER_LANGUAGE C)
 if(NOT MSVC)
@@ -986,7 +1004,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
 # Windows: a Release (or MinSizeRel) client is a GUI program, so no console window opens beside it; main() stays the
@@ -1027,10 +1045,15 @@ if(WIN32)
 endif()
 # The Lua UI packs (ui/<name>) next to the executable, kept in step with the source (cmake/SyncUiPacks.cmake): a
 # changed script is copied, a removed one deleted, the others left as they are (so the running client reloads only
-# what changed); other packs there are left alone.
-add_custom_command(TARGET hailstone POST_BUILD
+# what changed); other packs there are left alone. A target of its own with no output, so it runs on every build, not
+# only when the executable relinks (a Lua-only change used to reach the folder only with a manual copy); hailstone
+# depends on it, so building just that target (Visual Studio's F5) syncs too.
+add_custom_target(hailstone_ui_sync ALL
   COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/ui -DDST=$<TARGET_FILE_DIR:hailstone>/ui
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncUiPacks.cmake)
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncUiPacks.cmake
+  COMMENT "Syncing the Lua UI packs"
+  VERBATIM)
+add_dependencies(hailstone hailstone_ui_sync)
 add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:hailstone>/icons
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/pictures $<TARGET_FILE_DIR:hailstone>/pictures
@@ -1424,6 +1447,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/frame_bench_test.cpp
     tests/frame_pace_test.cpp
     tests/config_save_debounce_test.cpp
+    tests/device_loss_test.cpp
     tests/zone_entry_test.cpp
     tests/alt_currency_reclaim_test.cpp
     tests/alt_currency_ui_test.cpp
@@ -1479,6 +1503,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plate_test_test.cpp
     tests/nameplate_overlap_test.cpp
     tests/nameplate_style_test.cpp
+    tests/qol_options_test.cpp
+    tests/qol_policy_test.cpp
+    tests/map_pick_test.cpp
     tests/accessibility_test.cpp
     tests/nameplate_canvas_api_test.cpp
     tests/lua_nameplate_lifetime_test.cpp
@@ -1539,6 +1566,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/window_child_test.cpp
     tests/imgui_frame_test.cpp
     tests/hud_refresh_test.cpp
+    tests/hud_game_updates_test.cpp
     tests/popup_test.cpp
     tests/typed_escapes_test.cpp
     tests/notify_state_test.cpp

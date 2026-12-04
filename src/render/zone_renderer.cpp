@@ -1561,7 +1561,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), 0 = none.
     auto map_slot_for = [&](const std::string& name, assets::TextureMap map) -> std::uint32_t {
         if (name.empty()) return 0;
-        std::string key = name + (map == assets::TextureMap::Normal ? "#n" : "#r");
+        std::string key = name + (map == assets::TextureMap::Normal ? "#n" : map == assets::TextureMap::Height ? "#h" : "#r");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
         auto image = assets::decode_texture_map(name, zone.read_file(name), map, true, zone.name);
@@ -1623,6 +1623,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             d.extra = {e.shininess, e.gloss, e.env_strength, 0.0f};
             // A material's own normal map and highlight win over a texture pack's.
             if ((d.surface & (kNormalMap | kSpecular)) != 0u) d.maps = 0;
+            // A pack's height map: the relief (zone.frag), on opaque surfaces only. It moves the texture coordinates,
+            // and the depth pre-pass's alpha test (zone_depth.frag) reads the unmoved ones.
+            if (d.maps != 0u && st.alpha_unused()) d.height_slot = map_slot_for(key.frames.front(), assets::TextureMap::Height);
         }
         // RegionLava draws more than lava (energy, slime, mist): the shader makes a fire-coloured texture lava, and
         // one named so whatever its colour.
@@ -2271,7 +2274,7 @@ void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t f
     pc.tex = {d.frame_slots[frame_index], d.extra_slots[0], d.extra_slots[1], d.extra_slots[2]};
     // The heightmap tiles bind their third detail map in slot 4.
     pc.tex2 = {d.extra_slots[3], d.mode, flags, d.maps};
-    pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, 0.0f);
+    pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, static_cast<float>(relief_ ? d.height_slot : 0u));
     pc.slide = d.slide;
     pc.extra = d.extra;
     pc.extra2 = d.extra2;

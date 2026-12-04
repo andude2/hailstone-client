@@ -15,7 +15,8 @@
 // - `<stem>.k.*`, the variant for materials that read the alpha of a texture painted on a colour key
 //   (assets::remove_color_key: dstree312.dds's leaves on cyan): the key taken out before the upscale, which would
 //   otherwise smear it into the edges. The plain file keeps the colour under alpha 0 for opaque materials;
-// - `<stem>.n.*` and `<stem>.r.*`, its normal and roughness maps (decode_texture_map);
+// - `<stem>.n.*` and `<stem>.r.*`, its normal and roughness maps, and `<stem>.h.*` its height map (red, 1 the
+//   surface's top; the zones' relief, zone.frag) (decode_texture_map);
 // - `by-hash/<hash>.*`: a game name that stands for different images in different archives (w1 in each city), keyed
 //   by texture_content_hash of the game's file, looked up before the name.
 
@@ -105,9 +106,9 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
 // The by-hash/ key of a game texture file: FNV-1a 64 over its bytes, written as 16 lower-case hex digits.
 std::uint64_t texture_content_hash(std::span<const std::byte> data);
 
-enum class TextureMap { Normal, Roughness };
+enum class TextureMap { Normal, Roughness, Height };
 
-// A pack's normal (".n") or roughness (".r") map for the game texture `name`, found as its colour is; nullopt when the
+// A pack's normal (".n"), roughness (".r") or height (".h") map for the game texture `name`, found as its colour is; nullopt when the
 // pack has none. Oriented as decode_game_texture's colour with the same `wld_bmp_rows`.
 std::optional<Image> decode_texture_map(std::string_view name, const std::optional<std::span<const std::byte>>& original,
                                         TextureMap map, bool wld_bmp_rows, std::string_view zone = {});

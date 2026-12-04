@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/ini_file.h"
@@ -30,6 +31,7 @@ inline constexpr std::uint32_t kBazaarZoneId = 151;
 // (200 by default). What the original holds is not known (docs/unknowns.md); past these, new ones are dropped.
 inline constexpr std::size_t kBazaarTradersKept = 4096;
 inline constexpr std::size_t kBazaarResultsKept = 4096;
+inline constexpr std::uint32_t kBazaarDefaultMaxPrice = 9999999; // platinum
 inline bool is_bazaar_zone(std::uint32_t zone_id) {
     if (zone_id > 1000) zone_id &= 0x7fff;
     return zone_id == kBazaarZoneId;
@@ -44,6 +46,7 @@ inline bool is_trader_stall(std::uint8_t switch_type) { return switch_type == 0x
 // @0x63a6c0): the item id, or "<id>:<charges>" for an item with a click
 // spell and at least one charge.
 std::string trader_price_key(const net::Item& item);
+bool has_trader_instance_serial(std::string_view serial);
 
 // The prices file. CBazaarWnd::CreateBZRIniFilename @0x6380f0 names it
 // ".\BZR_<character>_<server>.ini"; this client keeps it as BZR.ini in the character's folder (core/character_files.h).
@@ -54,6 +57,8 @@ public:
     // The stored price in copper; nullopt when none (or "*", the original's "forget").
     std::optional<std::uint32_t> get(const net::Item& item) const;
     void set(const net::Item& item, std::uint32_t copper);
+    bool save_instance(const net::Item& item, std::uint32_t copper);
+    void erase_instance(const net::Item& item);
     const std::filesystem::path& path() const { return path_; }
 
 private:
@@ -84,8 +89,10 @@ struct TraderState {
     bool window_open = false;        // CBazaarWnd shown (it only opens in the bazaar)
     bool trader = false;             // bIsMerchant: trader mode is on
     bool start_pending = false;      // 0xf70d70: an OP_Trader start is waiting for TraderAck2
+    bool end_pending = false;        // an end was sent, but the server has yet to leave Trader mode
     std::vector<TraderSlot> slots;   // in satchel order, at most 200
     int selected = -1;               // selectedSlot
+    bool selected_instance = false; // the add-on picked this exact satchel item
     std::uint32_t entered_price = 0; // curItemPrice: the money buttons, in copper
     std::vector<BazaarLine> log;     // the window's text (bazaarText)
     std::vector<std::string> customers; // "is browsing your wares" (eqstr 6745) names
@@ -102,6 +109,9 @@ struct BazaarSearchState {
     std::uint16_t voucher_cost = 0;
     bool first_open_sent = false; // UnknownPadding[0x33]: action 26 is sent once per zone
     bool searching = false;       // a query went out and its "done" has not come back
+    // Trader lookups replace the search form once per lookup, even for repeated searches for the same item.
+    std::string trader_lookup_name;
+    std::uint32_t trader_lookup_revision = 0;
     // Find Trader and Hide Traders (CBazaarSearchWnd::WndNotification @0x635990): the trader Find Trader last found
     // (+0x24c, the ctor's -1, a Hide Traders click's 0), when (+0x240, __EQGetTime), and the button's checked state
     // (+0x9244, from the UI ini's HideTraders). PlayerZoneClient::IsInvisible hides the other traders while it is on.
@@ -120,6 +130,8 @@ struct TraderLoad {
     bool has_satchel = false;
 };
 TraderLoad load_trader_items(const Inventory& inventory, const TraderPrices& prices);
+// Check the actual satchels, including contents added after the Trader window loaded.
+bool trader_satchel_has_other_copy(const Inventory& inventory, const TraderSlot& slot);
 
 // CBazaarWnd::SelectBazaarSlotItem @0x6393e0 (from its disassembly): with an item in `slot` the first slot holding
 // the same item (the same GUID, or the same item id and ItemBase +0x44) is selected and its price loaded; else none.

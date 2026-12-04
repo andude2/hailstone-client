@@ -280,6 +280,8 @@ public:
     void set_lod_scale(float scale) { lod_scale_ = std::clamp(scale, 0.25f, 4.0f); }
     // Leaves the placed objects' flame meshes out of draw (the modern lighting draws its own: render/fire_renderer.h).
     void set_hide_flames(bool hide) { hide_flames_ = hide; }
+    // A texture pack's height maps drawn in relief (zone.frag; display.relief), from the next draw.
+    void set_relief(bool on) { relief_ = on; }
 
 private:
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
@@ -295,6 +297,7 @@ private:
         std::array<std::uint32_t, 4> extra_slots{}; // the effect's other textures (shader slots 1..4)
         std::uint32_t mode = 0;                    // zone.frag's effect
         std::uint32_t maps = 0; // a texture pack's normal map slot | roughness map slot << 16 (kClassic; 0 = none)
+        std::uint32_t height_slot = 0; // a texture pack's height map (kClassic, opaque, with maps; 0 = none)
         Pass pass = Pass::Opaque;
         float alpha_ref = 0.0f;
         float opacity = 1.0f;
@@ -364,6 +367,7 @@ private:
     ZoneRenderStats stats_;
     VertexLighting lighting_ = VertexLighting::Classic;
     bool hide_flames_ = false;
+    bool relief_ = true;
     struct SceneUniforms { // std140, zone.vert's Scene block
         glm::mat4 view_proj{1.0f};
         glm::vec4 fog_color{0.0f};
