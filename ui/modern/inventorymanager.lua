@@ -93,7 +93,7 @@ local statFilter = "" -- the stat menu's own filter
 -- Declared here, before the sidebar and toolbar that use them: a local declared later in the
 -- file would not be an upvalue inside those functions, and the names would read as globals.
 local owner = "@self" -- whose inventory the window shows: "@self", "@all" or a peer's key
-local crewPeers = nil -- the connected peers while the ACNet provider is loaded (the sidebar's OWNER section)
+local crewPeers = nil -- the connected peers while the actors mesh is active (the sidebar's OWNER section)
 
 -- ---------------------------------------------------------------- the items
 local data = { rows = {}, inv = -1, keep = -1, at = -100, stamp = 0 }
@@ -493,19 +493,18 @@ local function markPill(id, x, y, w, h, s, label, on, color, enabled, tip)
   return clicked and enabled
 end
 
--- Ask an item's owner to trade it to a character (Advanced Inventory's Trade to,
--- EZInventory's Give/Trade): ACNet hands Sentinel its /crewtradeask, the owner
--- publishes it to its own Sentinel, which walks to the recipient and runs the
--- client's /crewtrade job. The answer arrives in chat.
+-- Ask an item's owner over the actors mesh to walk to a recipient and run
+-- Hailstone's /crewtrade job (or hand off to Sentinel's /crewtradeask if loaded).
+-- The answer arrives in chat.
 local function askTrade(ownerName, slot, sub, item, targetName)
-  local plugin = crew.Provider()
-  if not plugin or not plugin.TradeRequest then
-    note("Trade requests need the ACNet add-on and Sentinel")
+  local provider = crew.Provider()
+  if not provider or not provider.TradeRequest then
+    note("Trade requests need the actors mesh (actors.network)")
     return
   end
-  local ok = plugin.TradeRequest(ownerName, slot, sub, item.id or 0, targetName, item.name or "")
+  local ok = provider.TradeRequest(ownerName, slot, sub, item.id or 0, targetName, item.name or "")
   note(ok and ("Asked " .. ownerName .. " to trade " .. (item.name or "the item") .. " to " .. targetName)
-    or "Could not ask for that trade (ACNet or Sentinel unavailable)")
+    or ("Could not ask " .. ownerName .. " to trade that item"))
 end
 
 local function itemMenu(r)
@@ -1713,7 +1712,7 @@ local function crewSidebar(x, y, w, h, s, peers, counts, detailed, myName)
   else
     yy = yy + 8 * s
     T.Text(cx + 8 * s, yy, "Detailed filters need a", C.faint, T.font.tiny)
-    T.Text(cx + 8 * s, yy + 13 * s, "current ACNet snapshot.", C.faint, T.font.tiny)
+    T.Text(cx + 8 * s, yy + 13 * s, "detailed crew snapshot.", C.faint, T.font.tiny)
     yy = yy + 30 * s
   end
   ui.SetCursorScreenPos(cx, yy)
@@ -1744,7 +1743,7 @@ local function crewItemMenu(r, peers, myName)
     ui.EndMenu()
   end
   if ui.IsItemHovered() then
-    ui.SetTooltip("Ask " .. r.owner .. " to walk to them and trade it (Sentinel)")
+    ui.SetTooltip("Ask " .. r.owner .. " to walk to them and trade it")
   end
   ui.Separator()
   if ui.MenuItem("Show only \"" .. T.Fit(it.name, 200, T.font.small) .. "\"") then search = it.name end

@@ -411,66 +411,32 @@ local function historyDetail(rows, selected, s)
 end
 
 -- ---------------------------------------------------------------- advanced (crew) view
--- The crew's journals as ACNet publishes them natively (ezquests/progress.v3, the EZQuests
--- snapshot format): every peer's active tasks in one list, the selected task's objectives
--- with each owner's status. This character's own tasks come from hs.Tasks as usual; a peer's
--- snapshot is decoded only when its revision changes (the hex can be large).
-local QUEST_TOPIC = "ezquests/progress.v3"
-local advCache = {} -- [sender] = { revision, tasks }
+-- The crew's journals as the actors mesh shares them natively (API.crew): every peer's active
+-- tasks in one list, the selected task's objectives with each owner's status. This character's
+-- own tasks come from hs.UI.tasks as usual; peer tables are rebuilt only when CrewTasksRevision
+-- changes.
+local advKey, advPeers = "", {}
 local advSelected, advSource, advFilter = nil, nil, "all"
 
-local function decodeQuests(hex)
-  if type(hex) ~= "string" or hex == "ffff" or #hex % 2 ~= 0 or #hex > 2 * 64 * 1024 then return nil end
-  local ok, tasks = pcall(function()
-    local bytes = (hex:gsub("..", function(h) return string.char(tonumber(h, 16) or 0) end))
-    local count, pos = string.unpack("<I2", bytes)
-    if count > 512 then error("count") end
-    local out = {}
-    for _ = 1, count do
-      local id, kind, duration, left, title, members, leader, objectives
-      id, kind, duration, left, title, members, leader, objectives, pos =
-        string.unpack("<I4BI4I4s2I2s2I2", bytes, pos)
-      if objectives > 512 then error("objectives") end
-      local task = { id = id, type = kind, duration = duration, left = left, title = title,
-        members = members, leader = leader, objectives = {} }
-      for i = 1, objectives do
-        local oid, group, flags, ocount, goal, text, status, zone
-        oid, group, flags, ocount, goal, text, status, zone, pos =
-          string.unpack("<I4I4Bi4i4s2s2s2", bytes, pos)
-        task.objectives[i] = { id = oid, group = group, hidden = (flags & 1) ~= 0,
-          done = (flags & 2) ~= 0, optional = (flags & 4) ~= 0, count = ocount, goal = goal,
-          text = text, status = status, zone = zone }
-      end
-      out[#out + 1] = task
-    end
-    if pos ~= #bytes + 1 then error("trailing") end
-    return out
-  end)
-  return ok and tasks or nil
-end
-
 local function questPeers()
-  local plugin = API.plugins and API.plugins.Get("ACNet")
-  if not plugin or not plugin.BusState then return {} end
-  local revs = plugin.BusState(QUEST_TOPIC) or {}
+  local crew = API.crew
+  if not crew or not crew.Supported or not crew.Supported() then return {} end
   local me = (API.character and API.character.Label(1) or ""):lower()
-  local present, out = {}, {}
-  for name, rev in pairs(revs) do
-    if name ~= me then
-      present[name] = true
-      local cached = advCache[name]
-      if not cached or cached.revision ~= rev then
-        cached = { revision = rev, tasks = plugin.BusStateHex and decodeQuests(plugin.BusStateHex(QUEST_TOPIC, name)) }
-        advCache[name] = cached
-      end
-      if cached.tasks then
-        out[#out + 1] = { key = name, name = name:sub(1, 1):upper() .. name:sub(2), tasks = cached.tasks }
-      end
+  local rev = crew.TasksRevision and crew.TasksRevision() or nil
+  local cacheKey = rev and (tostring(rev) .. "|" .. me) or nil
+  if cacheKey and cacheKey == advKey then return advPeers end
+  advKey = cacheKey or ""
+  local out = {}
+  for _, peer in ipairs(crew.Tasks and crew.Tasks() or {}) do
+    local key = (peer.key or peer.name or ""):lower()
+    if key ~= "" and key ~= me then
+      local name = peer.name and peer.name ~= "" and peer.name or (key:sub(1, 1):upper() .. key:sub(2))
+      out[#out + 1] = { key = key, name = name, tasks = peer.tasks or {} }
     end
   end
-  for name in pairs(advCache) do if not present[name] then advCache[name] = nil end end
   table.sort(out, function(a, b) return a.name < b.name end)
-  return out
+  advPeers = out
+  return advPeers
 end
 
 local function advProgress(objectives)
@@ -750,7 +716,7 @@ local function drawWindow(_, _, _, _, s)
     advanced = not advanced
   end
   if ui.IsItemHovered() then
-    ui.SetTooltip("The crew's quests together (ACNet quest snapshots), instead of only yours")
+    ui.SetTooltip("The crew's quests together, instead of only yours")
   end
   local width, height = ui.GetContentRegionAvail()
   if advanced then
@@ -792,6 +758,7 @@ ui.window("Tasks", function()
     state.loaded, state.selected, state.nativeId, state.categoryPref = false, nil, nil, nil
     state.openMembers, state.memberName, state.memberTaskId = nil, nil, nil
     state.category, state.search = "active", ""
+    advKey, advPeers = "", {}
     Q.invalidate()
     return
   end

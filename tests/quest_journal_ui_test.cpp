@@ -307,22 +307,34 @@ TEST_CASE("quest journal UI: the Advanced toggle shows the crew's tasks and per-
             advSeen[value] = (advSeen[value] or 0) + 1
             return plain(value)
         end
-        -- A peer's native quest snapshot (ezquests/progress.v3), packed as ACNet publishes it:
+        -- A peer's quest snapshot from the actors mesh (hs.UI.crew):
         -- Sharer has the same quest, further along (one objective Done).
-        local function hex(bytes) return (bytes:gsub('.', function(c) return string.format('%02x', c:byte()) end)) end
-        local payload = string.pack('<I2', 1)
-            .. string.pack('<I4BI4I4s2I2s2I2', 101, 2, 0, 0, 'First quest', 0, '', 2)
-            .. string.pack('<I4I4Bi4i4s2s2s2', 0, 0, 2, 1, 1, 'Known objective', 'Done', 'ALL')
-            .. string.pack('<I4I4Bi4i4s2s2s2', 3, 0, 0, 2, 5, 'Another objective', '2/5', 'Qeynos')
-        hs.UI.plugins.Get = function(name)
-            if name ~= 'ACNet' then return nil end
-            return {
-                BusState = function(topic) return topic == 'ezquests/progress.v3' and { sharer = 3 } or {} end,
-                BusStateHex = function(topic, who)
-                    if topic == 'ezquests/progress.v3' and who == 'sharer' then return hex(payload) end
-                end,
-            }
-        end
+        hs.UI.crew = {
+            Supported = function() return true end,
+            TasksRevision = function() return 3 end,
+            Tasks = function()
+                return { {
+                    key = 'sharer',
+                    name = 'Sharer',
+                    revision = 3,
+                    tasks = { {
+                        id = 101,
+                        type = 2,
+                        duration = 0,
+                        left = 0,
+                        title = 'First quest',
+                        members = 0,
+                        leader = '',
+                        objectives = {
+                            { id = 0, group = 0, hidden = false, done = true, optional = false, count = 1, goal = 1,
+                              text = 'Known objective', status = 'Done', zone = 'ALL' },
+                            { id = 3, group = 0, hidden = false, done = false, optional = false, count = 2, goal = 5,
+                              text = 'Another objective', status = '2/5', zone = 'Qeynos' },
+                        },
+                    } },
+                } }
+            end,
+        }
         assert(hs.OpenTask(101))
         ui.SetSetting('tasks.tracker.visible', '0')
         ui.SetSetting('tasks.advanced', '1')

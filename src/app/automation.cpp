@@ -13,6 +13,7 @@
 
 #include "app/addon_install.h"
 #include "app/autoexec.h"
+#include "app/crew_actors.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "game/eq_names.h"
@@ -68,6 +69,7 @@ struct Automation::Impl {
     mq::MapFilterTargetPathState map_filter_target_path;
     std::unique_ptr<mq::Commands> commands;
     std::unique_ptr<net::actors::Bus> actors; // (before scripts: it outlives them)
+    std::unique_ptr<CrewActors> crew;
     std::unique_ptr<mq::ScriptHost> scripts;
     std::unique_ptr<plugin::NativePlugins> plugins;
     // The installed add-ons' dependencies (app/addon_dependency_gate.h): what waits for another to run.
@@ -367,6 +369,18 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     m.actors = std::make_unique<net::actors::Bus>(net::actors::new_uuid(),
                                                   static_cast<std::uint32_t>(platform::process_id()),
                                                   std::move(actor_network));
+    CrewActors::Hooks crew_hooks;
+    crew_hooks.run_command = [&m](std::string_view line) {
+        std::string cmd(line);
+        return m.hooks.command(cmd);
+    };
+    crew_hooks.nav = [&m]() -> nav::NavControl* { return m.env.nav ? m.env.nav() : nullptr; };
+    crew_hooks.relay_chat = [&m](std::string_view text) {
+        net::GameConnection* c = m.env.connection ? m.env.connection() : nullptr;
+        if (c && !c->observing()) c->ui_tell_message(std::string(text));
+        else m.print(std::string(text));
+    };
+    m.crew = std::make_unique<CrewActors>(*m.actors, std::move(crew_hooks));
 
     std::error_code ec;
     mq::ScriptEnv se;
@@ -543,6 +557,8 @@ const mq::Context& Automation::context() { return impl_->context(); }
 mq::MapFilters& Automation::map_filters() { return impl_->map_filters; }
 const mq::MapFilters& Automation::map_filters() const { return impl_->map_filters; }
 mq::ChatTextFilters& Automation::chat_text_filters() { return impl_->chat_text_filters; }
+CrewActors& Automation::crew() { return *impl_->crew; }
+const CrewActors& Automation::crew() const { return *impl_->crew; }
 
 std::optional<plugin::ConsentPrompt> Automation::plugin_consent() const {
     const Impl& m = *impl_;
@@ -585,6 +601,8 @@ void Automation::frame() {
                          m.server_name(),
                          connection ? connection->character_name() : std::string());
     m.scripts->pulse();
+    m.crew->tick(connection, m.server_name(),
+                 m.env.server_profile ? m.env.server_profile() : std::string(), now);
     m.check_dependencies();
     m.run_cfgs();
 }

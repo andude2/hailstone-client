@@ -186,6 +186,14 @@ void Bus::set_client(std::string account, std::string server, std::string charac
     if (network_) network_->announce(self_);
 }
 
+std::vector<Identity> Bus::peers() const {
+    if (!network_) return {};
+    std::vector<Identity> out;
+    for (const Identity& p : network_->peers())
+        if (p.uuid != self_.uuid) out.push_back(p);
+    return out;
+}
+
 bool Bus::add_mailbox(const std::string& name, Receive receive) {
     if (find_exact(name)) return false;
     boxes_.push_back({name, std::move(receive)});

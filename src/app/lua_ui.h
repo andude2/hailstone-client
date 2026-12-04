@@ -54,6 +54,8 @@ namespace hailstone::app {
 
 class ActionsUi;
 class Gamepad;
+struct CrewTaskPeer;
+struct CrewInventoryPeer;
 
 // What the hs.* functions read and drive; the client fills it in every frame.
 struct UiHost {
@@ -222,6 +224,15 @@ struct UiHost {
     // Null / empty: none. Only the client's own interfaces see or act on them (trusted_ui).
     const ui::AddonPolicyView* addon_policy = nullptr;
     std::function<void()> retry_required_addons;
+    // Crew snapshots and trade requests over the actors mesh (app/crew_actors.h), shared even while parked.
+    std::function<bool()> crew_supported;
+    std::function<std::uint32_t()> crew_tasks_revision;
+    std::function<std::vector<CrewTaskPeer>()> crew_tasks;
+    std::function<std::uint32_t()> crew_inventory_revision;
+    std::function<std::vector<CrewInventoryPeer>()> crew_inventory;
+    std::function<bool(std::string_view owner, int slot, int sub, std::uint32_t item_id, std::string_view target,
+                       std::string_view item_name)>
+        crew_trade_request;
     std::function<const mq::Context&()> tlo_context;
     int lua_social_edit = -1;
     std::function<std::string(std::uint32_t skill)> skill_name;

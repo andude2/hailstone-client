@@ -42,6 +42,8 @@ namespace hailstone::nav { class NavControl; }
 
 namespace hailstone::app {
 
+class CrewActors;
+
 struct AutomationEnv {
     std::filesystem::path install_dir; // the folder of the binary (platform::install_dir())
     std::filesystem::path data_dir;    // the folder Hailstone writes to (platform::data_dir())
@@ -136,6 +138,8 @@ public:
     const mq::MapFilters& map_filters() const;
     // MacroQuest's /filter name texts (mq/chat_text_filter.h), loaded from the shared settings.
     mq::ChatTextFilters& chat_text_filters();
+    CrewActors& crew();
+    const CrewActors& crew() const;
     // An owner's capabilities by its tag (plugin::UiBridge::owner_tag): "plugin:<name>" a compiled plugin's while it
     // is loaded, "script:<name>" a running Lua plugin's; 0 otherwise (a bare name too). Its windows in the UI pack act
     // with them (LuaUi::caller_tag).

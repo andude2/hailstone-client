@@ -2020,42 +2020,32 @@ TEST_CASE("UI packs (modern): crew inventory compares a slot and searches remote
     Session s(dir, "modern");
     lua_State* L = s.lua.state();
     REQUIRE(luaL_dostring(L, R"lua(
-        local get = hs.Plugin
-        hs.Plugin = function(name)
-            if name ~= 'ACNet' then return get(name) end
+        hs.CrewSupported = function() return true end
+        hs.CrewInventoryRevision = function() return crew_rev or 1 end
+        hs.CrewInventory = function()
+            local sharerRows
+            if crew_legacy then
+                sharerRows = {
+                    { slot = 13, sub = -1, id = 100, icon = 500, count = 1, name = 'Remote sword',
+                      stats = { ac = 15, hp = 30, mana = 60 } },
+                    { slot = 23, sub = 2, id = 101, icon = 501, count = 4, name = 'Remote gem', stats = {} },
+                }
+            else
+                sharerRows = {
+                    { slot = 13, sub = -1, id = 100, icon = 500, count = 1, stackSize = 1,
+                      category = 'weapons', value = 12000, tribute = 300, weight = 45,
+                      reqLevel = 10, recLevel = 0, bagSlots = 0, magic = true,
+                      name = 'Remote sword', augs = 'Shiny aug', stats = { ac = 15, hp = 30, mana = 60 } },
+                    { slot = 23, sub = 2, id = 101, icon = 501, count = 4, stackSize = 20,
+                      category = 'tradeskill', value = 200, tribute = 0, weight = 10,
+                      reqLevel = 0, recLevel = 0, bagSlots = 0, stackable = true,
+                      name = 'Remote gem', augs = '', stats = {} },
+                }
+            end
             return {
-                InventorySupported = function() return true end,
-                InventoryPeers = function() return { sharer = crew_rev or 1, missing = 0 } end,
-                InventoryRows = function(key)
-                    if key == 'sharer' then
-                        return { character = 'Sharer', rows = {
-                            {13, -1, 100, 500, 1, 15, 30, 60, 'Remote sword'},
-                            {23, 2, 101, 501, 4,  0,  0,  0, 'Remote gem'},
-                        } }
-                    end
-                end,
-                InventoryDetails = function(key)
-                    if key == 'sharer' and crew_legacy then
-                        -- a legacy (v1) snapshot, but already in named fields, as the plugin gives it
-                        return { character = 'Sharer', legacy = true, rows = {
-                            { slot = 13, sub = -1, id = 100, icon = 500, count = 1, name = 'Remote sword',
-                              stats = { ac = 15, hp = 30, mana = 60 } },
-                            { slot = 23, sub = 2, id = 101, icon = 501, count = 4, name = 'Remote gem', stats = {} },
-                        } }
-                    end
-                    if key == 'sharer' then
-                        return { character = 'Sharer', legacy = false, rows = {
-                            { slot = 13, sub = -1, id = 100, icon = 500, count = 1, stackSize = 1,
-                              category = 'weapons', value = 12000, tribute = 300, weight = 45,
-                              reqLevel = 10, recLevel = 0, bagSlots = 0, magic = true,
-                              name = 'Remote sword', augs = 'Shiny aug', stats = { ac = 15, hp = 30, mana = 60 } },
-                            { slot = 23, sub = 2, id = 101, icon = 501, count = 4, stackSize = 20,
-                              category = 'tradeskill', value = 200, tribute = 0, weight = 10,
-                              reqLevel = 0, recLevel = 0, bagSlots = 0, stackable = true,
-                              name = 'Remote gem', augs = '', stats = {} },
-                        } }
-                    end
-                end,
+                { key = 'sharer', name = 'Sharer', revision = crew_rev or 1, legacy = crew_legacy == true,
+                  rows = sharerRows },
+                { key = 'missing', name = 'Missing', revision = 0 },
             }
         end
         crew_text = {}

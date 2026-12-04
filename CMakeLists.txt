@@ -655,6 +655,8 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_social.cpp
   src/app/lua_ui_realestate.cpp
   src/app/lua_ui_progress.cpp
+  src/app/lua_ui_crew.cpp
+  src/app/crew_actors.cpp
   src/app/lua_ui_rewards.cpp
   src/app/lua_ui_achievements.cpp
   src/app/lua_ui_group_search.cpp

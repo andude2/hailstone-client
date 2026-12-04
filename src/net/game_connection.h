@@ -2212,6 +2212,7 @@ public:
     // trade, offers it and accepts, then reports a "[CrewTrade] ..." system line and keeps it
     // in crew_trade_result(). Empty when it started, else why not.
     std::string start_crew_trade(const ItemSlot& slot, std::string_view target_name);
+    bool crew_trade_active() const { return crew_trade_.has_value(); }
     const std::string& crew_trade_result() const { return crew_trade_result_; }
 
     // ---- bank (game/bank.h; net/game_connection_bank.cpp) ----

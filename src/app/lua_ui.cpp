@@ -3767,6 +3767,7 @@ void register_spellbook_api(lua_State* L, UiHost& host); // app/lua_ui_spellbook
 void register_abilities_api(lua_State* L, UiHost& host); // app/lua_ui_abilities.cpp
 void register_ability_book_api(lua_State* L, UiHost& host); // app/lua_ui_abilitybook.cpp
 void register_inventory_manager_api(lua_State* L, UiHost& host); // app/lua_ui_inventory_manager.cpp
+void register_crew_api(lua_State* L, UiHost& host); // app/lua_ui_crew.cpp
 void register_item_transfer_api(lua_State* L, UiHost& host); // app/lua_ui_itemdisplay.cpp
 void register_reward_selection_api(lua_State* L, UiHost& host); // app/lua_ui_rewards.cpp
 void register_achievement_api(lua_State* L, UiHost& host); // app/lua_ui_achievements.cpp
@@ -3847,6 +3848,7 @@ void UiApi::register_functions(lua_State* L) {
     register_abilities_api(L, impl_->host);
     register_ability_book_api(L, impl_->host);
     register_inventory_manager_api(L, impl_->host);
+    register_crew_api(L, impl_->host);
     register_item_transfer_api(L, impl_->host);
     register_reward_selection_api(L, impl_->host);
     register_achievement_api(L, impl_->host);

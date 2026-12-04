@@ -13,6 +13,8 @@
 
 #include <lua.hpp>
 
+#include "app/crew_actors.h"
+#include "game/tasks.h"
 #include "mq/actor_value.h"
 #include "mq/lua_mq.h"
 #include "mq_test_world.h"
@@ -623,4 +625,166 @@ TEST_CASE("Actors: the mesh finds the clients by their presence files and carrie
     CHECK_FALSE(fs::exists(folder / (crashed + ".lock")));
     REQUIRE(a->peers().size() == 1);
     CHECK(a->peers()[0].character == "Here");
+}
+
+TEST_CASE("Crew actors: codecs roundtrip and reject truncated or oversized frames") {
+    std::vector<app::CrewTask> tasks;
+    app::CrewTask task;
+    task.id = 101;
+    task.type = game::kTaskTypeQuest;
+    task.duration = 3600;
+    task.left = 1800;
+    task.title = "Trial of Fire";
+    task.objectives.push_back({1, 0, false, false, true, false, 2, 5, "Collect embers", "2/5", "Lavastorm"});
+    tasks.push_back(task);
+
+    const auto t_bytes = app::encode_crew_tasks_payload("Alpha", "Project", "proj", 7, tasks);
+    std::string ch, srv, prof;
+    std::uint32_t rev = 0;
+    std::vector<app::CrewTask> decoded_tasks;
+    REQUIRE(app::decode_crew_tasks_payload(t_bytes, ch, srv, prof, rev, decoded_tasks));
+    CHECK(ch == "Alpha");
+    CHECK(srv == "Project");
+    CHECK(prof == "proj");
+    CHECK(rev == 7);
+    REQUIRE(decoded_tasks.size() == 1);
+    CHECK(decoded_tasks[0].title == "Trial of Fire");
+    REQUIRE(decoded_tasks[0].objectives.size() == 1);
+    CHECK(decoded_tasks[0].objectives[0].optional);
+    CHECK(decoded_tasks[0].objectives[0].count == 2);
+    CHECK_FALSE(app::decode_crew_tasks_payload(std::span<const std::byte>(t_bytes).first(t_bytes.size() - 1), ch, srv,
+                                               prof, rev, decoded_tasks));
+
+    std::vector<app::CrewInventoryItem> items;
+    app::CrewInventoryItem it;
+    it.slot = net::kSlotPrimary;
+    it.id = 555;
+    it.icon = 777;
+    it.ac = 12;
+    it.hp = 40;
+    it.magic = true;
+    it.collectible = true;
+    it.weight_tenths = 35;
+    it.category = "weapons";
+    it.name = "Runed Blade";
+    it.augs = "Ruby Shard";
+    it.stats = {{"ac", 12}, {"hp", 40}, {"ratio", 0.75}};
+    items.push_back(it);
+
+    const auto i_bytes = app::encode_crew_inventory_payload("Alpha", "Project", "proj", 4, items);
+    std::vector<app::CrewInventoryItem> decoded_items;
+    REQUIRE(app::decode_crew_inventory_payload(i_bytes, ch, srv, prof, rev, decoded_items));
+    CHECK(rev == 4);
+    REQUIRE(decoded_items.size() == 1);
+    CHECK(decoded_items[0].name == "Runed Blade");
+    CHECK(decoded_items[0].collectible);
+    CHECK(decoded_items[0].augs == "Ruby Shard");
+    REQUIRE(decoded_items[0].stats.size() == 3);
+    CHECK(decoded_items[0].stats[2].value == doctest::Approx(0.75));
+    CHECK_FALSE(app::decode_crew_inventory_payload(std::span<const std::byte>(i_bytes).first(i_bytes.size() - 1), ch,
+                                                   srv, prof, rev, decoded_items));
+}
+
+TEST_CASE("Crew actors: syncs tasks and inventory between clients, recovers late joiners, and routes trades") {
+    Hub hub;
+    Loop *la = nullptr, *lb = nullptr, *lc = nullptr;
+    auto ba = bus_on(hub, &la, "Alpha");
+    auto bb = bus_on(hub, &lb, "Beta");
+    ba->set_client("acct", "Project", "Alpha");
+    bb->set_client("acct", "Project", "Beta");
+
+    mq_test::World wa("crew_alpha"), wb("crew_beta"), wc("crew_gamma");
+    using Access = net::GameConnectionTestAccess;
+    Access::character(*wa.conn) = "Alpha";
+    Access::character(*wb.conn) = "Beta";
+    Access::character(*wc.conn) = "Gamma";
+
+    {
+        game::Task t;
+        t.task_id = 501;
+        t.type = game::kTaskTypeQuest;
+        t.sequence = 0;
+        t.title = "Clear the Gate";
+        if (game::Task* described = Access::tasks(*wb.conn).describe(t)) {
+            game::TaskElement e;
+            e.activity_id = 1;
+            e.step = 0;
+            e.hidden = false;
+            e.type = 1;
+            e.item_list = "Gnoll Pelts";
+            e.goal_count = 4;
+            e.done_count = 1;
+            described->elements[0] = e;
+        }
+        ++Access::tasks(*wb.conn).revision;
+    }
+    {
+        net::Item sword;
+        sword.id = 8001;
+        sword.icon = 600;
+        sword.name = "Beta Blade";
+        sword.ac = 10;
+        sword.hp = 25;
+        Access::inventory(*wb.conn).put(net::ItemSlot::possessions(net::kSlotPrimary), sword);
+    }
+
+    std::vector<std::string> beta_commands;
+    app::CrewActors::Hooks beta_hooks;
+    beta_hooks.run_command = [&](std::string_view line) {
+        beta_commands.emplace_back(line);
+        return true;
+    };
+    app::CrewActors crew_a(*ba);
+    app::CrewActors crew_b(*bb, beta_hooks);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto pump = [&](std::chrono::steady_clock::time_point now, app::CrewActors* third = nullptr,
+                    net::actors::Bus* third_bus = nullptr, net::GameConnection* third_conn = nullptr) {
+        for (int pass = 0; pass < 4; ++pass) {
+            ba->process();
+            bb->process();
+            if (third_bus) third_bus->process();
+            crew_a.tick(wa.conn.get(), "Project", "proj", now);
+            crew_b.tick(wb.conn.get(), "Project", "proj", now);
+            if (third) third->tick(third_conn, "Project", "proj", now);
+        }
+    };
+
+    pump(t0);
+    auto a_tasks = crew_a.tasks_for("Alpha", "Project", "proj");
+    REQUIRE(a_tasks.size() == 1);
+    CHECK(a_tasks[0].name == "Beta");
+    REQUIRE(a_tasks[0].tasks.size() == 1);
+    CHECK(a_tasks[0].tasks[0].title == "Clear the Gate");
+
+    auto a_inv = crew_a.inventory_for("Alpha", "Project", "proj");
+    REQUIRE(a_inv.size() == 1);
+    CHECK(std::any_of(a_inv[0].rows.begin(), a_inv[0].rows.end(),
+                      [](const app::CrewInventoryItem& row) { return row.name == "Beta Blade"; }));
+
+    // Parked swap view: viewing "Beta" on Alpha's host includes Alpha as a crew peer while filtering out Beta.
+    auto parked_tasks = crew_a.tasks_for("Beta", "Project", "proj");
+    CHECK(parked_tasks.size() == 1);
+    CHECK(parked_tasks[0].name == "Alpha");
+
+    // Late joiner recovers Beta's snapshot via Digest + Request even with no state change on Beta.
+    auto bc = bus_on(hub, &lc, "Gamma");
+    bc->set_client("acct", "Project", "Gamma");
+    app::CrewActors crew_c(*bc);
+    pump(t0 + std::chrono::seconds(3), &crew_c, bc.get(), wc.conn.get());
+    auto c_tasks = crew_c.tasks_for("Gamma", "Project", "proj");
+    CHECK(c_tasks.size() == 2); // Alpha + Beta
+
+    // Trade request routes to Beta over the mesh.
+    CHECK(crew_a.request_trade("Beta", net::kSlotPrimary, -1, 8001, "Alpha", "Beta Blade", "Project", "proj"));
+    pump(t0 + std::chrono::seconds(4), &crew_c, bc.get(), wc.conn.get());
+    REQUIRE(beta_commands.size() == 1);
+    CHECK(beta_commands[0] == "/crewtradeask Beta 13 -1 8001 Alpha Beta Blade");
+
+    // Offline peer is pruned from live results on the next tick.
+    lb->present = false;
+    pump(t0 + std::chrono::seconds(5), &crew_c, bc.get(), wc.conn.get());
+    auto after_drop = crew_a.tasks_for("Alpha", "Project", "proj");
+    REQUIRE(after_drop.size() == 1);
+    CHECK(after_drop[0].name == "Gamma");
 }

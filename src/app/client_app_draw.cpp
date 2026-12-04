@@ -1,6 +1,7 @@
 // ClientApp: Text overlay, nameplates and the Lua UI host glue.
 
 #include "app/client_app_internal.h"
+#include "app/crew_actors.h"
 #include "app/nameplate_layer.h"
 #include "app/nameplate_canvas_context.h"
 #include "app/ui_input.h"
@@ -550,6 +551,24 @@ void ClientApp::update_ui_host() {
     h.scripts = automation_ && !parked_conn_ ? &automation_->scripts() : nullptr;
     h.registry = automation_ ? &automation_->registry() : nullptr;
     if (!h.tlo_context && automation_) h.tlo_context = [this]() -> const mq::Context& { return automation_->context(); };
+    if (!h.crew_supported && automation_) {
+        h.crew_supported = [this] { return automation_ && automation_->crew().supported(); };
+        h.crew_tasks_revision = [this] { return automation_ ? automation_->crew().tasks_revision() : 0u; };
+        h.crew_tasks = [this] {
+            if (!automation_ || !conn_) return std::vector<CrewTaskPeer>{};
+            return automation_->crew().tasks_for(conn_->character_name(), char_view_.server_name, files_profile_);
+        };
+        h.crew_inventory_revision = [this] { return automation_ ? automation_->crew().inventory_revision() : 0u; };
+        h.crew_inventory = [this] {
+            if (!automation_ || !conn_) return std::vector<CrewInventoryPeer>{};
+            return automation_->crew().inventory_for(conn_->character_name(), char_view_.server_name, files_profile_);
+        };
+        h.crew_trade_request = [this](std::string_view owner, int slot, int sub, std::uint32_t item_id,
+                                      std::string_view target, std::string_view item_name) {
+            return automation_ && automation_->crew().request_trade(owner, slot, sub, item_id, target, item_name,
+                                                                    char_view_.server_name, files_profile_);
+        };
+    }
     h.in_game = screen_ == Screen::InGame && player_ready_ && conn_;
     h.ui_ready = h.in_game || screen_ == Screen::Characters;
     h.game_state = h.in_game ? 5 : screen_ == Screen::Characters ? 1 : screen_ == Screen::Create ? 2 : 0;
