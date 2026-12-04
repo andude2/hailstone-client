@@ -2164,6 +2164,38 @@ print('loop heap stable')
     CHECK(h.printed_line("loop heap stable"));
 }
 
+TEST_CASE("MQ Lua: uncollected spawn scans stay bounded without manual GC") {
+    Host h;
+    for (std::uint32_t id = 100; id < 600; ++id)
+        h.world.add(id, "a_mob" + std::to_string(id), true, 10, {0, 0, 0});
+    // Without collectgarbage('collect'), TLO handles that held __gc used to inflate incremental GC pause thresholds
+    // until emergency GC refused to finalize them and the script failed at the 256 MB limit around ~2500 scans.
+    h.write("auto_gc_heap.lua", R"lua(
+local mq = require('mq')
+local peak = 0
+for iter = 1, 3000 do
+    for _, s in ipairs(mq.getAllSpawns()) do
+        if s.Type() == 'NPC' then
+            local _ = (s.Name() or ''):lower():gsub('_', ' ')
+            local __ = (s.CleanName() or ''):lower():gsub('_', ' ')
+        end
+    end
+    local _ = mq.TLO.Me.Inventory('charm').Name()
+    local kb = collectgarbage('count')
+    if kb > peak then peak = kb end
+    if iter % 50 == 0 then mq.delay(1) end
+end
+print(string.format('auto gc peak %.0f', peak))
+assert(peak < 4096, string.format('auto gc heap grew to %.0f KB', peak))
+print('auto gc heap stable')
+)lua");
+    REQUIRE(h.scripts->run("auto_gc_heap", {}));
+    for (int i = 0; i < 10000 && h.scripts->running("auto_gc_heap"); ++i) h.pulses(1, 1);
+    for (const auto& line : h.printed)
+        if (line.starts_with("auto gc peak")) MESSAGE(line);
+    CHECK(h.printed_line("auto gc heap stable"));
+}
+
 TEST_CASE("MQ Lua: a window that destroys itself and fails names itself; the others still draw") {
     ImGuiFrame frame;
     Host h;

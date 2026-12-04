@@ -253,7 +253,7 @@ struct Automation::Impl {
             cfg_from_select = false;
             cfg_now.emplace_back("InGame");
             if (net::GameConnection* c = conn()) {
-                const std::string server = env.server_name ? env.server_name() : std::string();
+                const std::string server = server_name();
                 if (!server.empty() && !c->character_name().empty())
                     cfg_now.push_back(server + "_" + c->character_name());
                 if (c->profile()) cfg_now.push_back(game::stock_class_name(c->profile()->class_));
@@ -578,7 +578,7 @@ void Automation::frame() {
     m.hooks.pulse();
     // Who this client is to the others' scripts (MQ's GetClientIdentification: login name, server, character).
     m.actors->set_client(m.env.account_name ? m.env.account_name() : std::string(),
-                         m.env.server_name ? m.env.server_name() : std::string(),
+                         m.server_name(),
                          connection ? connection->character_name() : std::string());
     m.scripts->pulse();
     m.check_dependencies();

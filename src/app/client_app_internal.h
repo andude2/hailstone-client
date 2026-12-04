@@ -534,12 +534,21 @@ public:
         aenv.profile_name = [this] { return server_profile_.name; };
         // The .cfg files' server and character layers (app/autoexec.h): the folders the character's files use.
         aenv.server_dir = [this]() -> std::filesystem::path {
-            if (server_profile_.id.empty() && char_view_.server_name.empty()) return {};
-            return profile_dir(files_profile(), login_view_.servers_dir);
+            const std::string& server = parked_conn_ ? parked_server_name_ : char_view_.server_name;
+            if (server_profile_.id.empty() && server.empty()) return {};
+            const std::string profile = parked_conn_ && !parked_files_profile_.empty() ? parked_files_profile_
+                                        : parked_conn_ ? transient_profile_id(server, server_profile_.host, server_profile_.port)
+                                                       : files_profile();
+            return profile_dir(profile, login_view_.servers_dir);
         };
         aenv.character_dir = [this]() -> std::filesystem::path {
-            if (!conn_ || conn_->character_name().empty() || char_view_.server_name.empty()) return {};
-            return character_files(files_profile(), char_view_.server_name, conn_->character_name()).dir;
+            const net::GameConnection* c = parked_conn_ ? parked_conn_.get() : conn_.get();
+            const std::string& server = parked_conn_ ? parked_server_name_ : char_view_.server_name;
+            if (!c || c->character_name().empty() || server.empty()) return {};
+            const std::string profile = parked_conn_ && !parked_files_profile_.empty() ? parked_files_profile_
+                                        : parked_conn_ ? transient_profile_id(server, server_profile_.host, server_profile_.port)
+                                                       : files_profile();
+            return character_files(profile, server, c->character_name()).dir;
         };
         aenv.window_open = [this](std::string_view w) { return !parked_conn_ && ui_api_ && ui_api_->window_shown(w); };
         // Window.Child's reads, DoOpen / DoClose and the click methods (mq::Context): UiApi's windows are state
