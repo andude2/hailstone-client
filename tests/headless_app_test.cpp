@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "net/game_connection.h"
 #include "net/login.h"
+#include "platform/process.h"
 #include "plugin/hooks.h"
 #include "scratch_dir.h"
 
@@ -305,6 +306,29 @@ TEST_CASE("headless: format_crew_file round-trips and clear_stale_drive_files re
     app::clear_stale_drive_files(run_dir);
     CHECK_FALSE(std::filesystem::exists(run_dir / "drive-Okhealz.txt"));
     CHECK(std::filesystem::exists(run_dir / "keep.txt"));
+
+    // list_live_drive_files drops unlocked stale drive-*.txt files and keeps only ones with a held lock.
+    const auto stale_path = run_dir / "drive-Stale.txt";
+    std::ofstream(stale_path) << "endpoint=127.0.0.1:50001\ntoken=abc\ncharacter=Stale\nprofile=eqemulator\n";
+    const auto live_path = run_dir / "drive-Live.txt";
+    platform::HeldLock live_lock;
+    std::string lock_err;
+    REQUIRE(live_lock.take(app::drive_lock_path(live_path), lock_err));
+    std::ofstream(live_path) << "endpoint=127.0.0.1:50002\ntoken=xyz\ncharacter=Live\nprofile=eqemulator\ncontrol=1\n";
+
+    app::clear_stale_drive_files(run_dir);
+    CHECK_FALSE(std::filesystem::exists(stale_path));
+    CHECK(std::filesystem::exists(live_path));
+
+    const auto live = app::list_live_drive_files(run_dir);
+    REQUIRE(live.size() == 1);
+    CHECK(live[0].info.character == "Live");
+    CHECK(live[0].info.control);
+    CHECK(live[0].path == live_path);
+
+    live_lock.release();
+    CHECK(app::list_live_drive_files(run_dir).empty());
+    CHECK_FALSE(std::filesystem::exists(live_path));
 }
 
 TEST_CASE("headless: seed_headless_imgui_ini migrates legacy file, seeds from GUI once, and keeps existing") {

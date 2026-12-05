@@ -1,6 +1,7 @@
 // ClientApp: the main loop, and run_client.
 
 #include "app/client_app_internal.h"
+#include "app/headless_app.h"
 #include "app/ui_visibility.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
@@ -2026,23 +2027,9 @@ void ClientApp::release_observe() {
 void ClientApp::refresh_crew_entries() {
     crew_entries_.clear();
     crew_entry_paths_.clear();
-    std::vector<std::pair<DriveObserveFile, std::filesystem::path>> found;
-    std::error_code ec;
-    const auto dir = platform::data_dir() / "run";
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec)) continue;
-        const std::string name = it->path().filename().string();
-        if (!name.starts_with("drive-") || it->path().extension() != ".txt") continue;
-        std::string error;
-        auto file = read_drive_observe_file(it->path(), error);
-        if (!file) continue;
-        found.emplace_back(std::move(*file), it->path());
-    }
-    std::sort(found.begin(), found.end(),
-              [](const auto& a, const auto& b) { return a.first.character < b.first.character; });
-    for (auto& entry : found) {
-        crew_entries_.push_back(std::move(entry.first));
-        crew_entry_paths_.push_back(std::move(entry.second));
+    for (auto& entry : list_live_drive_files(platform::data_dir() / "run")) {
+        crew_entries_.push_back(std::move(entry.info));
+        crew_entry_paths_.push_back(std::move(entry.path));
     }
     crew_entries_at_ = Clock::now();
 }

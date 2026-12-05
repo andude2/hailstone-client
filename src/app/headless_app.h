@@ -27,6 +27,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/drive_client.h"
 #include "core/server_profile.h"
 #include "net/login.h"
 
@@ -160,6 +161,18 @@ CrewFile parse_crew_file(std::string_view text);
 std::string crew_select_members(CrewFile& crew, const std::vector<std::string>& only);
 std::string format_crew_file(const CrewFile& crew);
 std::filesystem::path crew_drive_dir(const CrewFile& crew, const std::filesystem::path& data_dir);
+inline std::filesystem::path drive_lock_path(const std::filesystem::path& drive_file) {
+    std::filesystem::path lock = drive_file;
+    lock += ".lock";
+    return lock;
+}
+struct LiveDriveFile {
+    DriveObserveFile info;
+    std::filesystem::path path;
+};
+// Live drive-*.txt files in `drive_dir` whose companion lock file is held by a running process; stale unlocked files
+// left by crashed/killed processes are removed.
+std::vector<LiveDriveFile> list_live_drive_files(const std::filesystem::path& drive_dir);
 void clear_stale_drive_files(const std::filesystem::path& drive_dir);
 // Prepares a character's headless ImGui layout file (`ini`): creates its parent folder, migrates any legacy root
 // `legacy_ini` if `ini` does not exist yet, or otherwise seeds `ini` once from the GUI's `gui_ini`.

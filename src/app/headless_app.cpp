@@ -58,6 +58,7 @@
 #include "platform/credentials.h"
 #include "platform/paths.h"
 #include "platform/private_file.h"
+#include "platform/process.h"
 #include "ui/imgui_layer.h"
 #include "ui/remote_imgui.h"
 #include "ui/spell_windows.h"
@@ -337,18 +338,23 @@ private:
             }
         }
         ImFont* loaded = nullptr;
+        const std::filesystem::path fonts_dir = platform::fonts_dir();
         if (!found.empty()) {
             const std::u8string u8 = found.u8string();
             const std::string utf8_path(reinterpret_cast<const char*>(u8.data()), u8.size());
-            loaded = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), std::round(15.0f * scale_), &cfg);
+            const float font_px = std::round(15.0f * scale_);
+            loaded = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &cfg);
+            if (loaded) ui::detail::merge_icons(*io.Fonts, fonts_dir, font_px);
         }
         if (!loaded || !ui::detail::build_ui_font_atlas(*io.Fonts)) {
             io.Fonts->Clear();
             ImFontConfig def = cfg;
             def.SizePixels = std::round(13.0f * scale_);
             io.Fonts->AddFontDefault(&def);
+            ui::detail::merge_icons(*io.Fonts, fonts_dir, def.SizePixels);
             ui::detail::build_ui_font_atlas(*io.Fonts);
         }
+        ui::detail::add_bundled_fonts(*io.Fonts, fonts_dir, scale_);
     }
 
     static void send_texture_rect(DriveObserveServer& observe, const ImTextureData* tex, std::uint16_t rx,
@@ -613,16 +619,51 @@ std::filesystem::path crew_drive_dir(const CrewFile& crew, const std::filesystem
     return drive_dir;
 }
 
+std::vector<LiveDriveFile> list_live_drive_files(const std::filesystem::path& drive_dir) {
+    std::vector<LiveDriveFile> found;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(drive_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::filesystem::path& p = it->path();
+        const std::string name = p.filename().string();
+        if (!name.starts_with("drive-") || p.extension() != ".txt") continue;
+        const std::filesystem::path lock = drive_lock_path(p);
+        if (!platform::lock_file_held(lock)) {
+            std::error_code rm_ec;
+            std::filesystem::remove(p, rm_ec);
+            std::filesystem::remove(lock, rm_ec);
+            continue;
+        }
+        std::string error;
+        if (auto file = read_drive_observe_file(p, error)) found.push_back({std::move(*file), p});
+    }
+    std::sort(found.begin(), found.end(),
+              [](const LiveDriveFile& a, const LiveDriveFile& b) { return a.info.character < b.info.character; });
+    return found;
+}
+
 void clear_stale_drive_files(const std::filesystem::path& drive_dir) {
     std::error_code ec;
     std::filesystem::create_directories(drive_dir, ec);
     if (ec) return;
+    std::vector<std::filesystem::path> entries;
     for (const auto& entry : std::filesystem::directory_iterator(drive_dir, ec)) {
-        if (ec || !entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
+        if (!ec && entry.is_regular_file(ec)) entries.push_back(entry.path());
+    }
+    for (const auto& path : entries) {
+        const std::string name = path.filename().string();
         if (name.starts_with("drive-") && name.ends_with(".txt")) {
-            std::error_code rm_ec;
-            std::filesystem::remove(entry.path(), rm_ec);
+            const std::filesystem::path lock = drive_lock_path(path);
+            if (!platform::lock_file_held(lock)) {
+                std::error_code rm_ec;
+                std::filesystem::remove(path, rm_ec);
+                std::filesystem::remove(lock, rm_ec);
+            }
+        } else if (name.starts_with("drive-") && name.ends_with(".txt.lock")) {
+            if (!platform::lock_file_held(path)) {
+                std::error_code rm_ec;
+                std::filesystem::remove(path, rm_ec);
+            }
         }
     }
 }
@@ -1485,6 +1526,17 @@ int run_headless(HeadlessOptions options) {
     });
     conn->set_teleport_handler([&teleport_b](const game::TeleportBArgs& a) { teleport_b(a); });
     Clock::time_point in_zone_at{}, last_status{}, last_observe_state{}, human_drive_until{}, last_remote_imgui{};
+    struct DriveFileGuard {
+        platform::HeldLock lock;
+        std::filesystem::path path;
+        ~DriveFileGuard() {
+            if (!path.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(path, ec);
+            }
+            lock.release();
+        }
+    } drive_file_guard;
     bool drive_file_written = false, drive_file_failed = false;
     bool viewer_was_connected = false;
     std::uint64_t last_viewer_gen = 0;
@@ -1686,14 +1738,26 @@ int run_headless(HeadlessOptions options) {
                                          "game_dir=" + options.game_dir + "\n" +
                                          "interactive=" + ((options.drive_interact || options.drive_control) ? "1\n" : "0\n") +
                                          "control=" + (options.drive_control ? "1\n" : "0\n");
-                if (platform::write_private_file(options.drive_file, text)) {
-                    drive_file_written = true;
-                    log::info("headless: drive {} file {} written",
-                              options.drive_control ? "control" : "observe", options.drive_file);
-                } else {
+                const std::filesystem::path drive_path(options.drive_file);
+                const std::filesystem::path lock_path = drive_lock_path(drive_path);
+                std::string lock_err;
+                if (!drive_file_guard.lock.take(lock_path, lock_err)) {
                     drive_file_failed = true;
-                    log::error("headless: --drive-file {} could not be written (it must not exist yet)",
-                               options.drive_file);
+                    log::error("headless: --drive-file {} is held by another process: {}", options.drive_file,
+                               lock_err);
+                } else {
+                    std::error_code rm_ec;
+                    std::filesystem::remove(drive_path, rm_ec);
+                    if (platform::write_private_file(drive_path, text)) {
+                        drive_file_guard.path = drive_path;
+                        drive_file_written = true;
+                        log::info("headless: drive {} file {} written",
+                                  options.drive_control ? "control" : "observe", options.drive_file);
+                    } else {
+                        drive_file_guard.lock.release();
+                        drive_file_failed = true;
+                        log::error("headless: --drive-file {} could not be written", options.drive_file);
+                    }
                 }
             }
             if (observe->needs_snapshot()) {
