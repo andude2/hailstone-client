@@ -65,6 +65,8 @@ enum class DriveActionKind : std::uint8_t {
     AASetPercent = 42,
     DestroyHeld = 43,
     AbandonTask = 44,
+    SendParcelMoney = 45,
+    DyeArmor = 46,
 };
 
 struct DriveAction {
@@ -76,7 +78,10 @@ struct DriveAction {
     std::uint64_t inventory_revision = 0;
     std::uint64_t dialog = 0;
     std::string item_serial;
-    std::string text; // Command line for DriveActionKind::Command
+    std::string text; // Command line for DriveActionKind::Command; recipient for SendParcelMoney
+    std::string note; // Note for DriveActionKind::SendParcelMoney
+    std::array<std::uint32_t, 4> coins{};
+    std::array<std::optional<std::uint32_t>, 7> dye_colors{};
 };
 
 // Human movement pose sent from the GUI while actively steering a headless character (Option 3: headless remains

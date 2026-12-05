@@ -885,6 +885,14 @@ bool GameConnection::apply_drive_action(const DriveAction& action, bool full_con
         case DriveActionKind::Hail:
             hail();
             return true;
+        case DriveActionKind::SendParcelMoney:
+            (void)send_parcel_money(action.coins, action.text, action.note);
+            return true;
+        case DriveActionKind::DyeArmor: {
+            static_assert(std::tuple_size_v<ArmorDye> == std::tuple_size_v<decltype(action.dye_colors)>);
+            (void)dye_armor(action.dye_colors);
+            return true;
+        }
         default:
             break;
         }
@@ -2034,7 +2042,13 @@ bool GameConnection::dye_armor(const ArmorDye& colors) {
         changes[slot] = tints[slot];
         ++needed;
     }
-    if (needed == 0 || needed > prismatic_dye_count() || !send_zone(encode_dye(tints))) return false;
+    if (needed == 0 || needed > prismatic_dye_count()) return false;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::DyeArmor, .dye_colors = colors})) {
+        constexpr std::int64_t kDyeReplyWaitMs = 5000;
+        pending_armor_dye_ = PendingArmorDye{changes, session_now_ms() + kDyeReplyWaitMs};
+        return true;
+    }
+    if (!send_zone(encode_dye(tints))) return false;
 
     // A refusal can end the request without a reply. Already accepted slots still get their wear changes.
     constexpr std::int64_t kDyeReplyWaitMs = 5000;

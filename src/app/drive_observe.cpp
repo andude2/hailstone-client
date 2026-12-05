@@ -114,6 +114,16 @@ std::vector<std::byte> encode_drive_action(const net::DriveAction& action) {
         const std::string_view text =
             action.text.size() > kMaxCommandLen ? std::string_view(action.text).substr(0, kMaxCommandLen) : action.text;
         put_string(w, text);
+    } else if (action.kind == net::DriveActionKind::SendParcelMoney) {
+        for (const std::uint32_t c : action.coins) w.le(c);
+        const std::string_view to =
+            action.text.size() > kMaxCommandLen ? std::string_view(action.text).substr(0, kMaxCommandLen) : action.text;
+        const std::string_view note =
+            action.note.size() > kMaxCommandLen ? std::string_view(action.note).substr(0, kMaxCommandLen) : action.note;
+        put_string(w, to);
+        put_string(w, note);
+    } else if (action.kind == net::DriveActionKind::DyeArmor) {
+        for (const auto& color : action.dye_colors) w.le(color ? (*color & 0xffffffu) : 0xffffffffu);
     }
     return w.take();
 }
@@ -131,8 +141,19 @@ std::optional<net::DriveAction> decode_drive_action(std::span<const std::byte> b
         action.inventory_revision = r.le<std::uint64_t>();
         action.dialog = r.le<std::uint64_t>();
         action.item_serial = r.fixed_string(17);
-        if (action.kind > net::DriveActionKind::AbandonTask) return std::nullopt;
-        if (action.kind == net::DriveActionKind::Command) action.text = get_string(r, kMaxCommandLen);
+        if (action.kind > net::DriveActionKind::DyeArmor) return std::nullopt;
+        if (action.kind == net::DriveActionKind::Command) {
+            action.text = get_string(r, kMaxCommandLen);
+        } else if (action.kind == net::DriveActionKind::SendParcelMoney) {
+            for (std::uint32_t& c : action.coins) c = r.le<std::uint32_t>();
+            action.text = get_string(r, kMaxCommandLen);
+            action.note = get_string(r, kMaxCommandLen);
+        } else if (action.kind == net::DriveActionKind::DyeArmor) {
+            for (auto& color : action.dye_colors) {
+                const std::uint32_t v = r.le<std::uint32_t>();
+                if (v != 0xffffffffu) color = v & 0xffffffu;
+            }
+        }
         if (!r.empty()) return std::nullopt;
         return action;
     } catch (const std::out_of_range&) {

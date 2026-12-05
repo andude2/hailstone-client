@@ -414,6 +414,7 @@ bool drive_forward_allowed(const AppPacket& packet, bool world) {
     case Op::ShopPlayerBuy:
     case Op::ShopPlayerSell:
     case Op::ShopEnd:
+    case Op::Dye:
         return false;
     default:
         return true;

@@ -206,6 +206,7 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopPlayerBuy), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopPlayerSell), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopEnd), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::Dye), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::SendLoginInfo), {}), true));
     CHECK(drive_forward_allowed(AppPacket(to_wire(Op::AAAction), {}), false));
 
@@ -237,6 +238,33 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
         CHECK(out->inventory_revision == 11);
         CHECK(out->dialog == 9);
     }
+
+    DriveAction parcel_money;
+    parcel_money.kind = DriveActionKind::SendParcelMoney;
+    parcel_money.coins = {1, 2, 3, 4};
+    parcel_money.text = "Recipient";
+    parcel_money.note = "For repairs";
+    parcel_money.zone_generation = 4;
+    auto parcel_out = app::decode_drive_action(app::encode_drive_action(parcel_money));
+    REQUIRE(parcel_out);
+    CHECK(parcel_out->kind == DriveActionKind::SendParcelMoney);
+    CHECK(parcel_out->coins == std::array<std::uint32_t, 4>{1, 2, 3, 4});
+    CHECK(parcel_out->text == "Recipient");
+    CHECK(parcel_out->note == "For repairs");
+    CHECK(parcel_out->zone_generation == 4);
+
+    DriveAction dye;
+    dye.kind = DriveActionKind::DyeArmor;
+    dye.dye_colors[0] = 0x112233u;
+    dye.dye_colors[4] = 0x445566u;
+    dye.zone_generation = 6;
+    auto dye_out = app::decode_drive_action(app::encode_drive_action(dye));
+    REQUIRE(dye_out);
+    CHECK(dye_out->kind == DriveActionKind::DyeArmor);
+    CHECK(dye_out->dye_colors[0] == 0x112233u);
+    CHECK_FALSE(dye_out->dye_colors[1].has_value());
+    CHECK(dye_out->dye_colors[4] == 0x445566u);
+    CHECK(dye_out->zone_generation == 6);
 
     app::DriveForwardedPacket fwd{AppPacket(to_wire(Op::AAAction), {std::byte{1}, std::byte{2}}), true, false};
     auto fwd_out = app::decode_drive_forward(app::encode_drive_forward(fwd));

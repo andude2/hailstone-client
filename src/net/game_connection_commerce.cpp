@@ -343,6 +343,19 @@ std::string GameConnection::send_parcel_money(const std::array<std::uint32_t, 4>
     }
     if (copper == 0) return "Put in some money to send.";
     if (copper > 0x7fffffffu) return "That is too much to send at once.";
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::SendParcelMoney,
+                                         .text = to,
+                                         .note = note,
+                                         .coins = coins})) {
+        for (std::size_t i = 0; i < coins.size(); ++i) {
+            const int type = 3 - static_cast<int>(i);
+            *coin_pile(kCoinInventory, type) -= coins[i];
+        }
+        merchant_->parcel_sending = true;
+        merchant_->parcel_send_ms = now_ms();
+        merchant_->parcel_coin = -1;
+        return {};
+    }
     ParcelSend s;
     s.npc_id = merchant_->npc_id;
     s.quantity = static_cast<std::uint32_t>(copper);

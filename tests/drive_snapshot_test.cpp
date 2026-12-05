@@ -927,4 +927,79 @@ TEST_CASE("drive snapshot: NPC give, trade state sync, and merchant open work on
     mirror.close_merchant();
     CHECK(relayed.back().kind == DriveActionKind::CloseMerchant);
     CHECK_FALSE(mirror.merchant().has_value());
+
+    // Armor dyeing in control mode relays DyeArmor so headless sets pending_armor_dye_ and updates its profile tint.
+    Item helm;
+    helm.id = 7001;
+    helm.name = "Plate Helm";
+    helm.serial = "helm1";
+    helm.item_class = 0;
+    helm.slot = ItemSlot::possessions(kSlotHead);
+    helm.equip_slots = (1u << kSlotHead);
+    Item vial;
+    vial.id = kPrismaticDye;
+    vial.name = "Vial of Prismatic Dye";
+    vial.serial = "vial1";
+    vial.item_class = 0;
+    vial.slot = ItemSlot::possessions(kSlotGeneral1);
+    vial.max_stack = 20;
+    vial.stack_count = 2;
+    ItemPacket helm_pkt;
+    helm_pkt.type = kItemPacketCharInventory;
+    helm_pkt.item = helm;
+    ItemPacket vial_pkt;
+    vial_pkt.type = kItemPacketCharInventory;
+    vial_pkt.item = vial;
+    source.receive_zone_packet_for_test(encode_item_packet(false, helm_pkt));
+    source.receive_zone_packet_for_test(encode_item_packet(false, vial_pkt));
+    sync_mirror();
+
+    GameConnection::ArmorDye colors{};
+    colors[0] = 0x123456u;
+    const std::size_t dye_before = MockEqServer::count(server.zone_log, Op::Dye);
+    CHECK(mirror.dye_armor(colors));
+    REQUIRE(relayed.back().kind == DriveActionKind::DyeArmor);
+    CHECK(relayed.back().dye_colors[0] == 0x123456u);
+    CHECK(mirror.armor_dye_pending());
+    CHECK(MockEqServer::count(server.zone_log, Op::Dye) == dye_before);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.armor_dye_pending());
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::Dye) == dye_before + 1; }));
+    const AppPacket dye_ok(to_wire(Op::Dye), {});
+    source.receive_zone_packet_for_test(dye_ok);
+    mirror.receive_zone_packet_for_test(dye_ok);
+    CHECK_FALSE(source.armor_dye_pending());
+    CHECK_FALSE(mirror.armor_dye_pending());
+    REQUIRE(source.armor_dye_slot(0).has_value());
+    CHECK(source.armor_dye_slot(0)->saved_rgb == 0x123456u);
+
+    // Sending money by parcel in control mode relays SendParcelMoney so headless stages MoveCoin and sends ShopSendParcel.
+    const AppPacket purse = encode_money_update(Coins{10, 20, 30, 40});
+    source.receive_zone_packet_for_test(purse);
+    mirror.receive_zone_packet_for_test(purse);
+    shop_open.tab_display = 4;
+    source.receive_zone_packet_for_test(encode(shop_open));
+    mirror.receive_zone_packet_for_test(encode(shop_open));
+    const std::size_t move_coin_before = MockEqServer::count(server.zone_log, Op::MoveCoin);
+    const std::size_t parcel_before = MockEqServer::count(server.zone_log, Op::ShopSendParcel);
+    CHECK(mirror.send_parcel_money({2, 3, 4, 5}, "Recipient", "Coin note").empty());
+    REQUIRE(relayed.back().kind == DriveActionKind::SendParcelMoney);
+    CHECK(relayed.back().coins == std::array<std::uint32_t, 4>{2, 3, 4, 5});
+    CHECK(relayed.back().text == "Recipient");
+    CHECK(relayed.back().note == "Coin note");
+    CHECK(mirror.coins().platinum == 8u);
+    CHECK(mirror.coins().gold == 17u);
+    CHECK(mirror.coins().silver == 26u);
+    CHECK(mirror.coins().copper == 35u);
+    CHECK(MockEqServer::count(server.zone_log, Op::MoveCoin) == move_coin_before);
+    CHECK(MockEqServer::count(server.zone_log, Op::ShopSendParcel) == parcel_before);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.coins().platinum == 8u);
+    CHECK(source.coins().gold == 17u);
+    CHECK(source.coins().silver == 26u);
+    CHECK(source.coins().copper == 35u);
+    REQUIRE(pump(step, [&] {
+        return MockEqServer::count(server.zone_log, Op::MoveCoin) == move_coin_before + 4 &&
+               MockEqServer::count(server.zone_log, Op::ShopSendParcel) == parcel_before + 1;
+    }));
 }
