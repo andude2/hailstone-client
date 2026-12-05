@@ -102,6 +102,9 @@ inline constexpr std::size_t kParcelRetrieveSize = 16;
 AppPacket encode(const ParcelRetrieve& v);
 std::optional<ParcelRetrieve> decode_parcel_retrieve(const AppPacket& p);
 
+enum class ParcelStatus : std::uint32_t { None = 0, Waiting = 1, OverLimit = 2 };
+std::optional<ParcelStatus> decode_parcel_status(const AppPacket& p);
+
 // OP_ShopSendParcel (client → zone, 224 bytes, rof2_structs.h Parcel_Struct; MerchantMailPageHandler_RequestPutItem
 // @0x6f6a30 sends it): the merchant, the item's TypelessInventorySlot (slot -1 for money), the count (money: the
 // copper value of the coin moved to the trade location first), money_flag (0 an item, 1 money), the recipient and

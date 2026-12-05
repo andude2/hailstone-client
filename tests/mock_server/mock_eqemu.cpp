@@ -321,6 +321,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
         break;
     }
     case login_op::PlayEverquestRequest: {
+        ++play_requests;
         std::uint32_t id = 0;
         if (p.data.size() >= 14) {
             ByteReader r(p.data);
@@ -337,6 +338,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
     }
     case login_op::KickPlayer: {
         ++kick_requests;
+        kick_request_size = p.data.size();
         if (!config.kick_reply) break;
         bool ok = *config.kick_reply == login_error::NoError;
         if (ok) config.play_error = 0;

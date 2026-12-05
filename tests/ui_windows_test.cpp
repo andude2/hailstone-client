@@ -557,6 +557,106 @@ TEST_CASE("Raid member menus: clicked identities, grouped and ungrouped rows, an
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Parcel HUD: both packs show the current parcel status and ignore invalid updates") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("ui_windows_parcel_status");
+        GameDir game(scratch.path());
+        Harness t(game);
+        net::PlayerProfile profile;
+        profile.name = "Gennro";
+        t.conn.set_profile_for_test(profile);
+        t.api->show("PlayerWindow", true);
+
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1600, 900);
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        ui::lua::LuaUi lua(source, scratch.path() / "pack.txt");
+        lua.set_entry_scripts({pack == "modern" ? "player.lua" : "hud.lua"});
+        lua.add_ui_api([&](lua_State* state) {
+            t.api->register_functions(state);
+            lua_pushcfunction(state, [](lua_State* L) { lua_pushboolean(L, true); return 1; });
+            lua_setfield(state, -2, "InGame");
+            lua_pushcfunction(state, [](lua_State* L) {
+                const std::string_view name = luaL_checkstring(L, 1);
+                lua_getglobal(L, "parcelWithArt");
+                const bool with_art = lua_toboolean(L, -1) != 0;
+                lua_pop(L, 1);
+                if (!with_art || (name != "A_ParcelsIcon" && name != "A_ParcelsOverLimitIcon")) {
+                    lua_pushnil(L);
+                    return 1;
+                }
+                lua_pushvalue(L, 1);
+                lua_setglobal(L, "parcelAnimation");
+                static int fixture_texture;
+                lua_pushlightuserdata(L, &fixture_texture);
+                lua_pushvalue(L, -1);
+                lua_setglobal(L, "parcelTexture");
+                for (int uv : {0, 0, 1, 1}) lua_pushinteger(L, uv);
+                lua_pushinteger(L, 25);
+                lua_pushinteger(L, 15);
+                return 7;
+            });
+            lua_setfield(state, -2, "UiAnimation");
+            hailstone::test::sync_ui_api_aliases(state);
+        });
+        REQUIRE(lua.run_for_test("", R"lua(
+          local draw, image = ui.DrawText, ui.DrawImage
+          ui.DrawText = function(x, y, r, g, b, a, value, ...)
+            if value == 'Parcels waiting' or value == 'Parcel limit exceeded' then parcelText = value end
+            return draw(x, y, r, g, b, a, value, ...)
+          end
+          ui.DrawImage = function(texture, x0, y0, x1, y1, ...)
+            if texture == parcelTexture then
+              parcelSprite = parcelAnimation
+              parcelAspect = (x1 - x0) / (y1 - y0)
+              return
+            end
+            return image(texture, x0, y0, x1, y1, ...)
+          end
+          return true
+        )lua") == "true");
+
+        const auto show = [&](std::string_view text, bool waiting, bool over_limit, std::string_view sprite = {}) {
+            CHECK(t.api->child_shown("PlayerWindow", "PW_ParcelsIcon") == waiting);
+            CHECK(t.api->child_shown("PlayerWindow", "PW_ParcelsOverLimitIcon") == over_limit);
+            REQUIRE(lua.run_for_test("", "parcelText, parcelSprite, parcelAspect = '', '', 0; return true") == "true");
+            io.DeltaTime = 1.0f / 60.0f;
+            t.api->begin_frame();
+            ImGui::NewFrame();
+            lua.frame();
+            ImGui::Render();
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            CHECK(lua.run_for_test("", "return parcelText") == text);
+            CHECK(lua.run_for_test("", "return parcelSprite") == sprite);
+            if (!sprite.empty())
+                CHECK(lua.run_for_test("", "return math.abs(parcelAspect - 25/15) < 0.01") == "true");
+        };
+        const auto wire = net::to_wire(net::Op::ShopParcelIcon);
+        const auto update = [&](std::uint32_t status) {
+            ByteWriter w;
+            w.le(status);
+            t.conn.receive_zone_packet_for_test(net::AppPacket(wire, w.take()));
+        };
+        show("", false, false);
+        update(1);
+        show("Parcels waiting", true, false);
+        t.conn.receive_zone_packet_for_test(net::AppPacket(wire, {std::byte{0}}));
+        update(7);
+        show("Parcels waiting", true, false);
+        REQUIRE(lua.run_for_test("", "parcelWithArt = true; return true") == "true");
+        show("", true, false, "A_ParcelsIcon");
+        update(2);
+        show("", false, true, "A_ParcelsOverLimitIcon");
+        REQUIRE(lua.run_for_test("", "parcelWithArt = false; return true") == "true");
+        show("Parcel limit exceeded", false, true);
+        update(0);
+        show("", false, false);
+    }
+}
+
 TEST_CASE("Group role icons: player and member flags follow confirmed assignments and disband") {
     test::ScratchDir game_scratch("ui_windows_group_role_icons");
     GameDir game(game_scratch.path());

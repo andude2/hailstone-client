@@ -431,6 +431,10 @@ void SpellParticles::update(net::GameConnection& conn, std::span<const net::Spel
     stop_gone_actors(conn);
     update_blood(conn, actors);
     for (const auto& cue : cues) {
+        if (cue.spawn_visual_incarnation) {
+            const auto at = conn.world().spawns.find(cue.target);
+            if (at == conn.world().spawns.end() || at->second.incarnation != cue.spawn_visual_incarnation) continue;
+        }
         Held h{clock_ + cue.delay, cue.stage, cue.caster, cue.target, cue.spell, cue.source, cue.duration_ms};
         if (cue.delay > 0.0) held_.push_back(h);
         else play(conn, h, actors);

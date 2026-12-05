@@ -227,7 +227,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             }
         }
         plate.lines.resize(line_count);
-        plate.color = s.is_corpse ? IM_COL32(170, 170, 170, 255) : s.is_npc ? IM_COL32(255, 220, 120, 255) : IM_COL32(140, 190, 255, 255);
+        const bool npc_colour = s.is_npc || s.npc_name;
+        plate.color = s.is_corpse ? IM_COL32(170, 170, 170, 255)
+                    : npc_colour ? IM_COL32(255, 220, 120, 255) : IM_COL32(140, 190, 255, 255);
         // Hailstone (option con_name_colour, a deliberate difference; docs/graphics.md "Name plates"): an NPC's name takes
         // its consider colour, as the target plate below does. Off: this client's yellow (neither is the original's tint).
         if (auto rgb = game::npc_name_colour(s, conn_->player_status().level, conn_->pvp_rules(), con_name_colour_))
@@ -236,7 +238,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (auto rgb = game::mercenary_name_colour(s))
             plate.color = IM_COL32((*rgb >> 16) & 0xff, (*rgb >> 8) & 0xff, *rgb & 0xff, 255);
         if (plate.target) {
-            const std::uint32_t rgb = game::con_rgb(game::con_level(s, conn_->player_status().level, conn_->pvp_rules()));
+            const int player_level = conn_->player_status().level;
+            const auto con = s.npc_name && !s.is_corpse ? game::standard_con(s.level, player_level)
+                                                              : game::con_level(s, player_level, conn_->pvp_rules());
+            const std::uint32_t rgb = game::con_rgb(con);
             plate.color = IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255);
         }
         // PlayerClient::SetNameSpriteTint @0x58bf00: a GM's name is green (game::gm_name_colour). The original fades

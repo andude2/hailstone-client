@@ -119,7 +119,7 @@ void ClientApp::update_mouse_look() {
         if (right_pressed && (mouse_look_.active || !ui_.wants_mouse())) {
             right_down_pos_ = {in.mouse_x, in.mouse_y};
             // CEverQuest::RMouseDown in the camera 6: the player takes the camera's heading.
-            if (camera6) {
+            if (camera6 && !conn_->server_frozen()) {
                 yaw_ += chase_heading_;
                 chase_heading_ = 0.0f;
             }
@@ -462,6 +462,43 @@ void ClientApp::update_player(float dt) {
             }
         }
     }
+    if (conn_) {
+        if (auto correction = conn_->take_server_motion_correction()) {
+            const bool passive = local_body_movement_.has_value();
+            auto& mover = passive ? *local_body_movement_ : movement_;
+            auto& yaw = passive ? local_body_yaw_ : yaw_;
+            const float height = passive ? local_body_height_ : floor_offset_;
+            if (correction->heading) {
+                yaw = game::heading_to_yaw(*correction->heading);
+                if (!passive) step_turn_ = 0.0f;
+            }
+            if (correction->position) {
+                auto center = *correction->position;
+                if (correction->settle_on_ground && collision_) {
+                    if (auto floor = collision_->floor_below(center, 1.0f)) center.z = *floor + height;
+                }
+                const auto feet = center - glm::vec3(0, 0, height);
+                mover.correct_position(feet);
+                conn_->set_player_motion(center, game::yaw_to_heading(yaw), glm::vec3(0.0f), false);
+                if (correction->settle_on_ground) conn_->record_position_sample(game::kPositionTeleport, &center);
+                if (!passive) {
+                    feet_ = feet;
+                    step_move_ = last_velocity_ = glm::vec3(0.0f);
+                    step_turn_ = step_pitch_ = last_speed_run_ = 0.0f;
+                    boat_hold_.reset();
+                    conn_->set_touching_switch(std::nullopt);
+                    cancel_iso_clicks();
+                    if (correction->settle_on_ground) {
+                        if (nav_) nav_->stop("");
+                        if (conn_->follow_target()) conn_->stop_follow(false);
+                    }
+                    follow_move_ = follow_run_ = follow_detour_ = follow_assist_strafed_ = false;
+                    zone_line_.reset();
+                    if (zone_) (void)zone_line_.update(feet_, zone_->regions);
+                }
+            }
+        }
+    }
     // KnockedOut saves the current camera and selects overhead once. GetConscious restores it; a new zone's
     // active status also clears the saved unconscious view when the connection's status is reset.
     if (conn_ && conn_->consciousness_changes() != consciousness_changes_) {
@@ -526,8 +563,17 @@ void ClientApp::update_player(float dt) {
     // autorun and the ramps. The move and turn keys and CENTERVIEW are ignored while the player is frozen
     // (StandState 102) or the interface locked (/safelock); the look, zoom and camera keys are not.
     bool accept = conn_->player_status().stand_state != net::kStandFreeze && !conn_->interface_locked();
-    for (const auto& e : key_events_)
-        if (game::mechanics::is_movement_command(e.command)) movement_command(e.command, e.down, accept);
+    for (const auto& e : key_events_) {
+        if (game::mechanics::is_movement_command(e.command))
+            movement_command(e.command, e.down, accept || (conn_->server_frozen() && !e.down));
+    }
+    // A key command but movement may change what any window shows (a window toggled, a target, a hot button's
+    // press): a cached HUD's kept windows draw again, as on this frame's repaint before the windows draw. A key's
+    // repaint keeps them otherwise (ui::detail::InputRefresh::Keys); movement shows through the Motion revision.
+    if (std::ranges::any_of(key_events_, [](const game::KeyMap::Event& e) {
+            return !game::mechanics::is_movement_command(e.command);
+        }))
+        core::ui_revision::bump(core::ui_revision::Source::Ui);
     mk.move_down = actions_ui_->keymap().held(game::KeyCommand::CMD_MOVE_DOWN);
     // Spell sight lines test the current scene, including doors and moving objects.
     // Each new connection is given its hooks once. (Not a test on the connection's address: a new connection can be
@@ -567,7 +613,7 @@ void ClientApp::update_player(float dt) {
     // they alone end /follow when its mesh help strafed (below).
     bool player_moved = false;
     bool player_autorun_pressed = false;
-    for (std::size_t i = 0; i < key_events_.size(); ++i) {
+    for (std::size_t i = 0; !conn_->server_frozen() && i < key_events_.size(); ++i) {
         const auto& e = key_events_[i];
         if ((i < player_keys || i >= pad_first) && e.down && e.command == 0) player_autorun_pressed = true;
         if ((i < player_keys || i >= pad_first) && e.down && e.command >= game::mechanics::kCmdForward &&
@@ -1039,7 +1085,7 @@ void ClientApp::update_player(float dt) {
         // stands still on its deck and is carried.
         const bool at_helm = !conn_->eye_id() && conn_->controlled_boat() && conn_->controlled_boat() == conn_->standing_on();
         movement_.set_at_helm(at_helm);
-        if (at_helm) {
+        if (at_helm && !conn_->server_frozen()) {
             const auto& held = movement_.controller().held_keys();
             const std::uint8_t autorun = movement_.controller().autorun();
             const std::uint32_t boat = conn_->controlled_boat();
@@ -1072,6 +1118,8 @@ void ClientApp::update_player(float dt) {
                 st.elapsed_ms, true);
             conn_->set_player_motion(body.feet + glm::vec3(0, 0, local_body_height_),
                                      game::yaw_to_heading(local_body_yaw_), body.velocity, body.moving);
+            if (const auto recovery = conn_->report_underworld_crossing())
+                teleport_b(*recovery, "underworld recovery");
             conn_->set_air_supply(local_body_movement_->air_supply());
             conn_->set_player_environment(body.feet_wet, body.body_wet, body.fly_mode);
             conn_->set_standing_on(local_body_movement_->standing_on());
@@ -1130,7 +1178,8 @@ void ClientApp::update_player(float dt) {
         }
         // Climbing aboard from the water (game/boats.h): swimming forward against a boat whose deck is at most
         // kClimbAboardHeight above the feet, just past the hull, puts the player on that deck.
-        if (frame.wet && !boat_hold_ && !vehicles_.empty() && (mk.forward || movement_.moving_keys())) {
+        if (frame.wet && !boat_hold_ && !conn_->server_frozen() && !vehicles_.empty() &&
+            (mk.forward || movement_.moving_keys())) {
             constexpr float kClimbAboardHeight = 30.0f;
             const glm::vec3 ahead = feet_ + glm::vec3(std::cos(yaw_), std::sin(yaw_), 0.0f) *
                                                 (movement_.collision_radius() + 3.0f);
@@ -1183,6 +1232,8 @@ void ClientApp::update_player(float dt) {
         if (!local_body_movement_) {
             conn_->set_player_motion(feet_ + glm::vec3(0, 0, floor_offset_), game::yaw_to_heading(yaw_), frame.velocity,
                                      frame.moving);
+            if (const auto recovery = conn_->report_underworld_crossing())
+                teleport_b(*recovery, "underworld recovery");
             conn_->set_air_supply(movement_.air_supply());
         }
         // Zone lines (game/zone_lines.h): CheckRegionChange -> DoTeleport (game/zoning.h).

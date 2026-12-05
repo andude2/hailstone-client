@@ -132,6 +132,14 @@ std::optional<ParcelRetrieve> decode_parcel_retrieve(const AppPacket& p) {
     });
 }
 
+std::optional<ParcelStatus> decode_parcel_status(const AppPacket& p) {
+    if (p.data.size() != sizeof(std::uint32_t)) return std::nullopt;
+    ByteReader r(p.data);
+    const auto status = r.le<std::uint32_t>();
+    if (status > static_cast<std::uint32_t>(ParcelStatus::OverLimit)) return std::nullopt;
+    return static_cast<ParcelStatus>(status);
+}
+
 AppPacket encode(const MerchantDelItem& v) {
     ByteWriter w;
     w.le(v.npc_id);

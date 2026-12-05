@@ -8,6 +8,101 @@
 
 namespace hailstone::net {
 
+std::optional<IdentityApprovalRequest> decode_identity_approval_request(const AppPacket& p) {
+    constexpr std::size_t kSize = 236;
+    if (p.data.size() < kSize) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        IdentityApprovalRequest result;
+        result.name = r.fixed_string(64);
+        result.handle = r.fixed_string(32);
+        result.proposed = r.fixed_string(64);
+        result.race = r.le<std::uint32_t>();
+        result.class_id = r.le<std::uint32_t>();
+        return result;
+    });
+}
+
+AppPacket encode_identity_approval_reply(const AppPacket& offer, bool approved) {
+    if (offer.data.size() < 236) return AppPacket(offer.opcode);
+    const std::span<const std::byte> payload(offer.data);
+    ByteWriter w;
+    w.bytes(payload.first(232));
+    w.le<std::uint8_t>(approved ? 1 : 0);
+    w.bytes(payload.subspan(233, 3));
+    return AppPacket(offer.opcode, w.take());
+}
+
+std::optional<CharacterTime> decode_character_time(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        return CharacterTime{r.fixed_string(64), r.fixed_string(64), r.le<std::uint32_t>(), r.le<std::uint32_t>()};
+    });
+}
+
+AppPacket encode_character_time(const CharacterTime& value) {
+    ByteWriter w;
+    w.fixed_string(std::string_view(value.target).substr(0, 63), 64);
+    w.fixed_string(std::string_view(value.requester).substr(0, 63), 64);
+    w.le(value.birthday);
+    w.le(value.minutes);
+    return AppPacket(kOpCharacterTime, w.take());
+}
+
+std::optional<LocalCharacterTitle> decode_local_character_title(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        LocalCharacterTitle result;
+        result.name = r.fixed_string(64);
+        r.skip(64);
+        result.title = r.fixed_string(32).substr(0, 31);
+        r.skip(36);
+        result.apply = r.le<std::uint32_t>() != 0;
+        return result;
+    });
+}
+
+std::optional<CharacterGender> decode_character_gender(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        return CharacterGender{r.le<std::uint32_t>(), r.fixed_string(64), r.le<std::uint8_t>()};
+    });
+}
+
+std::optional<std::vector<SkillRankText>> decode_skill_rank_text(const AppPacket& p) {
+    try {
+        ByteReader r(p.data);
+        const auto count = r.le<std::uint32_t>();
+        if (count > r.remaining() / 9) return std::nullopt;
+        std::vector<SkillRankText> entries;
+        entries.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i)
+            entries.push_back({r.le<std::uint32_t>(), r.le<std::uint32_t>(), r.cstring()});
+        return entries;
+    } catch (const std::out_of_range&) {
+        return std::nullopt;
+    }
+}
+
+std::optional<RaceChangeResult> decode_race_change_result(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        RaceChangeResult result;
+        result.race = r.le<std::uint32_t>();
+        result.refused = result.race == 0xffffffffu;
+        if (!result.refused) {
+            result.deity = r.le<std::uint32_t>();
+            r.skip(4);
+            result.city = r.le<std::uint32_t>();
+        }
+        return result;
+    });
+}
+
+AppPacket encode_race_change(std::uint32_t race, std::uint32_t deity, std::uint32_t city) {
+    ByteWriter w;
+    w.le(race);
+    w.le(deity);
+    w.le(city);
+    w.le<std::uint32_t>(0);
+    return AppPacket(kOpRaceChangeConfirm, w.take());
+}
+
 namespace {
 
 AppPacket two_ids(Op op, std::uint32_t a, std::uint32_t b) {

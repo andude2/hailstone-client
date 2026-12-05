@@ -20,6 +20,59 @@
 
 namespace hailstone::net {
 
+inline constexpr std::uint16_t kOpCharacterSelectionFallback = 0x40b1;
+inline constexpr std::uint16_t kOpNameChangeApprovalRequest = 0x4013;
+inline constexpr std::uint16_t kOpCharacterNameApprovalRequest = 0x69e6;
+inline constexpr std::uint16_t kOpCharacterTime = 0x0522;
+inline constexpr std::uint16_t kOpCharacterTitleUpdate = 0x207d;
+inline constexpr std::uint16_t kOpCharacterGenderUpdate = 0x2807;
+
+struct IdentityApprovalRequest {
+    std::string name, handle, proposed;
+    std::uint32_t race = 0, class_id = 0;
+};
+std::optional<IdentityApprovalRequest> decode_identity_approval_request(const AppPacket& p);
+AppPacket encode_identity_approval_reply(const AppPacket& offer, bool approved);
+
+struct CharacterTime {
+    std::string target, requester;
+    std::uint32_t birthday = 0, minutes = 0;
+};
+std::optional<CharacterTime> decode_character_time(const AppPacket& p);
+AppPacket encode_character_time(const CharacterTime& value);
+
+struct LocalCharacterTitle {
+    std::string name, title;
+    bool apply = false;
+};
+std::optional<LocalCharacterTitle> decode_local_character_title(const AppPacket& p);
+
+struct CharacterGender {
+    std::uint32_t spawn_id = 0;
+    std::string name;
+    std::uint8_t gender = 0;
+};
+std::optional<CharacterGender> decode_character_gender(const AppPacket& p);
+
+struct SkillRankText {
+    std::uint32_t skill = 0, threshold = 0;
+    std::string text;
+};
+std::optional<std::vector<SkillRankText>> decode_skill_rank_text(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpRaceChangeQuery = 0x754e;
+inline constexpr std::uint16_t kOpRaceChangeOptions = 0x4f2b;
+inline constexpr std::uint16_t kOpRaceChangeOpen = 0x2105;
+inline constexpr std::uint16_t kOpRaceChangeReminder = 0x19e9;
+inline constexpr std::uint16_t kOpRaceChangeConfirm = 0x6995;
+
+struct RaceChangeResult {
+    std::uint32_t race = 0, deity = 0, city = 0;
+    bool refused = false;
+};
+std::optional<RaceChangeResult> decode_race_change_result(const AppPacket& p);
+AppPacket encode_race_change(std::uint32_t race, std::uint32_t deity, std::uint32_t city);
+
 // ---------------------------------------------------------------- duels
 
 // OP_RequestDuel (8 bytes both ways, Duel_Struct). Cmd_duel @0x4f6930 sends

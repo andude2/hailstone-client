@@ -157,6 +157,28 @@ TEST_CASE("reuse timers: GetSkillReuseTime and ModifyAttackSpeed at 24-bit preci
     CHECK(modify_attack_speed(f.ch, 0) == 0);
 }
 
+TEST_CASE("server skill reuse keeps its deadline across clock wrap and shares combat slots") {
+    Fixture f;
+    f.sheet.skills[skill::kKick] = 100;
+    f.effects[{11, -1}] = 225;
+    SkillState state;
+    constexpr std::uint32_t start = 0xffffff00;
+    state.timers.apply_reuse_update(skill::kHide, 2000, start);
+    state.timers.apply_reuse_update(skill::kSlam, 3000, start);
+    state.timers.update(f.ch, start + 1000, false, false);
+    CHECK_FALSE(state.timers.is_available(skill::kHide));
+    CHECK(state.timers.remaining(f.ch, skill::kHide, start + 1000) == 1000);
+    CHECK(state.timers.remaining(f.ch, skill::kKick, start + 1000) == 2000);
+    SkillResult result;
+    CHECK_FALSE(do_attack_skill(f.context(start + 1000), state, skill::kKick, result));
+    CHECK(result.sends.empty());
+    state.timers.update(f.ch, start + 2000, false, false);
+    CHECK(state.timers.is_available(skill::kHide));
+    CHECK_FALSE(state.timers.is_available(skill::kBash));
+    state.timers.apply_reuse_update(skill::kBash, 0, start + 2500);
+    CHECK(state.timers.is_available(skill::kSlam));
+}
+
 TEST_CASE("UseSkill: kick goes through DoAttack with a hasted combat timer") {
     Fixture f;
     f.sheet.skills[skill::kKick] = 10;

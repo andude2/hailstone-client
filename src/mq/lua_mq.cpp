@@ -2878,6 +2878,13 @@ void ScriptHost::imgui() {
     m.reap();
 }
 
+bool ScriptHost::draws_every_refresh() const {
+    const Impl& m = *impl_;
+    auto draws = [](const auto& s) { return !s->stop_requested && !s->windows.empty() && (s->caps & plugin::kCapUi) != 0; };
+    return std::any_of(m.scripts.begin(), m.scripts.end(), draws) ||
+           std::any_of(m.buttons.begin(), m.buttons.end(), [&](const auto& b) { return draws(b.second); });
+}
+
 void ScriptHost::Impl::draw_windows(Script& s) {
     if (s.stop_requested || s.windows.empty() || (s.caps & plugin::kCapUi) == 0) return;
     if (!s.imgui_section)
@@ -3137,45 +3144,72 @@ std::optional<Sha256Digest> ScriptHost::Impl::file_hash(const fs::path& file) co
     return e.hash;
 }
 
-std::vector<ScriptHost::Found> ScriptHost::found() const {
+std::vector<ScriptHost::Found> ScriptHost::found() const { return found_from(found_job()()); }
+
+std::function<std::vector<ScriptHost::Listed>()> ScriptHost::found_job() const {
+    const Impl& m = *impl_;
+    return [dirs = m.dirs(), has_server = !m.server_dir.empty(), known = m.hashes] {
+        std::vector<Listed> out;
+        for (std::size_t d = 0; d < dirs.size(); ++d) {
+            std::error_code ec;
+            std::vector<std::pair<std::string, fs::path>> here;
+            for (fs::directory_iterator it(dirs[d], ec), end; !ec && it != end; it.increment(ec)) {
+                const fs::path& p = it->path();
+                std::error_code fec;
+                if (it->is_directory(fec)) {
+                    if (fs::is_regular_file(p / "init.lua", fec))
+                        here.emplace_back(lower(p.filename().string()), p / "init.lua");
+                } else if (it->is_regular_file(fec) && lower(p.extension().string()) == ".lua") {
+                    here.emplace_back(lower(p.stem().string()), p);
+                }
+            }
+            // <name>.lua before <name>/init.lua, as resolve() looks
+            std::sort(here.begin(), here.end(), [](const auto& a, const auto& b) {
+                return a.first != b.first ? a.first < b.first : a.second.filename() != "init.lua";
+            });
+            for (const auto& candidate : here) { // (no structured binding: Apple Clang's lambdas cannot capture one)
+                const std::string& name = candidate.first;
+                if (name.empty() || name.find("..") != std::string::npos) continue;
+                if (std::any_of(out.begin(), out.end(), [&name](const Listed& f) { return f.name == name; })) continue;
+                Listed l;
+                l.name = name;
+                l.entry = candidate.second;
+                l.server = has_server && d == 0;
+                std::error_code sec;
+                l.size = fs::file_size(l.entry, sec);
+                if (!sec) l.time = fs::last_write_time(l.entry, sec);
+                if (!sec) {
+                    if (auto it = known.find(l.entry); it != known.end() && it->second.size == l.size &&
+                                                       it->second.time == l.time)
+                        l.hash = it->second.hash;
+                    else if (auto text = read_file(l.entry))
+                        l.hash = sha256(*text);
+                }
+                out.push_back(std::move(l));
+            }
+        }
+        return out;
+    };
+}
+
+std::vector<ScriptHost::Found> ScriptHost::found_from(const std::vector<Listed>& listed) const {
     const Impl& m = *impl_;
     std::vector<Found> out;
-    const auto dirs = m.dirs();
-    for (std::size_t d = 0; d < dirs.size(); ++d) {
-        std::error_code ec;
-        std::vector<std::pair<std::string, fs::path>> here;
-        for (fs::directory_iterator it(dirs[d], ec), end; !ec && it != end; it.increment(ec)) {
-            const fs::path& p = it->path();
-            std::error_code fec;
-            if (it->is_directory(fec)) {
-                if (fs::is_regular_file(p / "init.lua", fec)) here.emplace_back(lower(p.filename().string()), p / "init.lua");
-            } else if (it->is_regular_file(fec) && lower(p.extension().string()) == ".lua") {
-                here.emplace_back(lower(p.stem().string()), p);
-            }
+    for (const Listed& l : listed) {
+        if (l.hash) m.hashes[l.entry] = {l.size, l.time, *l.hash}; // (the next list skips reading it)
+        Found f;
+        f.name = l.name;
+        f.entry = l.entry;
+        f.server = l.server;
+        if (!m.env.policy) {
+            f.why = "scripts are off";
+        } else if (l.hash) {
+            f.caps = m.env.policy->caps(plugin::FileKind::Script, *l.hash, l.name);
+            if (f.caps == 0) f.why = m.env.policy->refusal(plugin::FileKind::Script);
+        } else {
+            f.why = "cannot read " + l.entry.string();
         }
-        // <name>.lua before <name>/init.lua, as resolve() looks
-        std::sort(here.begin(), here.end(), [](const auto& a, const auto& b) {
-            return a.first != b.first ? a.first < b.first : a.second.filename() != "init.lua";
-        });
-        for (const auto& candidate : here) { // (no structured binding: Apple Clang's lambdas cannot capture one)
-            const std::string& name = candidate.first;
-            const fs::path& entry = candidate.second;
-            if (name.empty() || name.find("..") != std::string::npos) continue;
-            if (std::any_of(out.begin(), out.end(), [&name](const Found& f) { return f.name == name; })) continue;
-            Found f;
-            f.name = name;
-            f.entry = entry;
-            f.server = !m.server_dir.empty() && d == 0;
-            if (!m.env.policy) {
-                f.why = "scripts are off";
-            } else if (auto hash = m.file_hash(entry)) {
-                f.caps = m.env.policy->caps(plugin::FileKind::Script, *hash, name);
-                if (f.caps == 0) f.why = m.env.policy->refusal(plugin::FileKind::Script);
-            } else {
-                f.why = "cannot read " + entry.string();
-            }
-            out.push_back(std::move(f));
-        }
+        out.push_back(std::move(f));
     }
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name < b.name; });
     return out;

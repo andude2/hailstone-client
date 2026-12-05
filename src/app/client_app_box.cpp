@@ -16,6 +16,7 @@
 #include "core/ascii_case.h"
 #include "core/character_copy.h"
 #include "core/path_utf8.h"
+#include "core/ui_revision.h"
 #include "core/wipe.h"
 #include "platform/local_time.h"
 
@@ -285,6 +286,7 @@ void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
         remove_box_status(status_dir, e.username);
         (void)take_box_command(status_dir, e.username);
     }
+    box_launch_watch_.clear();
     std::string error;
     int process = -1;
     if (box_clients_.start(args, error, &process)) {
@@ -298,7 +300,10 @@ void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
 
 void ClientApp::update_box_launch() {
     const auto now = Clock::now();
-    ui_host_.box_launch = box_launcher_.empty() ? nullptr : &box_launch_view_;
+    ui::BoxLaunchView* const launch = box_launcher_.empty() ? nullptr : &box_launch_view_;
+    // hs.BoxLaunch is kept by a cached HUD while its view stands still (lua_ui.cpp hs_read_classes).
+    if (launch != ui_host_.box_launch) core::ui_revision::bump(core::ui_revision::Source::Game);
+    ui_host_.box_launch = launch;
     if (auto act = std::exchange(ui_host_.box_launch_action, std::nullopt))
         box_launch_action(static_cast<ui::BoxLaunchAction>(act->first), act->second);
     for (const auto& [process, code] : box_clients_.poll()) {
@@ -320,19 +325,24 @@ void ClientApp::update_box_launch() {
     update_box_pick(now);
     update_box_self_status(now);
 
-    // on the login screen: which of the picked set's accounts have a window running (the copy leaves them alone)
-    if (screen_ == Screen::Login && now >= box_online_at_) {
-        box_online_at_ = now + kBoxOnline;
-        std::vector<std::string> online;
+    // on the login screen: which of the picked set's accounts have a window running (the copy leaves them alone),
+    // read on the file thread every few seconds
+    if (screen_ == Screen::Login) {
         const BoxSet* set = ui::selected_box_set(login_view_);
         const std::string id = ui::selected_profile_id(login_view_);
-        if (set && !id.empty()) {
+        if (!set || id.empty()) {
+            login_view_.box.online.clear();
+        } else {
             const auto dir = box_status_dir(id);
-            for (const auto& e : set->entries)
-                if (auto st = read_box_status(dir, e.username); st && box_status_fresh(*st))
-                    online.push_back(lower(e.username));
+            std::vector<std::string> users;
+            for (const auto& e : set->entries) users.push_back(e.username);
+            if (box_online_watch_.update(dir, std::move(users), now, kBoxOnline)) {
+                std::vector<std::string> online;
+                for (const auto& e : set->entries)
+                    if (box_online_watch_.live(dir, e.username)) online.push_back(lower(e.username));
+                login_view_.box.online = std::move(online);
+            }
         }
-        login_view_.box.online = std::move(online);
     }
 
     if (box_launcher_.empty()) {
@@ -341,16 +351,22 @@ void ClientApp::update_box_launch() {
     }
     if (now >= box_poll_at_) {
         box_poll_at_ = now + kBoxPoll;
-        const std::int64_t wall = box_now_seconds();
+        // (the windows' status files read on the file thread: what the last read found)
+        std::vector<std::string> users;
+        for (const auto& w : box_launcher_.windows())
+            if (!w.self && w.process >= 0) users.push_back(w.entry.username);
+        box_launch_watch_.update(box_dir_, std::move(users), now, {});
         for (std::size_t i = 0; i < box_launcher_.windows().size(); ++i) {
             const auto& w = box_launcher_.windows()[i];
             if (w.self) {
                 box_launcher_.report(i, own_box_status());
             } else if (w.process >= 0) {
                 const std::filesystem::path status_dir = box_window_status_dir(w, box_dir_);
-                if (!status_dir.empty())
-                    if (auto st = read_box_status(status_dir, w.entry.username); st && box_status_fresh(*st, wall))
-                        box_launcher_.report(i, *st);
+                if (status_dir == box_dir_) {
+                    if (auto st = box_launch_watch_.live(box_dir_, w.entry.username)) box_launcher_.report(i, *st);
+                } else if (!status_dir.empty()) {
+                    if (auto st = read_running_box_status(status_dir, w.entry.username)) box_launcher_.report(i, *st);
+                }
             }
         }
         // the panel's view
@@ -376,6 +392,7 @@ void ClientApp::update_box_launch() {
             else if (w.state == BoxWindowState::Crashed || w.state == BoxWindowState::AtLogin) ++v.failed;
             v.rows.push_back(std::move(r));
         }
+        if (!(v == box_launch_view_)) core::ui_revision::bump(core::ui_revision::Source::Game);
         box_launch_view_ = std::move(v);
     }
     if (auto i = box_launcher_.due(now)) start_box_window(*i, now);
@@ -443,7 +460,12 @@ void ClientApp::refresh_box_pick() {
     }
     const BoxSet& set = chosen->set;
     const auto dir = id.empty() ? std::filesystem::path{} : box_status_dir(id);
-    const std::int64_t wall = box_now_seconds();
+    {
+        // (read on the file thread: the rows show what the last read found; refresh_box_pick runs every few seconds)
+        std::vector<std::string> users;
+        for (const auto& e : set.entries) users.push_back(e.username);
+        box_pick_watch_.update(dir, std::move(users), Clock::now(), {});
+    }
     const std::vector<CrewInventoryPeer> mesh_peers =
         automation_ ? automation_->crew().inventory_for("", char_view_.server_name, id) : std::vector<CrewInventoryPeer>{};
     std::vector<std::size_t> password_check;
@@ -457,11 +479,10 @@ void ClientApp::refresh_box_pick() {
         r.self = !self.empty() && iequals(e.username, self);
         const std::string& label = chosen->is_crew_ini ? chosen->crew_labels[k] : std::string{};
         if (!r.self) {
-            if (!dir.empty()) {
-                if (auto st = read_box_status(dir, e.username); st && box_status_fresh(*st, wall)) {
+            if (!dir.empty())
+                if (auto st = box_pick_watch_.live(dir, e.username)) {
                     r.online = true;
                     if (!st->character.empty()) r.character = st->character;
-                }
             }
             if (!r.online && (!e.character.empty() || !label.empty())) {
                 for (const auto& entry : crew_entries_) {
@@ -769,23 +790,38 @@ void ClientApp::update_box_self_status(Clock::time_point now) {
             if (w.self) account = w.entry.username;
     // (back at the login screen and logged in to another account, this window no longer plays it)
     if (!account.empty() && !iequals(account, box_self_account())) account.clear();
+    (void)now;
     if (account.empty() || box_dir_.empty()) {
-        if (!box_self_written_.empty()) remove_box_status(box_self_dir_, box_self_written_);
+        if (!box_self_written_.empty()) remove_box_status_later(box_self_dir_, box_self_written_);
         box_self_written_.clear();
+        box_self_lock_.release();
         return;
     }
-    if (!box_self_written_.empty() && (box_self_written_ != account || box_self_dir_ != box_dir_))
-        remove_box_status(box_self_dir_, box_self_written_);
+    const bool moved = box_self_written_ != account || box_self_dir_ != box_dir_;
+    if (moved) {
+        if (!box_self_written_.empty()) remove_box_status_later(box_self_dir_, box_self_written_);
+        // The account's lock says the window runs, for as long as it does (core/box_status.h): no heartbeat.
+        box_self_lock_.release();
+        take_box_lock(box_self_lock_, box_dir_, account);
+    }
+    // Written when it changes, and only then (on the file thread).
     const BoxStatus s = own_box_status();
-    const bool changed = box_self_written_ != account || box_self_dir_ != box_dir_ || s.state != box_self_last_.state ||
-                         s.character != box_self_last_.character || s.note != box_self_last_.note;
-    if (changed || now >= box_self_beat_at_) {
-        write_box_status(box_dir_, account, s);
+    if (moved || s.state != box_self_last_.state || s.character != box_self_last_.character ||
+        s.note != box_self_last_.note) {
+        save_box_status_later(box_dir_, account, s);
         box_self_written_ = account;
         box_self_dir_ = box_dir_;
         box_self_last_ = s;
-        box_self_beat_at_ = now + kBoxStatusBeat;
     }
+}
+
+void ClientApp::take_box_lock(platform::HeldLock& lock, const std::filesystem::path& dir, std::string_view account) {
+    // (once per account a window plays: a file opened on the frame, then held)
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::string error;
+    if (!lock.take(box_lock_file(dir, account), error))
+        log::warn("box: cannot hold the lock for {}: {} (its window will not count as running)", account, error);
 }
 
 void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
@@ -829,7 +865,7 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
             }
         } else if (ws[i].process >= 0) {
             const std::filesystem::path status_dir = box_window_status_dir(ws[i], box_dir_);
-            if (!status_dir.empty()) write_box_command(status_dir, ws[i].entry.username, "focus");
+            if (!status_dir.empty()) send_box_command_later(status_dir, ws[i].entry.username, "focus");
         }
         break;
     case A::Relaunch:
@@ -841,7 +877,7 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
     case A::Close:
         if (row && !ws[i].self && ws[i].process >= 0) {
             const std::filesystem::path status_dir = box_window_status_dir(ws[i], box_dir_);
-            if (!status_dir.empty()) write_box_command(status_dir, ws[i].entry.username, "quit");
+            if (!status_dir.empty()) send_box_command_later(status_dir, ws[i].entry.username, "quit");
             box_launcher_.note_quit(i);
         }
         break;
@@ -853,7 +889,7 @@ void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
         for (std::size_t k = 0; k < ws.size(); ++k)
             if (!ws[k].self && ws[k].process >= 0) {
                 const std::filesystem::path status_dir = box_window_status_dir(ws[k], box_dir_);
-                if (!status_dir.empty()) write_box_command(status_dir, ws[k].entry.username, "quit");
+                if (!status_dir.empty()) send_box_command_later(status_dir, ws[k].entry.username, "quit");
                 box_launcher_.note_quit(k);
             }
         break;
@@ -933,21 +969,30 @@ void ClientApp::update_box_child() {
         if (id.empty()) return;
         box_child_dir_ = box_status_dir(id);
     }
-    const BoxStatus s = own_box_status();
-    const bool changed = s.state != box_child_written_.state || s.character != box_child_written_.character ||
-                         s.note != box_child_written_.note;
-    if (changed || now >= box_child_beat_at_) {
-        write_box_status(box_child_dir_, opts_.account, s);
-        box_child_written_ = s;
-        box_child_beat_at_ = now + kBoxStatusBeat;
+    // The account's lock says the window runs, for as long as it does (core/box_status.h): no heartbeat.
+    if (!box_child_lock_.held() && !box_child_lock_tried_) {
+        box_child_lock_tried_ = true;
+        take_box_lock(box_child_lock_, box_child_dir_, opts_.account);
     }
-    if (now >= box_child_cmd_at_) {
-        box_child_cmd_at_ = now + kBoxCommandPoll;
-        if (auto cmd = take_box_command(box_child_dir_, opts_.account)) {
+    // The status is written when it changes, and only then; the command is looked for every half second: both on
+    // the file thread (core/file_writer.h).
+    const BoxStatus s = own_box_status();
+    if (s.state != box_child_written_.state || s.character != box_child_written_.character ||
+        s.note != box_child_written_.note) {
+        save_box_status_later(box_child_dir_, opts_.account, s);
+        box_child_written_ = s;
+    }
+    if (box_child_cmd_.valid() && box_child_cmd_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        if (auto cmd = box_child_cmd_.get()) {
             log::info("box: the launcher asks: {}", *cmd);
             if (*cmd == "focus") window_.raise_focused();
             else if (*cmd == "quit") window_.push_close_request(); // (in the world: camps to the desktop)
         }
+    }
+    if (!box_child_cmd_.valid() && now >= box_child_cmd_at_) {
+        box_child_cmd_at_ = now + kBoxCommandPoll;
+        box_child_cmd_ = core::file_writer().run(
+            [dir = box_child_dir_, account = opts_.account] { return take_box_command(dir, account); });
     }
 }
 
@@ -955,10 +1000,13 @@ void ClientApp::end_box_child() {
     // Left behind, the status would say "in the world" until it went stale (kBoxStatusStale), and a Copy settings or
     // the online list in that time would count the character as playing. A crash still leaves it to go stale.
     if (opts_.box_child && !opts_.account.empty() && !box_child_dir_.empty())
-        remove_box_status(box_child_dir_, opts_.account);
+        remove_box_status_later(box_child_dir_, opts_.account);
     // the same for a window that played in a launch it started (update_box_self_status)
-    if (!box_self_written_.empty()) remove_box_status(box_self_dir_, box_self_written_);
+    if (!box_self_written_.empty()) remove_box_status_later(box_self_dir_, box_self_written_);
     box_self_written_.clear();
+    // (and the locks go: the windows are not running any more; a crash lets them go too)
+    box_child_lock_.release();
+    box_self_lock_.release();
 }
 
 bool ClientApp::box_login_retry(std::string_view kind) {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <format>
 #include <string>
 
 #include "core/log.h"
@@ -42,6 +43,33 @@ bool GameConnection::handle_real_estate(const AppPacket& p) {
     };
     auto changed = [this] { ++re_ui_.changes; };
     switch (p.opcode) {
+    case kOpRePlacementUpdate: {
+        const auto update = decode_re_placement_update(p);
+        if (!update) return bad();
+        if (in_zone_before_exit() && !zone_change_pending_) placement_.update_pending_item(*update);
+        return true;
+    }
+    case kOpReAnchorOffer: {
+        const auto offer = decode_re_anchor_offer(p);
+        if (!offer) return bad();
+        if (!in_zone_before_exit() || zone_change_pending_) return true;
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmReAnchor; });
+        std::string destination;
+        if (offer->guild_anchor()) {
+            destination = offer->destination.empty() ? "a guild housing anchor"
+                : std::format("the housing anchor for guild {}", offer->destination);
+        } else {
+            destination = offer->destination.empty() ? "a personal housing anchor"
+                : std::format("a personal housing anchor in {}", offer->destination);
+        }
+        std::string prompt = std::format("{} offers to teleport you to {}. Accept?", offer->caster, destination);
+        Confirmation question{kConfirmReAnchor, std::move(prompt), {}, ItemSlot::invalid(),
+                              accept_re_anchor_offer(*offer)};
+        question.timeout_ms = 30000;
+        question.plain_text = true;
+        ask(std::move(question));
+        return true;
+    }
     case kOpReNop1:
     case kOpReNop2: return true;
     case kOpReCatalog: {

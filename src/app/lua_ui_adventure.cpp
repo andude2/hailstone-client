@@ -54,11 +54,14 @@ public:
         else if (id == "DZ_NumPlayersValue") out.text = in ? std::to_string(e.members.size()) : std::string();
         else if (id == "DZ_MaxPlayersValue") out.text = in ? std::to_string(e.info.max_players) : std::string();
         else if (id == "DZ_Quit") out.enabled = in;
+        else if (id == "DZ_FindSwitch") out.shown = out.enabled = host.conn->dz_entrance_switch().has_value();
         else if (id == "DZLeaderSection") out.shown = host.conn->dz_is_leader();
         else if (id == "DZ_Leader_TargetValue") out.text = target(host);
         else if (id == "DZ_Leader_Add") out.enabled = !target(host).empty() && e.members.size() < e.info.max_players;
         else if (id == "DZ_Leader_Remove" || id == "DZ_Leader_MakeLeader") out.enabled = !subject(host).empty();
         else if (id == "DZ_Leader_InviteRaid") out.enabled = host.conn->raid().active;
+        else if (id == "DZ_Leader_RemoveEveryone")
+            out.shown = out.enabled = host.conn->kick_players_available(net::KickPlayersScope::Expedition);
         else if (id == "DZ_Leader_InviteTask") out.enabled = !host.conn->tasks().shared_members.empty();
     }
 
@@ -104,6 +107,8 @@ public:
         if (!host.conn || button != "left") return false;
         auto& c = *host.conn;
         if (id == "DZ_Quit") c.dz_quit();
+        else if (id == "DZ_FindSwitch") c.dz_find_entrance();
+        else if (id == "DZ_Leader_RemoveEveryone") c.request_kick_players(net::KickPlayersScope::Expedition);
         else if (id == "DZ_Leader_Add") c.dz_add_player(target(host));
         else if (id == "DZ_Leader_Remove") c.dz_remove_player(subject(host));
         else if (id == "DZ_Leader_MakeLeader") c.dz_make_leader(subject(host));
@@ -245,7 +250,8 @@ public:
         const bool assigned = a.data.assigned;
         const auto elapsed = conn.adventure_elapsed_seconds();
         if (id == "AdvRqst_NPCText") {
-            const std::string& t = !a.offer.empty() ? a.offer : assigned && !a.data.text.empty() ? a.data.text : a.npc_text;
+            const std::string& t = !a.notice.empty() ? a.notice : !a.offer.empty() ? a.offer :
+                                   assigned && !a.data.text.empty() ? a.data.text : a.npc_text;
             out.text = stml_escape(t.empty() ? "You are not currently assigned to an adventure." : t);
         } else if (id == "AdvRqst_NPCLabel") {
             const auto& spawns = conn.world().spawns;
@@ -253,6 +259,7 @@ public:
             out.text = npc != spawns.end() ? game::display_name(npc->second.name) : std::string();
         } else if (id == "AdvRqst_StatusLabel") {
             if (conn.adventure_leave_pending()) out.text = "Leave requested. Waiting for the server.";
+            else if (!a.notice.empty()) out.text.reset();
             else if (!assigned && a.offer.empty() && !conn.adventure_recruiter_available())
                 out.text = "Interact with a nearby adventure recruiter to request an adventure.";
             else if (!assigned && a.offer.empty() && !conn.adventure_request_ready())
@@ -271,11 +278,11 @@ public:
             if (conn.adventure_leave_ready())
                 out.text = std::format("{}:{}", conn.interaction_context(), conn.adventure_assignment_revision());
         } else if (id == "AdvRqst_EnterTimeLeftLabel") {
-            out.text = assigned && a.data.time_to_enter ? adventure_time_left(static_cast<std::int64_t>(a.data.time_to_enter) - elapsed) : std::string();
+            out.text = assigned && a.entry_phase() ? adventure_time_left(static_cast<std::int64_t>(a.data.time_to_enter) - elapsed) : std::string();
         } else if (id == "AdvRqst_CompleteTimeLeftLabel") {
-            out.text = assigned && !a.data.time_to_enter ? adventure_time_left(static_cast<std::int64_t>(a.data.time_left) - elapsed) : std::string();
+            out.text = assigned && !a.entry_phase() ? adventure_time_left(static_cast<std::int64_t>(a.data.time_left) - elapsed) : std::string();
         } else if (id == "AdvRqst_ProgressTextLabel") {
-            out.text = assigned && !a.data.time_to_enter && a.count.total ? std::format("{} / {}", a.count.current, a.count.total) : std::string();
+            out.text = assigned && !a.entry_phase() && a.count.total ? std::format("{} / {}", a.count.current, a.count.total) : std::string();
         } else if (id == "AdvRqst_TypeCombobox" || id == "AdvRqst_RiskCombobox") {
             out.enabled = conn.adventure_request_options_ready();
         }

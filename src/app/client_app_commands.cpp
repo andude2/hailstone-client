@@ -184,6 +184,10 @@ void ClientApp::xtarget_command(const std::string& args) {
 }
 
 bool ClientApp::client_command(std::string_view h, const std::string& args) {
+    if (h == "Hailstone_petitionqueue") {
+        staff_petition_open_ = true;
+        return true;
+    }
     if (!conn_) return false;
     net::GameConnection& c = *conn_;
     auto eqstr = [&](std::uint32_t id) { return c.strings().format(id, {}); };
@@ -199,6 +203,12 @@ bool ClientApp::client_command(std::string_view h, const std::string& args) {
     if (h == "Hailstone_layoutprofiles") {
         if (args.empty() && ui_api_) ui_api_->show("LayoutProfilesWindow", true);
         else if (!args.empty()) c.show_chat("Usage: /layoutprofiles", 15);
+        return true;
+    }
+    if (h == "Hailstone_chatmanager") {
+        if (!args.empty()) c.show_chat("Usage: /chatmanager", 15);
+        else if (ui_api_ && ui_api_->replaces("ChatWindowManagerWindow")) ui_api_->show("ChatWindowManagerWindow", true);
+        else c.show_chat("The current interface does not draw the Chat Window Manager.", 15);
         return true;
     }
     if (h == "Hailstone_abilitybook") {

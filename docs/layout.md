@@ -84,7 +84,8 @@ hailstone/
                              log), AddressBook.txt, IgnoreList.txt, GuildNotes.txt, chat.ini, options.ini,
                              scripts.ini (the Lua scripts started for this character: the Scripts window's Autorun);
                              chat_history.txt (the chat windows' last lines, each its last 1000, put back at the
-                             next entry into the world);
+                             next entry into the world; the new lines are appended every 10 seconds in the world,
+                             and the file is written whole, its last 32000 lines, at a camp or the end);
                              hailstone.ini, the client's settings for this character ("A character's settings" below);
                              imgui-headless.ini, Dear ImGui plugin window positions when this character runs headless;
                              cfg/, the character's .cfg command files, over the server's and the global ones
@@ -201,6 +202,17 @@ set screen's New account, not yet seen at character select, is `0` with no class
 account's next character select replaces that world's characters with the server's list, so a real one gets its level
 and classes and a mistyped one goes.
 
+### Writing files
+
+The client writes its files on one thread of their own (`core/file_writer.h`), never on the frame: the settings
+(`hailstone.ini`, the UI's ini files, the Lua UI's settings, `hotbuttons.ini`), the character's lists (the bank
+snapshot, kept items, notes, address books, map layers and zone links), the box status files and the logs (`/log`,
+the barter log, the chat history). A file is saved whole through a new file renamed over the old one, and not at
+all when it already holds that text; a save that fails is tried again a few times. Appended lines go out in a batch
+at most once a second. The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's run there
+too, every second; the frame loads only the files that changed. `/debug_hudstats` shows the thread's counts and any
+save still made on the frame's thread.
+
 ### Shared archive memory
 
 Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default.
@@ -263,7 +275,8 @@ Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
   jump when a character enters). A box set's other windows (`--box-child`) are the exception: they keep these per
   character (below);
 - the computer's graphics tier: `display.gpu_tier`;
-- the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate");
+- the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate"), and
+  `ui.skip_unchanged_refreshes`;
 - the player's accessibility options: `accessibility.*` (colour vision, con labels, minimum text size, screen effects;
   docs/dev-ui.md "Accessibility");
 - what is taken only at start: `display.msaa`, `display.upscaler`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
@@ -705,10 +718,15 @@ as one set called "Box set".
 While a set plays, the window that started it and each window it started talk through files in
 `cache/box/<server>/`:
 
-- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes and
-  every 5 seconds (`core/box_status.h`). The starting window writes its own too while it plays a character of the
-  set, so another window's Box Set counts that character as online. A status older than 20 seconds counts as gone.
+- `<account>.lock`: held by the window that plays the account for as long as it runs (an exclusive lock, which the
+  system lets go when the process ends, a crash included, as the actor mesh's presence does). A status whose lock no
+  process holds counts as gone; a hung window still holds it and counts as running.
+- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes, and
+  only then (`core/box_status.h`). The starting window writes its own too while it plays a character of the set, so
+  another window's Box Set counts that character as online.
 - `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
+
+The windows write and read these files on the file thread (`core/file_writer.h`), not on the frame.
 
 A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
 `servers/<profile>/copy-backups/<date>-<time>/`, with a `manifest.txt` naming the characters written and their files.

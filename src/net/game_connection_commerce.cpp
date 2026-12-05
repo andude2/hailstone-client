@@ -734,6 +734,7 @@ void GameConnection::reset_commerce_for_zone() {
     merchant_.reset();
     bank_.reset();
     quantity_.reset();
+    parcel_status_ = ParcelStatus::None;
     point_merchant_ = {};
     adventure_merchant_ = {};
     if (trade_) close_trade(false);
@@ -881,6 +882,9 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
         break;
     case Op::ShopDelItem:
         if (auto d = decode_merchant_del_item(p); d && merchant_) merchant_->items.erase(d->item_slot);
+        break;
+    case Op::ShopParcelIcon:
+        if (const auto status = decode_parcel_status(p)) parcel_status_ = *status;
         break;
     case Op::ShopDeleteParcel:
         // a parcel taken (or gone): off the list

@@ -1374,6 +1374,7 @@ public:
             bool room = std::find(f.begin(), f.end(), 0u) != f.end();
             out.enabled = id == "AddFavoriteButton" ? r && room && !fav : fav;
         } else if (id == "SearchButton") out.enabled = search_ready(host);
+        else if (id == "InspectRecipeButton") out.enabled = r != nullptr;
         else if (id == "CombineButton") out.enabled = combine_ready(host) && !t.batch;
         else if (id == "CombineOneButton" || id == "CombineCountButton" || id == "CombineAllButton")
             out.enabled = !t.batch && host.conn->batch_refusal().empty();
@@ -1438,6 +1439,7 @@ public:
                                     static_cast<std::uint32_t>(std::atoi(max_.c_str())), text_);
         }
         else if (id == "ShowFavoritesButton") c.tradeskill_show_favorites();
+        else if (id == "InspectRecipeButton") return c.tradeskill_inspect(t.selected);
         else if (id == "AddFavoriteButton") c.tradeskill_favorite(t.selected, true);
         else if (id == "RemoveFavoriteButton") c.tradeskill_favorite(t.selected, false);
         else if (id == "CombineButton") {

@@ -30,6 +30,7 @@
 #include "net/opcodes.h"
 #include "net/packet_io.h"
 #include "net/pet_packets.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
 
 namespace hailstone::net {
@@ -488,12 +489,93 @@ void GameConnection::forget_pet_spawn(std::uint32_t spawn_id) {
 
 // ---------------------------------------------------------------- packets
 
+bool GameConnection::handle_additional_group_packet(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpGroupMemberIndex:
+        if (auto member = decode_group_member_index(p); member && group_.active) {
+            const int slot = group_.slot_of(member->name);
+            if (slot >= 0) group_.slots[slot].group_index = member->index;
+        }
+        return true;
+    case kOpLeadershipDelegationDenied:
+        if (auto reason = decode_leadership_denial(p); has_gates_of_discord() && reason && *reason <= 6)
+            system(*reason == 6 ? 0x2258 : 0x224b + *reason, {}, 0xd);
+        return true;
+    case kOpRaidLeadershipTable:
+        if (auto ranks = decode_leadership_table(p); has_gates_of_discord() && raid_.active && ranks)
+            set_raid_ability_ranks(*ranks);
+        return true;
+    case kOpGroupLeadershipTable:
+        if (auto ranks = decode_leadership_table(p); has_gates_of_discord() && group_.active && ranks)
+            std::copy_n(ranks->begin(), game::kFirstRaidAbility, leadership_.active_ranks.begin());
+        return true;
+    case kOpRaidAssistTarget:
+        if (auto target = decode_raid_assist_target(p); has_gates_of_discord() && raid_.active && target &&
+            target->slot < leadership_.assist_targets.size() - 1)
+            leadership_.assist_targets[target->slot + 1] = target->spawn_id;
+        return true;
+    case kOpLeadershipInspectNpc:
+        if (auto report = decode_leadership_inspect_npc(p); has_gates_of_discord() && report)
+            handle_leadership_inspect_npc(*report);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void GameConnection::handle_leadership_inspect_npc(const LeadershipInspectNpc& report) {
+    constexpr std::uint32_t kColor = 0x14a;
+    auto append = [](std::string& list, const std::string& name) {
+        if (!list.empty()) list += ", ";
+        list += name;
+    };
+    if (report.level > 0 && report.class_id > 0)
+        system(0x2256, {std::to_string(report.level), class_desc(report.class_id)}, kColor);
+    if (report.property_set > 0)
+        system(0x223e, {character_property_sets_.body_description(static_cast<std::uint32_t>(report.property_set),
+                                                                  strings_)}, kColor);
+    if (leadership_ability_active(7, 3) || leadership_ability_active(22, 3)) {
+        std::string enchantments;
+        for (const auto id : report.spells) {
+            if (id <= 0 || !spell_table_) continue;
+            if (const auto* spell = spell_table_->get(static_cast<std::uint32_t>(id)); spell && !spell->name.empty())
+                append(enchantments, spell->name);
+        }
+        if (enchantments.empty()) system(0x2236, {}, kColor);
+        else system(0x2237, {std::move(enchantments)}, kColor);
+    }
+    auto resistance_list = [&](std::uint32_t mask, std::span<const std::uint32_t> labels) {
+        std::string names;
+        for (std::size_t i = 0; i < labels.size(); ++i)
+            if (mask & (1u << i)) append(names, strings_.format(labels[i], {}));
+        return names;
+    };
+    constexpr std::uint32_t kResistances[] = {0x21e2, 0x21e3, 0x21e5, 0x21e4, 0x21e6, 0x172};
+    constexpr std::uint32_t kSpecialResistances[] = {0x2238, 0x223b, 0x2239, 0x223a, 0x223c};
+    if (auto names = resistance_list(report.resistances, kResistances);
+        report.resistance_grade > 0 && !names.empty()) {
+        constexpr std::uint32_t kGrades[] = {0x21ea, 0x2257, 0x21e9, 0x21eb};
+        const auto grade = std::min<std::int32_t>(report.resistance_grade, 4);
+        system(kGrades[grade - 1], {std::move(names)}, kColor);
+    }
+    if (auto names = resistance_list(report.special_resistances, kSpecialResistances);
+        report.special_resistances < 0x80000000 && !names.empty())
+        system(0x2251, {std::move(names)}, kColor);
+}
+
 void GameConnection::handle_group(Op op, const AppPacket& p) {
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
         chat(ChatEvent::Kind::System, strings_.format(id, args));
     };
     const std::string me = character_;
     switch (op) {
+    case Op::AssistGroup:
+        if (auto target = decode_assist(p); target && *target && world_.spawns.contains(*target))
+            update_target(*target);
+        break;
+    case Op::ClearLeadershipAbilities:
+        leadership_.ranks.fill(0);
+        break;
     case Op::UpdateLeadershipAA:
         if (auto u = decode_leadership_rank(p); u && u->ability < leadership_.ranks.size()) {
             leadership_.ranks[u->ability] = u->rank;

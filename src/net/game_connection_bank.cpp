@@ -18,6 +18,7 @@
 #include <glm/geometric.hpp>
 
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "game/distance.h"
 #include "game/world_state.h"
@@ -112,7 +113,7 @@ void GameConnection::capture_bank() {
     if (!options_.bank_snapshot_file) return;
     std::filesystem::path path = own_files().bank_snapshot();
     if (path.empty()) return;
-    if (!write_file_atomic(path, game::encode_bank_snapshot(bank_seen_))) log::warn("cannot write {}", path.string());
+    core::file_writer().replace(path, game::encode_bank_snapshot(bank_seen_)); // (file thread; unchanged: not written)
 }
 
 void GameConnection::load_bank_snapshot() {
@@ -122,6 +123,7 @@ void GameConnection::load_bank_snapshot() {
     if (!options_.bank_snapshot_file) return;
     std::filesystem::path path = own_files().bank_snapshot();
     if (path.empty()) return;
+    core::file_writer().settle(path); // not the snapshot from before a save still on its way
     std::ifstream in(path, std::ios::binary);
     if (!in) return;
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

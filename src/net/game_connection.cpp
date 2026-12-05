@@ -16,9 +16,11 @@
 #include <iterator>
 #include <limits>
 #include <random>
+#include <thread>
 #include <utility>
 
 #include "core/ascii_case.h"
+#include "core/ui_revision.h"
 #include "core/game_dir.h"
 #include "core/byte_io.h"
 #include "core/ini_file.h"
@@ -40,6 +42,7 @@
 #include "game/mechanics/tables.h"
 #include "game/mechanics/vehicle.h"
 #include "net/chat_server.h"
+#include "net/ability_packets.h"
 #include "plugin/hooks.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
@@ -70,6 +73,9 @@ constexpr auto kStationaryPositionInterval = std::chrono::milliseconds(1300);
 constexpr auto kZoneChangeAnswerWait = std::chrono::seconds(180);
 constexpr auto kZoneChangeRetryLimit = std::chrono::milliseconds(7000);
 constexpr auto kZoneChangeRetryDelay = std::chrono::milliseconds(500);
+constexpr std::int64_t kPendingZoneAssignmentMs = 10000;
+constexpr std::int64_t kAccountSessionKickMs = 30000;
+constexpr std::int64_t kPlayerIdleMs = 900000;
 // The hand-offs (docs/protocol/session.md): after OP_WorldComplete world has 30 s to
 // drop the link (NetMgr_WaitForDisconnect @0x4caca3); after a zone change's OP_DeleteSpawn the zone has 120 s
 // (WaitForWorldDisconnect @0x51a4d0); after a camp's OP_Logout 3 s (@0x45ecf3), then OP_DeleteSpawn and the 120 s.
@@ -158,7 +164,13 @@ void GameConnection::reload_game_files() {
     auto table = std::make_shared<game::SpellTable>();
     if (!table->load(game_)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
     invalidate_character();
-    spell_table_ = std::move(table);
+    if (spell_table_ != file_spell_table_) {
+        file_spell_table_ = std::make_shared<game::SpellTable>(*table);
+        table->copy_definitions_from(*spell_table_);
+        spell_table_ = std::move(table);
+    } else {
+        spell_table_ = file_spell_table_ = std::move(table);
+    }
     if (spell_id_limit_ > game::kRof2StockMaxSpellId && !spell_data_ready())
         log::warn("Reloaded spells_us.txt does not support the current zone's spell ID limit {}", spell_id_limit_);
     // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
@@ -178,7 +190,10 @@ void GameConnection::reload_game_files() {
     world_.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
 }
 
-GameConnection::~GameConnection() { disconnect(); }
+GameConnection::~GameConnection() {
+    disconnect();
+    close_chat_log(); // the file thread lets the log go once its lines are out (core/file_writer.h)
+}
 
 void GameConnection::select_zone_spell_limit() {
     spell_id_limit_ = game::kRof2StockMaxSpellId;
@@ -196,6 +211,9 @@ void GameConnection::select_zone_spell_limit() {
 }
 
 void GameConnection::fail(std::string message) {
+    reset_server_movement();
+    reset_staff_tools();
+    clear_zone_environment();
     close_server_management();
     close_evolving_transfer();
     reset_fellowship();
@@ -210,7 +228,10 @@ void GameConnection::fail(std::string message) {
     clear_hover_rez();
     respawn_spawn_pending_ = false;
     respawn_placement_.reset();
-    discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
+    discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz || c.id == kConfirmAccountSessionKick; });
+    account_session_kick_.reset();
+    pending_zone_assignment_.reset();
+    world_entry_request_.reset();
     reset_tribute_donations();
     reset_tribute_bonuses();
     reset_guild_permissions(kTributeNone);
@@ -230,6 +251,7 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
     if (!event.from_code && !client_codes) {
         std::erase(event.text, game::kMqColorCode);
         if (display_text) std::erase(*display_text, game::kMqColorCode);
+        std::erase(event.presentation.body, game::kMqColorCode);
     }
     if (filter && options_.hooks) { // OnIncomingChat, OnFilterChat (a server's client may drop lines in dsp_chat)
         // A deliberate difference from MQ, whose hook hangs off dsp_chat and sees a hit line as displayed: hooks get
@@ -239,7 +261,16 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
         line.origin_caps = plugin::caller_caps();
         if (options_.hooks->chat(line) == plugin::Flow::Drop) return false;
         // A hook's replacement is authoritative; a precomputed abbreviation no longer describes it.
-        if (line.text != event.text) display_text.reset();
+        if (line.text != event.text) {
+            display_text.reset();
+            const int channel = event.presentation.channel;
+            const int number = event.presentation.channel_number;
+            auto name = std::move(event.presentation.channel_name);
+            event.presentation = {};
+            event.presentation.channel = channel;
+            event.presentation.channel_number = number;
+            event.presentation.channel_name = std::move(name);
+        }
         event.text = std::move(line.text);
         event.rgb = line.color;
     }
@@ -261,21 +292,24 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
 }
 
 void GameConnection::enqueue_chat(ChatEvent event) {
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // the chat windows show it
     chat_.push_back(std::move(event));
     if (chat_.size() > 500) chat_.pop_front();
 }
 
 void GameConnection::chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb, std::uint32_t color,
                           std::string peer, std::optional<std::string> display_text, bool filter, bool client_codes,
-                          std::uint32_t string_id) {
-    ChatEvent event{kind, std::move(text), rgb, color, std::move(peer), {}};
-    event.string_id = string_id;
+                          std::uint32_t string_id, ChatPresentation presentation) {
+    ChatEvent event{kind, std::move(text), rgb, color, std::move(peer), {}, false, string_id, false,
+                    std::move(presentation)};
     if (!prepare_chat(event, std::move(display_text), filter, false, client_codes)) return;
     enqueue_chat(std::move(event));
 }
 
-void GameConnection::echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color) {
+void GameConnection::echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color, int channel,
+                                       std::string_view speaker) {
     ChatEvent event{kind, std::move(text), 0, color, {}, {}};
+    event.presentation = chat_presentation(channel, character_, speaker, {}, world_.player());
     if (!prepare_chat(event, std::nullopt, true)) return;
     // Hooks see the command's caller. The client writes the echo and routes it by its channel colour.
     event.from_code = false;
@@ -345,7 +379,36 @@ void GameConnection::start(const WorldTicket& ticket) {
     snapshot_journal_.clear();
     snapshot_bytes_ = 0;
     snapshot_truncated_ = false;
+    spell_table_ = file_spell_table_;
+    regen_divisors_.reset();
+    pstatus_.berserk = false;
+    cancel_local_fling();
+    reset_vehicle_session();
+    vehicle_transfer_name_.clear();
+    reset_staff_tools();
+    service_endpoint_text_ = {};
+    reset_identity_for_character();
+    server_feature_rules_ = false;
+    server_feature_mask_ = 0;
+    clear_zone_environment();
+    first_use_alerts_.clear();
+    polls_.clear();
+    eligible_poll_ids_.clear();
+    reset_find_locations();
+    zone_guide_.reset();
+    ++zone_guide_revision_;
+    server_window_requests_.clear();
     close_evolving_transfer();
+    if (chat_server_) {
+        ChatServerEvent event;
+        event.kind = ChatServerEvent::Kind::Disconnected;
+        handle_chat_server_event(event);
+    }
+    chat_server_.reset();
+    chat_server_info_.reset();
+    chat_server_refresh_requested_ = false;
+    parcel_status_ = ParcelStatus::None;
+    character_limit_.reset();
     reset_fellowship();
     reset_achievements();
     reset_rewards();
@@ -950,8 +1013,11 @@ bool GameConnection::apply_drive_action(const DriveAction& action, bool full_con
 }
 
 void GameConnection::connect_world(bool zoning) {
+    clear_chat_copy();
     zoning_ = zoning;
     world_login_sent_ = false;
+    pending_zone_assignment_.reset();
+    world_entry_request_.reset();
     world_session_ = create_session();
     world_session_->connect(ticket_.world_host, ticket_.world_port);
     state_ = zoning ? ConnectionState::Zoning : ConnectionState::WorldConnecting;
@@ -973,6 +1039,11 @@ void GameConnection::update() {
             c.invalidate_character();
         }
     } update_scope(*this);
+    if (confirmation_ && confirmation_->expires_at != Clock::time_point{} &&
+        Clock::now() >= confirmation_->expires_at)
+        discard_questions([](const Confirmation& c) {
+            return c.expires_at != Clock::time_point{} && Clock::now() >= c.expires_at;
+        });
     if (world_session_) {
         world_session_->update();
         if (world_session_->state() == SessionState::Connected && !world_login_sent_ &&
@@ -1001,6 +1072,7 @@ void GameConnection::update() {
             if (!p) break;
             if (!options_.hooks || options_.hooks->packet(plugin::Stream::World, plugin::Direction::In, *p) == plugin::Flow::Continue)
                 handle_world(*p);
+            core::ui_revision::bump_game(); // (a plugin that took it may have acted on it)
         }
         if (world_session_ && world_session_->state() == SessionState::Disconnected) {
             bool expected = state_ == ConnectionState::ZoneConnecting || state_ == ConnectionState::ZoneEntering ||
@@ -1020,6 +1092,7 @@ void GameConnection::update() {
             // "ZONING": Net_ConnectToServer with the address from OP_ZoneServerInfo.
             world_drop_pending_ = false;
             zone_session_ = create_session();
+            chat_server_refresh_requested_ = false;
             zone_session_->connect(zone_host_, zone_port_);
             // The journal is the current zone's stream: the previous zone's packets would only age it.
             snapshot_journal_.clear();
@@ -1066,7 +1139,47 @@ void GameConnection::update() {
             if (!p) break;
             if (!options_.hooks || options_.hooks->packet(plugin::Stream::Zone, plugin::Direction::In, *p) == plugin::Flow::Continue)
                 handle_zone(*p);
+            // What the HUD shows may have changed (core/ui_revision.h): the areas this packet's handler changes, for
+            // the packets a fight brings many times a second, checked against each handler; any other, every area.
+            // OP_Animation sets the spawn's action alone; OP_MobHealth another's hit points; OP_HPUpdate the player's
+            // or another's; OP_ManaUpdate and OP_EnduranceUpdate the player's points; OP_Emote, OP_SimpleMessage,
+            // OP_FormattedMessage and OP_ChannelMessage a chat line, which bumps the chat itself (enqueue_chat; the
+            // formatted message's faction tip and duel decline bump every area: context_tip, duel_decline_message);
+            // OP_Damage between two others the victim's flinch and the line (report_successful_hit). The movement
+            // updates, OP_WearChange and OP_SpawnAppearance bump by the spawn they are about, in their handlers.
+            using core::ui_revision::Source;
+            switch (from_wire(p->opcode)) {
+            case Op::ClientUpdate:
+            case Op::NPCMoveUpdate:
+            case Op::WearChange:
+            case Op::SpawnAppearance: break; // (by the spawn it is about: handle_zone, handle_combat)
+            case Op::Animation: core::ui_revision::bump(Source::Animation); break;
+            case Op::MobHealth: core::ui_revision::bump(Source::SpawnHp); break;
+            case Op::HPUpdate:
+                core::ui_revision::bump(Source::Vitals);
+                core::ui_revision::bump(Source::SpawnHp);
+                break;
+            case Op::ManaUpdate:
+            case Op::EnduranceUpdate: core::ui_revision::bump(Source::Vitals); break;
+            case Op::Emote:
+            case Op::SimpleMessage:
+            case Op::FormattedMessage:
+            case Op::ChannelMessage: break;
+            case Op::Damage:
+                if (auto d = decode_combat_damage(*p); d && d->target != world_.player_id && d->source != world_.player_id) {
+                    core::ui_revision::bump(Source::Animation);
+                    break;
+                }
+                core::ui_revision::bump_game();
+                note_catch_all(p->opcode);
+                break;
+            default:
+                core::ui_revision::bump_game();
+                note_catch_all(p->opcode);
+                break;
+            }
         }
+        update_spline_actors();
         // CTaskWnd::OnProcessFrame: the task compass mark looked for again once marked (0x76ff70).
         if (task_compass_dirty_ && in_zone_before_exit()) update_task_compass();
         if (zone_session_ && zone_exit_ != ZoneExit::None && zone_session_->state() != SessionState::Disconnected &&
@@ -1084,9 +1197,16 @@ void GameConnection::update() {
                 zone_exit_deadline_ = Clock::now() + kZoneDropWait;
             } else {
                 log::info("the zone did not drop the link; closing it");
-                zone_session_->disconnect();
-                zone_session_.reset();
-                leave_zone_dropped();
+                if (zone_exit_ == ZoneExit::CampDeleteSpawn) {
+                    zone_session_->set_no_hold(true);
+                    send_zone(AppPacket(kOpLogoutPlayer));
+                    if (zone_session_) zone_session_->update();
+                }
+                if (zone_session_) {
+                    zone_session_->disconnect();
+                    zone_session_.reset();
+                    leave_zone_dropped();
+                }
             }
         }
         if (zone_session_ && zone_session_->state() == SessionState::Disconnected) {
@@ -1108,6 +1228,7 @@ void GameConnection::update() {
         }
     }
 
+    session_control_tick();
     rewards_.update(reward_now_ms());
     update_evolving_transfer();
     update_achievements();
@@ -1149,6 +1270,7 @@ void GameConnection::update() {
     }
     if (zone_change_pending_ && Clock::now() - zone_change_sent_ > kZoneChangeAnswerWait) {
         zone_change_pending_ = false;
+        vehicle_transfer_pending_ = false;
         chat(ChatEvent::Kind::System, "The zone change request timed out.");
     }
 
@@ -1244,6 +1366,7 @@ bool GameConnection::new_armor_membership_changed() {
 void GameConnection::send_world(const AppPacket& p) {
     if (applying_snapshot_) return;
     invalidate_character(); // an action: what it changed at once, the TLOs' shared character no longer shows
+    core::ui_revision::bump_game(); // and what the HUD shows
     if (!world_session_) return;
     if (options_.hooks && options_.hooks->has_packet_hooks(plugin::Stream::World, plugin::Direction::Out)) {
         AppPacket copy = p;
@@ -1257,6 +1380,13 @@ void GameConnection::send_world(const AppPacket& p) {
 bool GameConnection::send_zone(const AppPacket& p, bool reliable, const std::function<bool()>& still_current) {
     if (applying_snapshot_) return false;
     invalidate_character(); // an action (an item move, a click-off): what it changed at once, the cache no longer shows
+    // The HUD's too; the player's own position updates are movement (core/ui_revision.h).
+    if (from_wire(p.opcode) == Op::ClientUpdate) {
+        core::ui_revision::bump(core::ui_revision::Source::Motion);
+        core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
+    } else {
+        core::ui_revision::bump_game();
+    }
     if (!zone_session_ || zone_session_->state() != SessionState::Connected) return false;
     if (still_current && !still_current()) return false;
     const auto* session = zone_session_.get();
@@ -1346,10 +1476,204 @@ void GameConnection::send_checksums() {
     }
 }
 
+void GameConnection::request_pending_zone_assignment() {
+    ZoneChange request;
+    request.zone_id = pending_zone_assignment_->zone;
+    request.instance_id = pending_zone_assignment_->instance;
+    request.unknown068 = 0xffffffffu;
+    request.unknown072 = 0xffffffffu;
+    request.zone_reason = 0xffffffffu;
+    send_world(encode(request));
+}
+
+void GameConnection::finish_pending_zone_assignment() {
+    pending_zone_assignment_->deadline_ms = 0;
+    pending_zone_assignment_->retry_ms = 0;
+    status_ = "Entering the world";
+    send_world(encode(*world_entry_request_));
+}
+
+void GameConnection::reject_zone_admission(std::string message) {
+    if (state_ == ConnectionState::EnteringWorld && world_session_ && !zone_reentry_) {
+        pending_zone_assignment_.reset();
+        world_entry_request_.reset();
+        error_ = std::move(message);
+        state_ = ConnectionState::CharacterSelect;
+        return;
+    }
+    if (state_ == ConnectionState::ZoneEntering || state_ == ConnectionState::ZoneConnecting ||
+        state_ == ConnectionState::EnteringWorld || state_ == ConnectionState::Zoning) {
+        fail(std::move(message));
+    }
+}
+
+bool GameConnection::handle_world_admission(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpCharacterStillInZone:
+    case kOpWorldInvalidLogin:
+        if (p.data.empty() && (state_ == ConnectionState::WorldAuth || state_ == ConnectionState::EnteringWorld ||
+                               state_ == ConnectionState::Zoning)) {
+            fail(p.opcode == kOpCharacterStillInZone ? "Your character is still in the world. Please try again shortly."
+                                                   : "The world server rejected your login.");
+        }
+        return true;
+    // HandleWorldMessage only sets a flag for these; DoCharacterSelection then shows the game folder's string
+    // (CEverQuest.c around 20370-20420; rof2decomp notes/connection-and-network.md). The fallbacks are Hailstone's.
+    case kOpEntryLevelTooHigh:
+    case kOpEntryCharacterInaccessible:
+        if (p.data.empty()) {
+            const bool level = p.opcode == kOpEntryLevelTooHigh;
+            const std::uint32_t id = level ? 5122 : 5981;
+            reject_zone_admission(strings_.has(id) ? strings_.format(id, std::vector<std::string>{})
+                                  : level        ? std::string("Your character's level is too high to enter the world.")
+                                                 : std::string("That character is inaccessible."));
+        }
+        return true;
+    case kOpEntryRaceUnavailable:
+        if (auto remaining = decode_selected_zone_unavailable(p)) {
+            if (*remaining == 0)
+                reject_zone_admission(strings_.has(5118) ? strings_.format(5118, std::vector<std::string>{})
+                                                         : std::string("That character's race needs an expansion."));
+            else if (state_ == ConnectionState::EnteringWorld) status_ = "Waiting for the selected zone";
+        }
+        return true;
+    case kOpPendingZoneAssignment:
+        if (state_ == ConnectionState::EnteringWorld && world_entry_request_ && !pending_zone_assignment_) {
+            if (auto id = decode_pending_zone_assignment(p); id && (*id & 0xffffu) != 0) {
+                pending_zone_assignment_ = PendingZoneAssignment{static_cast<std::uint16_t>(*id),
+                    static_cast<std::uint16_t>(*id >> 16), session_now_ms() + kPendingZoneAssignmentMs};
+                status_ = "Waiting for the assigned zone";
+                request_pending_zone_assignment();
+            }
+        }
+        return true;
+    case kOpPetitionQueueUpdate:
+        // The staff queue is separate from character selection and player state.
+        return true;
+    default:
+        if (state_ == ConnectionState::EnteringWorld && world_entry_request_ && pending_zone_assignment_ &&
+            pending_zone_assignment_->deadline_ms != 0 && is_op(p, Op::ZoneChange)) {
+            if (auto z = decode_zone_change(p); z && z->zone_id == pending_zone_assignment_->zone &&
+                z->instance_id == pending_zone_assignment_->instance &&
+                (z->char_name.empty() || z->char_name == world_entry_request_->name)) {
+                if (z->success == -1) {
+                    if (!pending_zone_assignment_->retry_ms)
+                        pending_zone_assignment_->retry_ms = session_now_ms() + kZoneChangeRetryDelay.count();
+                } else {
+                    finish_pending_zone_assignment();
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+bool GameConnection::handle_zone_session_control(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpZonePlayerRejected:
+    case kOpZoneAddPlayerRejected:
+        log::warn("{}", p.opcode == kOpZonePlayerRejected ? "Zone rejected this player" : "Zone rejected adding this player");
+        return true;
+    case kOpZoneDisconnect:
+    case kOpLogoutPlayer:
+        if (!p.data.empty() || !zone_session_) return true;
+        if (zone_exit_ != ZoneExit::None || in_zone()) {
+            if (zone_exit_ == ZoneExit::None) zone_exit_ = ZoneExit::CampLogout;
+            zone_session_.reset();
+            leave_zone_dropped();
+        } else if (state_ == ConnectionState::ZoneEntering) {
+            fail("The zone server ended the connection during entry.");
+        }
+        return true;
+    case kOpZoneTransfer:
+        if (in_zone_before_exit() && !zone_change_pending_) {
+            if (auto transfer = decode_zone_transfer(p)) {
+                game::MoveToZoneCall move;
+                move.zone = static_cast<std::int32_t>(transfer->zone |
+                    (static_cast<std::uint32_t>(transfer->instance) << 16));
+                move.x = transfer->y;
+                move.y = transfer->x;
+                move.z = transfer->z;
+                move.heading = transfer->heading;
+                move.reason = static_cast<std::int32_t>(transfer->reason);
+                // An accepted move goes through World even in the same instance. The own spawn supplies the heading.
+                move_to_zone(move);
+            }
+        }
+        return true;
+    case kOpAccountSessionKick:
+        if (in_zone_before_exit() && !zone_change_pending_ && !account_session_kick_ && zone_session_ &&
+            zone_session_->state() == SessionState::Connected &&
+            (p.data.empty() || p.data.size() == kAccountSessionKickReplySize)) {
+            const auto epoch = zone_session_->stats().network.epoch;
+            if (epoch == 0) return true;
+            account_session_kick_ = AccountSessionKick{epoch, session_now_ms() + kAccountSessionKickMs};
+            Confirmation question;
+            question.id = kConfirmAccountSessionKick;
+            question.text = "Another login on this account has requested that you log off. Allow the other login?";
+            question.timeout_ms = static_cast<int>(kAccountSessionKickMs);
+            question.plain_text = true;
+            ask(std::move(question));
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+void GameConnection::answer_account_session_kick(bool yes) {
+    auto offer = std::exchange(account_session_kick_, std::nullopt);
+    if (!offer) return;
+    const auto same_session = [&] {
+        return in_zone_before_exit() && !zone_change_pending_ && zone_session_ &&
+               zone_session_->stats().network.epoch == offer->epoch;
+    };
+    send_zone(encode_account_session_kick_reply(yes && session_now_ms() < offer->deadline_ms), true, same_session);
+}
+
+void GameConnection::note_user_activity() {
+    afk_keepalive_.last_input_ms = now_ms();
+    last_session_input_ms_ = session_now_ms();
+}
+
+void GameConnection::session_control_tick() {
+    update_petition_requests();
+    update_soulmarks();
+    const auto now = session_now_ms();
+    if (staff_zone_pending_ && now >= staff_zone_pending_->expires_ms) {
+        staff_zone_pending_.reset();
+        if (in_zone_before_exit() && !zone_change_pending_)
+            chat(ChatEvent::Kind::System, "The staff travel request timed out.");
+    }
+    if (state_ == ConnectionState::EnteringWorld && world_entry_request_ && pending_zone_assignment_ &&
+        pending_zone_assignment_->deadline_ms != 0) {
+        if (now >= pending_zone_assignment_->deadline_ms) {
+            finish_pending_zone_assignment();
+        } else if (pending_zone_assignment_->retry_ms && now >= pending_zone_assignment_->retry_ms) {
+            pending_zone_assignment_->retry_ms = 0;
+            request_pending_zone_assignment();
+        }
+    }
+    if (account_session_kick_ && (now >= account_session_kick_->deadline_ms || !in_zone_before_exit() || zone_change_pending_)) {
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmAccountSessionKick; });
+        answer_account_session_kick(false);
+    }
+    if (!in_zone_before_exit() || zone_change_pending_) return;
+    if (!last_session_input_ms_) last_session_input_ms_ = now;
+    const bool idle = now - *last_session_input_ms_ > kPlayerIdleMs;
+    if (idle != idle_status_sent_ && send_zone(encode_player_idle_status(idle))) idle_status_sent_ = idle;
+}
+
 void GameConnection::handle_world(const AppPacket& p) {
+    if (handle_world_admission(p)) return;
     Op op = from_wire(p.opcode);
+    if (handle_identity_packet(p, true)) return;
     if (handle_merc(p)) return; // HandleWorldMessage_Mercenary (net/game_connection_merc.cpp)
     switch (op) {
+    case Op::SendMaxCharacters:
+        if (auto limit = decode_max_characters(p)) character_limit_ = *limit;
+        break;
     case Op::ExpansionInfo:
         // The account's expansions (0xde09d4): the character creation's combinations need them.
         if (auto e = decode_expansion_info(p)) world_expansions_ = *e;
@@ -1434,6 +1758,7 @@ void GameConnection::handle_world(const AppPacket& p) {
             auto name = decode_enter_world_name(p);
             EnterWorld e;
             e.name = name && !name->empty() ? *name : character_;
+            world_entry_request_ = e;
             send_world(encode(e));
             state_ = ConnectionState::EnteringWorld;
             zone_reentry_ = true;
@@ -1451,6 +1776,8 @@ void GameConnection::handle_world(const AppPacket& p) {
         }
         auto info = decode_zone_server_info(p);
         if (!info) { fail("could not read the zone server address"); return; }
+        pending_zone_assignment_.reset();
+        world_entry_request_.reset();
         if (state_ == ConnectionState::Zoning) zone_reentry_ = true;
         zone_host_ = info->host.empty() ? ticket_.world_host : info->host;
         zone_port_ = info->port;
@@ -1458,6 +1785,8 @@ void GameConnection::handle_world(const AppPacket& p) {
         // OP_WorldComplete, then the zone is connected once world has dropped the link (case @0x4cac19; EQEmu
         // closes it on OP_WorldComplete). The fresh zone connection replaces any old one.
         zone_session_.reset();
+        reset_staff_tools();
+        idle_status_sent_ = false;
         invalidate_interaction_context();
         server_management_offered_ = false;
         command_account_status_.reset();
@@ -1470,6 +1799,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         world_.spawns.clear();
         ++world_.spawn_set_serial;
         findable_npcs_.clear(); // the old zone's ids
+        reset_find_locations();
         ++findable_npcs_revision_;
         quest_npcs_.clear();    // and quest NPCs: the next zone's are asked for when wanted
         quest_npcs_asked_ = false;
@@ -1482,8 +1812,9 @@ void GameConnection::handle_world(const AppPacket& p) {
         // No target into the new zone: its spawn ids are the new zone's, so the old one would name another NPC.
         world_.target_id = 0;
         target_of_target_ = 0;
-        weather_messages_.clear(); // unconsumed weather from the departing zone session
+        clear_zone_environment();
         own_spawn_seen_ = weather_seen_ = client_spawn_requested_ = zone_ready_ = false;
+        reset_server_movement();
         instrument_published_ = false;
         // The new local EQPlayer (its constructor @0x596ac0): Send_OP_FloatListThing(1) for it, then the samples
         // are forgotten. MoveToZone sent the last zone's already; here they are only forgotten.
@@ -1513,6 +1844,8 @@ void GameConnection::handle_world(const AppPacket& p) {
         stun_state_ = false;
         // The helm goes with the zone: the new zone may reuse the boat's id for another vehicle, which must smooth.
         controlled_boat_ = standing_on_ = world_.driven_id = 0;
+        reset_vehicle_session();
+        cancel_local_fling();
         spell_book_open_ = false; // MoveToZone closes the book
         respawn_.reset();
         clear_hover_rez();
@@ -1536,6 +1869,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         effect_packets_.clear();
         // Cues not yet taken name the old zone's spawn ids, which the new zone reuses for others.
         effect_cues_.clear();
+        local_animation_offers_.clear();
         level_effect_cues_.clear();
         // The same for the sound cues tied to a spawn or a place in the old zone (a hit, a cast, a door). A 2D
         // wave, the level-up sound and the new-mail sound name neither and would have played already in the
@@ -1552,6 +1886,9 @@ void GameConnection::handle_world(const AppPacket& p) {
         doors_.clear();
         door_target_.reset();
         ground_objects_.clear();
+        loose_coins_.clear();
+        named_scene_objects_.clear();
+        replace_spline_paths({});
         world_container_.reset();
         world_container_requested_.reset();
         close_tradeskill();
@@ -1576,6 +1913,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         // Finds asked in the old zone and never answered there: the new zone's first /find reply is not theirs.
         find_requests_.clear();
         npc_find_identity_.reset();
+        expedition_find_identity_.reset();
         quiet_path_.reset();
         shown_find_lease_ = {};
         shown_find_silent_ = false;
@@ -1584,6 +1922,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         tracking_request_.reset(); tracking_data_.reset(); tracking_actors_.clear();
         tracking_request_retired_ = false;
         expedition_.compass.clear();
+        ++expedition_assignment_revision_;
         // NPC windows close with the zone (a guild bank deposit outside the guild hall would lose the item).
         reset_real_estate_for_zone();
         guild_bank_.banker = 0;
@@ -1597,6 +1936,8 @@ void GameConnection::handle_world(const AppPacket& p) {
     }
     case Op::ZoneUnavail: {
         auto zone = decode_zone_unavail(p);
+        pending_zone_assignment_.reset();
+        world_entry_request_.reset();
         error_ = "That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".";
         state_ = ConnectionState::CharacterSelect;
         zone_reentry_ = false;
@@ -1635,6 +1976,10 @@ std::string GameConnection::guild_member_class(std::uint32_t class_value) const 
 
 void GameConnection::create_character(const std::string& name, const CharCreate& request) {
     if (state_ != ConnectionState::CharacterSelect) return;
+    if (!has_character_slot()) {
+        error_ = "This account has reached its character limit.";
+        return;
+    }
     NameApproval a;
     a.name = name;
     a.race = request.race;
@@ -1685,6 +2030,8 @@ std::optional<ServerProfile> GameConnection::saved_server() const {
 
 void GameConnection::enter_world(const std::string& name, bool return_home) {
     if (state_ != ConnectionState::CharacterSelect) return;
+    reset_identity_for_character();
+    tasks_.point_changes.reset();
     adventure_ = {};
     ++adventure_assignment_revision_;
     adventure_requested_recruiter_ = 0;
@@ -1709,6 +2056,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     }
     load_chat_filters(); // the character's chat.ini over eqclient.ini's
     load_client_options(); // and options.ini
+    load_race_change_reminder();
     load_kept_items();     // Hailstone: the Keep marks (kept_items.txt)
     blocked_buffs_ = {};   // the character's own come from its ini at the zone-in (restore_blocked_buffs)
     load_bank_snapshot();  // Hailstone: the bank as last seen (bank.dat)
@@ -1717,11 +2065,30 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     // DoCharacterSelection @0x53aac0: byte 0x44 is the Return Home flag and byte 0x45 is set with it (or with the
     // tutorial's), so the u32 EQEmu reads as return_home is 0x101.
     if (return_home) e.return_home = 0x101;
+    world_entry_request_ = e;
     send_world(encode(e));
     error_.clear();
     state_ = ConnectionState::EnteringWorld;
     zone_reentry_ = false;
     status_ = (return_home ? "Returning home as " : "Entering the world as ") + name;
+}
+
+void GameConnection::quit_character_select() {
+    if ((state_ != ConnectionState::CharacterSelect && state_ != ConnectionState::Creating) ||
+        !world_session_ || world_session_->state() != SessionState::Connected) return;
+    world_session_->set_no_hold(true);
+    send_world(AppPacket(kOpQuitCharacterSelect));
+    if (world_session_) {
+        // Give the reliable send time to leave before the login screen releases the connection.
+        world_session_->disconnect();
+        const auto deadline = Clock::now() + std::chrono::milliseconds(250);
+        while (world_session_->state() == SessionState::Disconnecting && Clock::now() < deadline) {
+            world_session_->update();
+            if (world_session_->state() == SessionState::Disconnecting)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    disconnect();
 }
 
 // ---------------------------------------------------------------- zone
@@ -1760,6 +2127,176 @@ void GameConnection::set_spawn_motion(game::Spawn& s, const Motion& m) {
     s.update_time = steady_seconds();
 }
 
+void GameConnection::apply_spawn_position_update(const SpawnPositionUpdate& update) {
+    rider_update(update.spawn_id, update.motion);
+    core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
+    if (update.spawn_id != 0 && (update.spawn_id == world_.player_id || update.spawn_id == world_.target_id))
+        core::ui_revision::bump(core::ui_revision::Source::Motion);
+}
+
+namespace {
+
+bool valid_server_position(const glm::vec3& position) {
+    return std::abs(position.x) <= 1.0e7f && std::abs(position.y) <= 1.0e7f && std::abs(position.z) <= 1.0e7f;
+}
+
+void snap_spawn_pose(game::Spawn& spawn, const glm::vec3& position, float heading) {
+    spawn.position = spawn.display_position = position;
+    spawn.heading = spawn.display_heading = heading;
+    spawn.velocity = spawn.display_error = glm::vec3(0.0f);
+    spawn.fling.reset();
+    spawn.display_correction_velocity = glm::vec2(0.0f);
+    spawn.speed_run = spawn.speed_heading = spawn.display_heading_error = 0.0f;
+    spawn.animate_position_correction = false;
+    spawn.display_valid = true;
+    spawn.update_position = position;
+    spawn.update_time = steady_seconds();
+    spawn.on_vehicle = 0;
+    spawn.vehicle_checked = -1.0;
+}
+
+} // namespace
+
+void GameConnection::reset_server_movement() {
+    if (server_frozen_ && pstatus_.stand_state == kStandFreeze) {
+        pstatus_.stand_state = kStandStanding;
+        if (auto me = world_.spawns.find(world_.player_id); me != world_.spawns.end())
+            me->second.stand_state = kStandStanding;
+    }
+    server_frozen_ = false;
+    underworld_state_ = UnderworldState::Above;
+    server_motion_correction_.reset();
+}
+
+void GameConnection::apply_server_heading(float heading) {
+    if (!in_zone_before_exit() || zone_change_pending_ || pstatus_.dead || !std::isfinite(heading)) return;
+    auto me = world_.spawns.find(world_.player_id);
+    if (me == world_.spawns.end()) return;
+    heading_ = me->second.heading = me->second.display_heading = game::wrap_heading(heading);
+    if (!server_motion_correction_) server_motion_correction_.emplace();
+    server_motion_correction_->heading = heading_;
+    motion_dirty_ = true;
+    core::ui_revision::bump(core::ui_revision::Source::Motion);
+}
+
+void GameConnection::apply_server_position(const glm::vec3& position, std::optional<float> heading,
+                                           bool settle_on_ground) {
+    if (!valid_server_position(position) || pstatus_.dead) return;
+    auto me = world_.spawns.find(world_.player_id);
+    if (me == world_.spawns.end()) return;
+    cancel_local_fling();
+    if (heading) heading_ = game::wrap_heading(*heading);
+    snap_spawn_pose(me->second, position, heading_);
+    if (const auto mount = world_.spawns.find(me->second.mount_id); mount != world_.spawns.end())
+        snap_spawn_pose(mount->second, position, heading_);
+    position_ = position;
+    velocity_ = glm::vec3(0.0f);
+    speed_run_ = 0.0f;
+    moving_ = false;
+    motion_known_ = motion_dirty_ = true;
+    waiting_for_port_ = false;
+    standing_on_ = 0;
+    underworld_state_ = UnderworldState::Above;
+    ++speed_stops_;
+    ++turn_stops_;
+    if (!server_motion_correction_) server_motion_correction_.emplace();
+    server_motion_correction_->position = position;
+    if (heading) server_motion_correction_->heading = heading_;
+    server_motion_correction_->settle_on_ground = settle_on_ground;
+    core::ui_revision::bump(core::ui_revision::Source::Motion);
+    core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
+}
+
+void GameConnection::set_server_control_frozen(bool frozen) {
+    auto me = world_.spawns.find(world_.player_id);
+    if (me == world_.spawns.end() || pstatus_.dead) return;
+    if (frozen && !server_frozen_) {
+        cancel_local_fling();
+        send_position_history(true);
+        me->second.speed_run = me->second.speed_heading = 0.0f;
+        me->second.velocity.x = me->second.velocity.y = 0.0f;
+        velocity_.x = velocity_.y = 0.0f;
+        speed_run_ = 0.0f;
+        moving_ = false;
+        ++speed_stops_;
+        ++turn_stops_;
+    }
+    server_frozen_ = frozen;
+    pstatus_.stand_state = me->second.stand_state = frozen ? kStandFreeze : kStandStanding;
+    core::ui_revision::bump_game();
+}
+
+bool GameConnection::handle_movement_packet(const AppPacket& p) {
+    if (p.opcode == kOpSpawnPositionBatch) {
+        if (auto updates = decode_spawn_position_batch(p)) {
+            for (const auto& update : *updates) apply_spawn_position_update(update);
+        }
+        return true;
+    }
+    const bool active = in_zone_before_exit() && !zone_change_pending_;
+    switch (p.opcode) {
+    case kOpSpawnPositionReset: {
+        const auto reset = decode_spawn_position_reset(p);
+        if (!reset || !active || reset->spawn_id == 0) return true;
+        if (reset->spawn_id == world_.player_id || reset->spawn_id == mount_id()) {
+            apply_server_position(reset->position, std::nullopt, false);
+        } else if (auto spawn = world_.spawns.find(reset->spawn_id); spawn != world_.spawns.end()) {
+            snap_spawn_pose(spawn->second, reset->position, spawn->second.heading);
+            core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
+            if (reset->spawn_id == world_.target_id) core::ui_revision::bump(core::ui_revision::Source::Motion);
+        }
+        return true;
+    }
+    case kOpRubberbandPlayer: {
+        const auto correction = decode_rubberband_player(p);
+        if (!correction || !active) return true;
+        glm::vec3 position = correction->position;
+        float heading = game::wrap_heading(correction->heading);
+        if (correction->vehicle_id) {
+            const auto vehicle = world_.spawns.find(correction->vehicle_id);
+            if (vehicle == world_.spawns.end()) return true;
+            const auto pose = game::drawn_pose(vehicle->second);
+            game::mechanics::VehicleBody body{position.x, position.y, position.z, 0.0f, 0.0f, 0.0f, heading};
+            game::mechanics::vehicle_to_world({pose.position.x, pose.position.y, pose.position.z, pose.heading, 0.0f},
+                                              body);
+            position = {body.x, body.y, body.z};
+            heading = body.heading;
+        }
+        if (valid_server_position(position) && world_.player() && !pstatus_.dead) {
+            apply_server_position(position, std::trunc(heading), false);
+            standing_on_ = correction->vehicle_id;
+        }
+        return true;
+    }
+    case kOpRestoreLocalPosition:
+        if (active && new_zone_ && !pstatus_.dead) {
+            const glm::vec3 safe{new_zone_->safe_y, new_zone_->safe_x, new_zone_->safe_z};
+            apply_server_position(safe, std::nullopt, true);
+        }
+        return true;
+    case kOpFreezePlayer:
+    case kOpHoldPlayerFrozen:
+    case kOpUnfreezePlayer:
+    case kOpUnfreezePlayerAlternate:
+        if (active) {
+            const auto name = decode_player_control_name(p);
+            const auto* me = world_.player();
+            if (name && me && *name == me->name)
+                set_server_control_frozen(p.opcode == kOpFreezePlayer || p.opcode == kOpHoldPlayerFrozen);
+        }
+        return true;
+    case kOpPlayerControlRestored:
+        if (active && world_.player() && !pstatus_.dead) {
+            set_server_control_frozen(false);
+            if (strings_.has(1394)) system(1394, {}, 4);
+            else chat(ChatEvent::Kind::System, "You have control of yourself again.", 0, 4);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 void GameConnection::smooth(float dt, const game::WorldState::FloorFn& floor,
                             const game::WorldState::ActorModelFn& actor_model,
                             const game::WorldState::RegionFn& region,
@@ -1769,7 +2306,7 @@ void GameConnection::smooth(float dt, const game::WorldState::FloorFn& floor,
                             bool ground_floor_includes_zone) {
     mount_up(world_.make_actors(actor_model));
     world_.smooth(dt, steady_seconds(), floor, region, vehicle_under, ground_floor, collision,
-                  ground_floor_includes_zone);
+                  ground_floor_includes_zone, [this](std::uint32_t id) { return physics_effect_offset(id); });
 }
 
 void GameConnection::smooth_vehicles(float dt) { world_.smooth_vehicles(dt, steady_seconds()); }
@@ -1809,6 +2346,13 @@ void GameConnection::apply_spawn(const Spawn& s) {
     out.heights.height = s.size;
     out.actor_made = false;
     out.physics_step_ms.reset();
+    out.fling.reset();
+    if (out.id == world_.player_id) cancel_local_fling();
+    out.physics_effects.clear();
+    out.physics_effect_offset = glm::vec3(0.0f);
+    for (const auto& effect : s.physics_effects) {
+        out.physics_effects.push_back({effect[0], effect[1], effect[2], static_cast<std::int32_t>(effect[3])});
+    }
     out.form_mount_id = 0;
     world_.set_heights(out);
     out.melee_radius = s.melee_radius;
@@ -1823,7 +2367,14 @@ void GameConnection::apply_spawn(const Spawn& s) {
     out.targetable = s.targetable;
     out.cyclable = s.targetable_with_hotkey;
     out.show_name = s.show_name;
+    out.npc_name = false;
+    out.npc_combat_level_cap.reset();
     out.click_through = (s.bitfield >> 31) != 0;
+    out.removal_pending = false;
+    out.suppress_fidgets = (s.bitfield & (1u << 30)) != 0;
+    out.particle_radius = std::isfinite(s.emitter_scaling_radius) ? s.emitter_scaling_radius : -1.0f;
+    out.weapon_animation_columns = s.weapon_animation_columns;
+    out.animation_sound_until_ms = 0;
     out.mercenary = s.is_mercenary != 0;
     out.body_type = s.body_type;
     out.properties = s.properties;
@@ -2095,6 +2646,7 @@ void GameConnection::finish_zone_in() {
     }
     status_.clear();
     report_state_ = 1; // Cmd_report's 0xddf640, set at each zone-in (the 0x345d step)
+    if (character_fallback_pending_) show_character_fallback_notice();
     // ProcessGame's zone-in after a death (CEverQuest +0x39580, set by 0x531730): the death tip, once.
     if (death_tip_pending_) {
         death_tip_pending_ = false;
@@ -2117,6 +2669,7 @@ void GameConnection::finish_zone_in() {
     if (entered) send_zone(encode_hailstone_guild({}));
     // And the server's settings for the client; a server without Hailstone's script does not answer.
     if (entered) request_hailstone_settings();
+    if (entered) request_race_change_options();
     // The camera effect's reset @0x4939b0 runs on the zone-in: a new zone starts unshaken.
     camera_shake_.reset();
     // DoMainLoop after ReadyEnterWorld: the task window rebuilt and the task compass mark looked for (0x76ff50).
@@ -2164,6 +2717,152 @@ std::optional<TimeOfDay> GameConnection::current_time_of_day(double* subminute_r
     return advance_time_of_day(*time_, static_cast<std::uint32_t>(seconds));
 }
 
+void GameConnection::remove_zone_spawn(std::uint32_t id, bool decayed) {
+    remove_spline_attachment(id);
+    if (findable_npcs_.erase(id)) ++findable_npcs_revision_;
+    duel_spawn_removed(id, decayed);
+    if (trade_ && trade_->partner_id == id) trade_cancel();
+    spawn_leaving(id);
+    forget_leadership_spawn(id);
+    group_.mana_percent.erase(id);
+    group_.endurance_percent.erase(id);
+    forget_group_vital(id);
+    spells_.others.erase(id);
+    cast_stage_shown_.erase(id);
+    if (spells_.target_buffs_entity == id) {
+        spells_.target_buffs_entity = 0;
+        spells_.target_buffs.clear();
+    }
+    if (aggro_.target_id == id) aggro_.received = {};
+    if (world_.spawns.erase(id)) ++world_.spawn_set_serial;
+    forget_pet_spawn(id);
+    if (pets_.pet_target == id) pets_.pet_target = 0;
+    if (world_.target_id == id) {
+        if (attack_until_xtarget_clear_ && auto_attack_ && xtarget_holds_spawn(id)) attack_held_for_xtarget_ = true;
+        else set_auto_attack(false);
+        world_.target_id = 0;
+        target_of_target_ = 0;
+        auto_target_xtarget_due_ = true;
+    }
+    forget_auto_target_attacker(id);
+}
+
+bool GameConnection::handle_spawn_presentation(const AppPacket& p) {
+    const auto find = [&](std::uint32_t id) -> game::Spawn* {
+        auto it = world_.spawns.find(id);
+        return it == world_.spawns.end() ? nullptr : &it->second;
+    };
+    switch (p.opcode) {
+    case kOpSpawnSpellVisual:
+    case kOpSpawnSpellVisualBatch:
+        if (auto visuals = decode_spawn_spell_visuals(p)) {
+            for (const auto& visual : *visuals) {
+                if (effect_cues_.size() >= 1024) break;
+                const auto* at = find(visual.spawn_id);
+                if (!at || !spell_table_->get(visual.spell_id)) continue;
+                // Installed effect records end at the impact stage. Use that stage for direct spell visuals.
+                SpellEffectCue cue{2, at->id, at->id, visual.spell_id, 0, at->id};
+                cue.spawn_visual_incarnation = at->incarnation;
+                effect_cues_.push_back(cue);
+            }
+        }
+        return true;
+    case kOpSpawnClickThrough:
+    case kOpSpawnTargetCycle:
+    case kOpSpawnNameVisible:
+    case kOpSpawnLookingForGroup:
+    case kOpSpawnFidgetControl:
+        if (auto v = decode_spawn_flag_update(p)) {
+            if (auto* at = find(v->spawn_id)) {
+                if (p.opcode == kOpSpawnClickThrough && at->click_through != v->enabled) {
+                    at->click_through = v->enabled;
+                    ++world_.spawn_set_serial;
+                }
+                if (p.opcode == kOpSpawnTargetCycle) at->cyclable = v->enabled;
+                if (p.opcode == kOpSpawnNameVisible) at->show_name = v->enabled;
+                if (p.opcode == kOpSpawnLookingForGroup) {
+                    at->lfg = v->enabled;
+                    if (at->id == world_.player_id) social_.lfg = v->enabled;
+                }
+                if (p.opcode == kOpSpawnFidgetControl) at->suppress_fidgets = v->enabled;
+                if (p.opcode != kOpSpawnFidgetControl) core::ui_revision::bump(core::ui_revision::Source::Game);
+            }
+        }
+        return true;
+    case kOpSpawnRemovalPending:
+        if (auto id = decode_pending_spawn_removal(p); id && *id != world_.player_id) {
+            if (auto* at = find(*id); at && !at->removal_pending) {
+                at->removal_pending = true;
+                ++world_.spawn_set_serial;
+            }
+            if (findable_npcs_.erase(*id)) ++findable_npcs_revision_;
+        }
+        return true;
+    case kOpSpawnRemoveByName:
+        if (auto name = decode_remove_spawn_name(p)) {
+            std::optional<std::uint32_t> match;
+            for (const auto& [id, at] : world_.spawns) {
+                if (!iequals(at.name, *name)) continue;
+                if (match || id == world_.player_id) return true;
+                match = id;
+            }
+            if (match) remove_zone_spawn(*match, false);
+        }
+        return true;
+    case kOpSpawnParticleRadius:
+        if (auto v = decode_spawn_radius_update(p))
+            if (auto* at = find(v->spawn_id)) at->particle_radius = v->radius;
+        return true;
+    case kOpSpawnAnimationTimer:
+        if (auto v = decode_spawn_value_update(p))
+            if (auto* at = find(v->spawn_id))
+                at->animation_sound_until_ms = v->value ? now_ms() + v->value : 0;
+        return true;
+    case kOpSpawnWeaponModel:
+    case kOpSpawnBodyHead:
+    case kOpSpawnWeaponAnimationColumn:
+        if (auto v = decode_spawn_appearance_values(p)) {
+            // The reserved body/head marker belongs to the zone heartbeat exchange.
+            if (p.opcode == kOpSpawnBodyHead && v->spawn_id == 0xffffdc19u) return true;
+            if (auto* at = find(v->spawn_id)) {
+                auto& a = at->appearance;
+                if (p.opcode == kOpSpawnWeaponModel) {
+                    const auto slot = (v->first & 0xffu) != 0 ? game::kSlotPrimary : game::kSlotSecondary;
+                    a.material[slot] = static_cast<std::int32_t>(v->second) > 0 ? v->second : 0;
+                } else if (p.opcode == kOpSpawnWeaponAnimationColumn) {
+                    if (v->first < at->weapon_animation_columns.size() && (v->second < 6 || v->second == 0xffffffffu))
+                        at->weapon_animation_columns[v->first] = static_cast<std::int32_t>(v->second);
+                } else if (game::is_pc_model_race(at->race)) {
+                    a.texture = game::kNoTexture;
+                    game::apply_wear_change(a, game::kSlotHead, v->second, 0, 0);
+                    for (std::uint8_t slot = game::kSlotChest; slot <= game::kSlotFeet; ++slot)
+                        game::apply_wear_change(a, slot, v->first, 0, 0);
+                } else if (v->first <= 30 && v->second <= 30) {
+                    a.texture = static_cast<std::uint8_t>(v->first);
+                    a.helm = static_cast<std::uint8_t>(v->second);
+                }
+                if (at->id == world_.player_id) core::ui_revision::bump(core::ui_revision::Source::Game);
+            }
+        }
+        return true;
+    case kOpLocalAnimation:
+        if (in_zone_before_exit() && !zone_change_pending_) {
+            if (auto cmd = decode_local_animation_command(p)) {
+                if (auto* local = find(world_.player_id); local && local_animation_offers_.size() < 64)
+                    local_animation_offers_.push_back({*cmd, local->incarnation});
+            }
+        }
+        return true;
+    default: return false;
+    }
+}
+
+void GameConnection::answer_local_animation(const LocalAnimationOffer& offer, std::uint32_t duration_ms) {
+    if (!in_zone_before_exit() || zone_change_pending_) return;
+    const auto* local = world_.player();
+    if (local && local->incarnation == offer.incarnation) send_zone(encode_local_animation_duration(duration_ms));
+}
+
 void GameConnection::handle_zone(const AppPacket& p) {
     struct ZonePacketGuard {
         bool& flag;
@@ -2185,6 +2884,44 @@ void GameConnection::handle_zone(const AppPacket& p) {
         }
     }
     if (options_.zone_packet_tap) options_.zone_packet_tap(p);
+    if (handle_zone_session_control(p)) return;
+    if (handle_find_location_data(p)) return;
+    switch (p.opcode) {
+    case kZoneEnvironmentOverrides:
+        if (auto update = decode_zone_environment_overrides(p)) environment_overrides_ = std::move(*update);
+        return;
+    case kNamedEnvironmentEmitter:
+        if (auto update = decode_named_environment_emitter(p)) {
+            auto prior = std::find_if(environment_emitters_.begin(), environment_emitters_.end(),
+                                      [&](const auto& emitter) { return iequals(emitter.name, update->name); });
+            if (prior != environment_emitters_.end()) *prior = std::move(*update);
+            else if (environment_emitters_.size() < 256) environment_emitters_.push_back(std::move(*update));
+        }
+        return;
+    case kZonePostEffect:
+        if (auto update = decode_zone_post_effect(p)) zone_post_effects_[update->effect] = *update;
+        return;
+    case kPositionalWave:
+        if (auto sound = decode_positional_wave(p); sound && sound->spawn_id != 0 && sound->wave != 0 &&
+            world_.spawns.contains(sound->spawn_id)) {
+            SoundCue cue;
+            cue.kind = SoundCue::Kind::PositionalWave;
+            cue.target = sound->spawn_id;
+            cue.spell = static_cast<std::uint32_t>(sound->wave);
+            sound_cues_.push_back(cue);
+        }
+        return;
+    case kWelcomeScreenUrl:
+        if (auto value = decode_welcome_screen_url(p)) welcome_screen_url_ = std::move(*value);
+        return;
+    default:
+        break;
+    }
+    if (handle_scene_object(p)) return;
+    if (handle_movement_packet(p)) return;
+    if (handle_alternate_combat(p) || handle_spell_updates(p)) return;
+    if (handle_petitions(p) || handle_soulmark_packet(p) || handle_staff_action(p) || handle_staff_lookup(p)) return;
+    if (handle_identity_packet(p, false) || handle_race_change_packet(p)) return;
     if (p.opcode == kOpHsGroupVitals) {
         handle_group_vitals(p);
         return;
@@ -2205,11 +2942,15 @@ void GameConnection::handle_zone(const AppPacket& p) {
     if (handle_merc(p)) return;
     if (handle_name_change(p)) return; // net/game_connection_names.cpp
     if (handle_spawn_rename(p)) return; // net/game_connection_rename.cpp
+    if (handle_spawn_presentation(p)) return;
     if (handle_group_search(p)) return; // the group finder's replies (net/game_connection_group_search.cpp)
     if (handle_marketplace(p)) return;  // the marketplace's packets (net/game_connection_marketplace.cpp)
     if (handle_rewards(p)) return; // the two stock Select Reward managers
     if (handle_achievements(p)) return;
     if (handle_real_estate(p)) return; // net/game_connection_real_estate.cpp
+    if (handle_vehicle_transfer(p)) return;
+    if (handle_directed_motion(p)) return;
+    if (handle_optional_ui_packet(p)) return;
     if (p.opcode == kOpHailstoneGuildReply) {
         if (auto g = decode_hailstone_guild(p)) handle_hailstone_guild(*g);
         else log::warn("a bad OP_HailstoneGuildReply ({} bytes) ignored", p.data.size());
@@ -2315,12 +3056,21 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (name == character_) chat_blocked_ = p.opcode == kOpChatBlockOn;
         return;
     }
+    if (p.opcode == kOpChatCopyRequest || p.opcode == kOpChatCopyCancel) {
+        handle_chat_copy_control(p);
+        return;
+    }
+    if (handle_zone_chat_notice(p)) return;
     Op op = from_wire(p.opcode);
+    if (handle_profile_progression(op, p) || handle_adventure_status(p) || handle_task_status(p)) return;
     handle_ability(op, p);
     if (handle_fellowship(p)) return;
     if (handle_guild_banner(op, p)) return;
+    if (handle_additional_group_packet(p)) return;
     switch (op) {
     case Op::PlayerProfile:
+        level_before_snapshot_.reset();
+        last_level_gain_notice_.reset();
         pending_armor_dye_.reset();
         profile_ = decode_player_profile(p);
         if (profile_) drunkenness_ = static_cast<std::int32_t>(std::min(profile_->intoxication, 200u));
@@ -2479,9 +3229,13 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto w = decode_weather(p)) {
             log::info("weather: OP_Weather kind {:#x} intensity {}", w->kind, w->intensity);
             weather_messages_.push_back(*w);
+            zone_weather_ = *w;
         }
         weather_seen_ = true;
         maybe_request_client_spawn();
+        break;
+    case Op::PlayMP3:
+        if (auto file = decode_zone_mp3(p)) zone_mp3_ = std::move(*file);
         break;
     case Op::NewZone:
         new_zone_ = decode_new_zone(p);
@@ -2523,46 +3277,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::NPCMoveUpdate: {
         auto u = op == Op::NPCMoveUpdate ? decode_npc_move_update(p) : decode_spawn_position_update(p);
         if (!u) break;
-        rider_update(u->spawn_id, u->motion);
+        apply_spawn_position_update(*u);
         break;
     }
     case Op::DeleteSpawn:
-        if (auto id = decode_delete_spawn(p)) {
-            if (findable_npcs_.erase(*id)) ++findable_npcs_revision_;
-            duel_spawn_removed(*id, decode_delete_spawn_decayed(p).value_or(false));
-            // msgEQRmPlayer: the trade partner (pinstTradeTarget) leaving cancels and closes the trade
-            // (CTradeWnd_CancelAndClose, which sends OP_CancelTrade). EQEmu tells only the player who left.
-            if (trade_ && trade_->partner_id == *id) trade_cancel();
-            spawn_leaving(*id);
-            forget_leadership_spawn(*id);
-            // Observations belong to this actor's lifetime, not the numerical id a later actor may reuse.
-            group_.mana_percent.erase(*id);
-            group_.endurance_percent.erase(*id);
-            forget_group_vital(*id);
-            spells_.others.erase(*id);
-            cast_stage_shown_.erase(*id);
-            if (spells_.target_buffs_entity == *id) {
-                spells_.target_buffs_entity = 0;
-                spells_.target_buffs.clear();
-            }
-            if (aggro_.target_id == *id) aggro_.received = {};
-            if (world_.spawns.erase(*id)) ++world_.spawn_set_serial;
-            group_.mana_percent.erase(*id);
-            group_.endurance_percent.erase(*id);
-            forget_pet_spawn(*id);
-            if (pets_.pet_target == *id) pets_.pet_target = 0;
-            // msgEQRmPlayer @0x4b8380: the target leaving stops auto attack and clears the target (no OP_TargetMouse).
-            // Hailstone, as after a death: attack_until_xtarget_clear keeps attacking while the extended target list
-            // has more, and auto_target_xtarget may pick another attacker.
-            if (world_.target_id == *id) {
-                if (attack_until_xtarget_clear_ && auto_attack_ && xtarget_holds_spawn(*id)) attack_held_for_xtarget_ = true;
-                else set_auto_attack(false);
-                world_.target_id = 0;
-                target_of_target_ = 0;
-                auto_target_xtarget_due_ = true;
-            }
-            forget_auto_target_attacker(*id);
-        }
+        if (auto id = decode_delete_spawn(p)) remove_zone_spawn(*id, decode_delete_spawn_decayed(p).value_or(false));
         break;
     case Op::SetBodyType:
         if (auto update = decode_set_body_type(p)) {
@@ -2616,7 +3335,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (it != world_.spawns.end())
                 game::apply_wear_change(it->second.appearance, w->slot, w->armor.material, w->armor.hero_forge_model,
                                         w->tint, w->armor.unknown1, w->armor.elite_material, w->armor.material2);
-            // A matching self wear change confirms this slot even if the server later refuses another slot.
+   // A matching self wear change confirms this slot even if the server later refuses another slot.
             if (w->spawn_id == world_.player_id && pending_armor_dye_ && profile_ &&
                 w->slot < pending_armor_dye_->colors.size() && w->slot < profile_->equipment_tint.size() &&
                 pending_armor_dye_->colors[w->slot] == w->tint) {
@@ -2625,6 +3344,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 if (std::ranges::none_of(pending_armor_dye_->colors, [](const auto& color) { return color.has_value(); }))
                     pending_armor_dye_.reset();
             }
+            // A spawn's model alone: no HUD window shows another's gear (core/ui_revision.h); the player's own, an
+            // appearance or item preview may.
+            if (w->spawn_id != 0 && w->spawn_id == world_.player_id) core::ui_revision::bump(core::ui_revision::Source::Game);
         }
         break;
     case Op::Dye:
@@ -2753,6 +3475,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::ShopEnd:
     case Op::ShopEndConfirm:
     case Op::ShopDelItem:
+    case Op::ShopParcelIcon:
     case Op::ShopDeleteParcel:
     case Op::ShopSendParcel:
     case Op::ShopRetrieveParcel:
@@ -2780,6 +3503,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::CancelInvite:
     case Op::GroupUpdate:
     case Op::GroupRoles:
+    case Op::AssistGroup:
     case Op::GroupUpdateB:
     case Op::GroupAcknowledge:
     case Op::GroupDisbandYou:
@@ -2795,6 +3519,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::ClearNPCMarks:
     case Op::RaidClearNPCMarks:
     case Op::InspectBuffs:
+    case Op::ClearLeadershipAbilities:
     case Op::UpdateLeadershipAA:
     case Op::LeadershipExpUpdate:
     case Op::MobManaUpdate:
@@ -2820,6 +3545,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::WhoAllResponse:
     case Op::RandomReply:
     case Op::Assist:
+    case Op::SetChatServer2:
     case Op::GuildsList:
     case Op::GuildMOTD:
     case Op::GetGuildMOTDReply:
@@ -2827,11 +3553,23 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::GuildMemberUpdate:
     case Op::GuildMemberAdd:
     case Op::GuildMemberDelete:
+    case Op::GuildMemberRename:
     case Op::GuildMemberLevel:
     case Op::GuildMemberPublicNote:
     case Op::SetGuildRank:
     case Op::GuildMemberRankAltBanker:
-    case Op::GuildMemberDetails:
+    case Op::GuildDeleteGuild:
+    case Op::GuildRenameGuild:
+    case Op::GuildDirectoryNameUpdate:
+    case Op::GuildIdReassignment:
+    case Op::GuildCreationResult:
+    case Op::GuildNeighborhoodCreated:
+    case Op::GuildBannerPlanted:
+    case Op::GuildBannerPulledUp:
+    case Op::GuildWar:
+    case Op::GuildPeace:
+    case Op::GuildWarResult:
+    case Op::GuildPeaceResult:
     case Op::GuildInvite:
     case Op::ConsentResponse:
     case Op::DenyResponse:
@@ -3230,6 +3968,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 break;
             }
             zone_change_pending_ = false;
+            vehicle_transfer_pending_ = false;
             zone_change_retry_at_ = {};
             if (z->success == 1 && state_ == ConnectionState::Zoning) {
                 // A second answer (seen live after a zone-line request) must
@@ -3458,6 +4197,7 @@ void GameConnection::set_player_motion(const glm::vec3& position, float heading,
 void GameConnection::send_position(bool force, glm::vec3 position, bool reliable) {
     // A dead player's spawn is a corpse now; nothing to report until the re-zone.
     if (!zone_session_ || world_.player_id == 0 || pstatus_.dead) return;
+    if (server_motion_correction_ && server_motion_correction_->position) return;
     reconcile_eye_control();
     send_eye_position(force);
     const auto now = options_.session.clock ? options_.session.clock() : Clock::now();
@@ -3573,6 +4313,14 @@ void GameConnection::send_eye_position(bool force) {
 }
 
 void GameConnection::leave_zone_dropped() {
+    reset_server_movement();
+    reset_staff_tools();
+    close_race_change();
+    race_change_.pending = false;
+    discard_questions([](const Confirmation& c) {
+        return c.id == kConfirmCharacterNameApproval || c.id == kConfirmNameChangeApproval;
+    });
+    clear_zone_environment();
     reset_achievements();
     reset_rewards();
     spell_id_limit_ = game::kRof2StockMaxSpellId;
@@ -3596,6 +4344,7 @@ void GameConnection::leave_zone_dropped() {
 }
 
 void GameConnection::start_zone_change(const ZoneChange& request) {
+    vehicle_transfer_pending_ = false;
     if (respawn_ || respawn_spawn_pending_) {
         clear_hover_rez();
         discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
@@ -3634,6 +4383,21 @@ void GameConnection::simulate_link_loss() {
 }
 
 void GameConnection::disconnect() {
+    cancel_local_fling();
+    spell_table_ = file_spell_table_;
+    regen_divisors_.reset();
+    pstatus_.berserk = false;
+    reset_server_movement();
+    reset_vehicle_session();
+    vehicle_transfer_name_.clear();
+    reset_staff_tools();
+    clear_chat_copy();
+    reset_identity_for_character();
+    clear_zone_environment();
+    first_use_alerts_.clear();
+    polls_.clear();
+    eligible_poll_ids_.clear();
+    server_window_requests_.clear();
     close_server_management();
     pending_armor_dye_.reset();
     group_vitals_offered_ = false;
@@ -3653,6 +4417,11 @@ void GameConnection::disconnect() {
     release_eye_control();
     blood_spurts_.clear();
     world_drop_pending_ = false;
+    pending_zone_assignment_.reset();
+    world_entry_request_.reset();
+    account_session_kick_.reset();
+    last_session_input_ms_.reset();
+    idle_status_sent_ = false;
     zone_exit_ = ZoneExit::None;
     if (chat_server_) chat_server_->disconnect();
     if (zone_session_) zone_session_->disconnect();
@@ -3669,10 +4438,28 @@ void GameConnection::disconnect() {
     if (state_ != ConnectionState::Disconnected) state_ = ConnectionState::Disconnected;
 }
 
+void GameConnection::clear_zone_environment() {
+    weather_messages_.clear();
+    zone_weather_.reset();
+    environment_overrides_.reset();
+    environment_emitters_.clear();
+    zone_mp3_.reset();
+    zone_post_effects_ = {};
+    welcome_screen_url_.clear();
+    std::erase_if(sound_cues_, [](const SoundCue& cue) { return cue.kind == SoundCue::Kind::PositionalWave; });
+}
+
 // ---------------------------------------------------------------- combat
 
 void GameConnection::set_target(std::uint32_t spawn_id) {
-    if (spawn_id == world_.target_id) return;
+    if (!update_target(spawn_id)) return;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::Target, .argument = spawn_id})) return;
+    // Group disband on EQEmu reads the server's target, including during a camp countdown.
+    if (in_zone_before_exit()) send_zone(encode_target(false, spawn_id));
+}
+
+bool GameConnection::update_target(std::uint32_t spawn_id) {
+    if (spawn_id == world_.target_id) return false;
     world_.target_id = spawn_id;
     target_of_target_ = 0;
     // CTargetWnd::OnProcessFrame on a new target: the selected group member is its slot (-1 when it is no member
@@ -3686,9 +4473,7 @@ void GameConnection::set_target(std::uint32_t spawn_id) {
                 group_member_targeted_ = group_.slot_of(n);
             }
     }
-    if (relay_control_action(DriveAction{.kind = DriveActionKind::Target, .argument = spawn_id})) return;
-    // Group disband on EQEmu reads the server's target, including during a camp countdown.
-    if (in_zone_before_exit()) send_zone(encode_target(false, spawn_id));
+    return true;
 }
 
 bool GameConnection::request_target_of_target() {
@@ -3894,6 +4679,7 @@ bool GameConnection::set_stand_state(std::uint32_t state, bool room_to_stand) {
             it->second.stand_state = pstatus_.stand_state;
         return true;
     }
+    if (server_frozen_) return false;
     // PlayerZoneClient::ChangePosition while camping: the camp is abandoned (12290).
     if (state_ == ConnectionState::Camping && static_cast<std::uint8_t>(state) != pstatus_.stand_state) cancel_camp(12290);
     if (state_ != ConnectionState::InZone || pstatus_.dead || world_.player_id == 0) return false;
@@ -3964,6 +4750,146 @@ void GameConnection::sit_toggle() {
 
 void GameConnection::set_sitting(bool sit) { set_stand_state(sit ? kStandSitting : kStandStanding); }
 
+bool GameConnection::handle_alternate_combat(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpSpawnCurrentHp:
+    case kOpHpTotals:
+    case kOpHpPercent:
+    case kOpManaTotals:
+    case kOpManaPercent:
+    case kOpPlayerManaValue:
+    case kOpEnduranceTotals:
+    case kOpEndurancePercent:
+    case kOpPlayerEnduranceValue: {
+        const auto v = decode_combat_vitals(p);
+        if (!v) return true;
+        const auto me = world_.player_id;
+        const auto id = v->form == VitalsForm::PlayerCurrent ? me : v->spawn_id;
+        if (id == 0) return true;
+        if (id == me) {
+            // The party percentages use a scale of 100 independently of the player's absolute pools.
+            if (v->form == VitalsForm::Percent) return true;
+            const bool totals = v->form == VitalsForm::Totals;
+            if (v->pool == ResourcePool::Hp) {
+                pstatus_.hp = v->current;
+                if (profile_) profile_->cur_hp = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v->current));
+                if (totals) pstatus_.max_hp = v->maximum;
+                set_own_spawn_hp();
+            } else if (v->pool == ResourcePool::Mana) {
+                pstatus_.mana = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v->current));
+                if (profile_) profile_->mana = pstatus_.mana;
+                if (totals) {
+                    pstatus_.max_mana = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v->maximum));
+                    reported_max_mana_ = static_cast<std::int32_t>(pstatus_.max_mana);
+                }
+            } else {
+                pstatus_.endurance = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v->current));
+                if (profile_) profile_->endurance = pstatus_.endurance;
+                if (totals) pstatus_.max_endurance = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v->maximum));
+            }
+            invalidate_character();
+        } else if (auto it = world_.spawns.find(id); it != world_.spawns.end()) {
+            auto& actor = it->second;
+            if (v->pool == ResourcePool::Hp && v->form == VitalsForm::Totals)
+                actor.hp_maximum = v->maximum;
+            const auto maximum = v->form == VitalsForm::Totals ? v->maximum
+                : v->form == VitalsForm::SpawnCurrent && actor.hp_maximum > 0 ? actor.hp_maximum : 100;
+            const auto percent = maximum > 0 ? spawn_hp_percent(v->current, maximum) : std::uint8_t{0};
+            if (v->pool == ResourcePool::Hp) {
+                actor.hp_percent = percent;
+                actor.hp_known = maximum > 0;
+            } else if (v->pool == ResourcePool::Mana) {
+                if (maximum > 0) group_.mana_percent[id] = percent;
+                else group_.mana_percent.erase(id);
+            } else {
+                if (maximum > 0) group_.endurance_percent[id] = percent;
+                else group_.endurance_percent.erase(id);
+            }
+        }
+        return true;
+    }
+    case kOpRegenDivisors:
+        if (const auto divisors = decode_regen_divisors(p)) {
+            regen_divisors_ = *divisors;
+            invalidate_character();
+        }
+        return true;
+    case kOpSetBerserk:
+    case kOpClearBerserk:
+        if (world_.player()) {
+            pstatus_.berserk = p.opcode == kOpSetBerserk;
+            invalidate_character();
+        }
+        return true;
+    case kOpAbilityReuseTimer:
+        if (in_zone_before_exit() && decode_skill_reuse_update(p)) {
+            if (ability_packets_.size() >= 64) ability_packets_.pop_front();
+            ability_packets_.push_back(p);
+        }
+        return true;
+    case kOpSenseTrapDirection:
+        if (const auto v = decode_trap_direction(p); v && in_zone_before_exit()) {
+            if (const auto* player = world_.player()) {
+                apply_server_heading(static_cast<float>(
+                    game::mechanics::bearing(player->position.x, player->position.y, v->y, v->x)));
+                system(1369, {}, 0x10e);
+            }
+        }
+        return true;
+    case kOpTrapSkillSuccess:
+        if (const auto skill = decode_trap_skill_success(p); skill && in_zone_before_exit()) {
+            if (*skill == 35) system(1457, {}, 0x10e);
+            if (*skill == 17) system(1458, {}, 0x10e);
+        }
+        return true;
+    case kOpFeignResult: {
+        const auto result = decode_feign_result(p);
+        if (!result || !in_zone_before_exit()) return true;
+        const auto actor = world_.spawns.find(result->player);
+        if (actor == world_.spawns.end()) return true;
+        if (result->player == world_.player_id) {
+            set_auto_attack(false);
+            set_auto_fire(false);
+        }
+        const auto opponent = world_.spawns.find(result->opponent);
+        if (result->slain) {
+            if (opponent != world_.spawns.end())
+                system(12114, {actor->second.name, opponent->second.name}, 0x10e);
+        } else {
+            system(1456, {actor->second.name}, 0x10e);
+        }
+        return true;
+    }
+    case kOpSacrificeOffer: {
+        const auto offer = decode_sacrifice_offer(p);
+        if (!offer || !in_zone_before_exit() || zone_change_pending_ || pstatus_.dead ||
+            offer->target != world_.player_id)
+            return true;
+        const auto existing = [&](const Confirmation& c) {
+            return c.id == kConfirmSacrifice && c.data == offer->target && c.data2 == offer->caster;
+        };
+        if ((confirmation_ && existing(*confirmation_)) ||
+            std::any_of(confirm_queue_.begin(), confirm_queue_.end(), existing)) return true;
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmSacrifice; });
+        const auto caster = world_.spawns.find(offer->caster);
+        const std::string name = caster == world_.spawns.end() ? "Someone" : caster->second.name;
+        Confirmation prompt;
+        prompt.id = kConfirmSacrifice;
+        prompt.text = strings_.has(9054) ? strings_.format(9054, std::array{name})
+            : std::format("{} offers to sacrifice you. Accepting will kill you and permanently cost experience. Accept?",
+                          name);
+        prompt.timeout_ms = 3600000;
+        prompt.plain_text = true;
+        prompt.data = offer->target;
+        prompt.data2 = offer->caster;
+        ask(std::move(prompt));
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 void GameConnection::handle_combat(Op op, const AppPacket& p) {
     const std::uint32_t me = world_.player_id;
     auto spawn = [&](std::uint32_t id) -> game::Spawn* {
@@ -3990,9 +4916,12 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 pstatus_.hp = static_cast<std::int32_t>(h->cur_hp);
                 pstatus_.max_hp = h->max_hp;
                 set_own_spawn_hp(); // the player's own: Cur_HP / Max_HP, the items' HP included (own_hp)
-            } else if (auto* s = spawn(id); s && h->max_hp > 0) {
-                s->hp_percent = spawn_hp_percent(std::int64_t{static_cast<std::int32_t>(h->cur_hp)}, h->max_hp);
-                s->hp_known = true;
+            } else if (auto* s = spawn(id)) {
+                s->hp_maximum = h->max_hp;
+                if (h->max_hp > 0) {
+                    s->hp_percent = spawn_hp_percent(std::int64_t{static_cast<std::int32_t>(h->cur_hp)}, h->max_hp);
+                    s->hp_known = true;
+                }
             }
         }
         break;
@@ -4032,12 +4961,14 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
         if (auto l = decode_level_update(p)) {
             // Handle_OP_LevelUpdate: the lost-level lines and practice points, the level-up sound when
             // the new level is higher, and the experience (dword 2).
-            handle_level_update(l->level);
+            const auto previous = l->level == pstatus_.level ? level_before_snapshot_.value_or(pstatus_.level) :
+                                                              pstatus_.level;
+            level_before_snapshot_.reset();
+            handle_level_update(previous, l->level, last_level_gain_notice_ != l->level);
             if (l->level == 10) context_tip(0x18); // Handle_OP_LevelUpdate: the level ten tip
-            if (l->level > pstatus_.level && pstatus_.level != 0) sound_cues_.push_back({SoundCue::Kind::LevelUp});
-            if (l->level != pstatus_.level) pstatus_.exp = l->exp;
-            pstatus_.level = static_cast<std::uint8_t>(l->level);
-            if (auto* s = spawn(me)) s->level = pstatus_.level;
+            if (l->level > previous && previous != 0) sound_cues_.push_back({SoundCue::Kind::LevelUp});
+            if (l->level != previous) pstatus_.exp = l->exp;
+            apply_profile_level(static_cast<std::uint8_t>(l->level));
         }
         break;
     case Op::Consider:
@@ -4093,6 +5024,12 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
     case Op::SpawnAppearance:
         if (auto a = decode_spawn_appearance(p)) {
             std::uint32_t id = a->spawn_id ? a->spawn_id : me;
+            // What the HUD shows (core/ui_revision.h): the player's, its target's, its pet's or a group member's state
+            // (a stand state, invisibility, linkdead, a level), anything; another spawn's only the maps' marks and the
+            // stock lists (the Tracking and guild lists): Source::SpawnMotion. A guild line it writes bumps the chat.
+            // A pet appearance may make the spawn the player's pet (a charm) before the check could see it.
+            if (a->type == kAppearancePet || hud_shows_spawn(id)) core::ui_revision::bump_game();
+            else core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
             if (a->type == kAppearancePet) {
                 if (auto* s = spawn(id)) s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
             }
@@ -4101,7 +5038,8 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 game::Spawn* s = spawn(id);
                 // PlayerZoneClient::ChangePosition: sitting while mounted does nothing; lying down (0x73) gets off
                 // the mount (and ends the local player's SPA 113).
-                if (!(s && want == kStandSitting && s->mount_id && s->stand_state != want)) {
+                if ((id != me || !server_frozen_) &&
+                    !(s && want == kStandSitting && s->mount_id && s->stand_state != want)) {
                     if (s && want == 0x73 && s->mount_id && s->stand_state != want) {
                         if (id == me) remove_mount_affect();
                         game::MountEvents ev;
@@ -4136,7 +5074,10 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                     s->fly_mode = static_cast<std::uint8_t>(a->parameter);
                     ++s->fly_mode_sets;
                     break;
-                case 20: s->gm = a->parameter != 0; break;
+                case 20:
+                    s->gm = a->parameter != 0;
+                    if (id == world_.player_id && !s->gm) reset_staff_actions();
+                    break;
                 case 21:
                     s->anon = static_cast<std::uint8_t>(a->parameter);
                     // Handle_OP_SpawnAppearance 0x15 for us: Options/Anonymous takes the flags (and the save).
@@ -4176,6 +5117,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                     s->guild_rank = a->parameter;
                     break;
                 }
+                case 31: s->npc_name = a->parameter != 0; break;
                 case 52: s->guild_show = a->parameter != 0; break; // bGuildShowAnim
                 case 53: s->offline = a->parameter != 0; break;    // bOfflineMode
                 case 24:
@@ -4250,6 +5192,37 @@ void GameConnection::request_zone_links() {
     if (!hailstone_script_ || zone_links_asked_ || !zone_session_) return;
     zone_links_asked_ = true;
     send_zone(encode_zone_links_request());
+}
+
+void GameConnection::note_catch_all(std::uint16_t wire) {
+    const std::int64_t second =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    CatchAllSecond& b = catch_all_[static_cast<std::size_t>(second % static_cast<std::int64_t>(catch_all_.size()))];
+    if (b.second != second) b = CatchAllSecond{second, {}};
+    if (b.counts.size() < 64 || b.counts.contains(wire)) ++b.counts[wire]; // (bounded: a flood of new opcodes)
+}
+
+std::map<std::uint16_t, std::uint32_t> GameConnection::catch_all_packets(std::chrono::steady_clock::time_point now,
+                                                                         int seconds) const {
+    const std::int64_t current = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    std::map<std::uint16_t, std::uint32_t> out;
+    for (const CatchAllSecond& b : catch_all_) // the whole seconds before the running one, as HudRefreshMeter
+        if (b.second >= 0 && b.second < current && current - b.second <= seconds)
+            for (const auto& [wire, n] : b.counts) out[wire] += n;
+    return out;
+}
+
+bool GameConnection::hud_shows_spawn(std::uint32_t id) const {
+    if (id == 0) return false;
+    if (id == world_.player_id || id == world_.target_id) return true;
+    auto it = world_.spawns.find(id);
+    if (it == world_.spawns.end()) return false;
+    const game::Spawn& s = it->second;
+    if (s.pet_owner_id != 0 && s.pet_owner_id == world_.player_id) return true;
+    if (group_.active)
+        for (const auto& member : group_.slots)
+            if (!member.name.empty() && member.name == s.name) return true;
+    return false;
 }
 
 } // namespace hailstone::net

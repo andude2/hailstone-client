@@ -413,8 +413,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] /guildstatus sends the original's 140-byte GuildStatus_Struct, which EQEmu accepts (it dropped the 128-byte one).
 - [x] The trade partner leaving the zone cancels and closes the trade, as msgEQRmPlayer does.
 - [x] Keep-alive packets: `00 06` after 15 s idle (14.8 s login, 44 s chat) (515e7ef; checked live; EQEmu drops an idle client at 60 s without them).
-- [x] Login: the kick request after 302/114 (eqmain's 0x16 / 0x32) with a Yes/No box (5c3a3cc; EQEmu never sends 302/114, mock tests only).
-- [ ] Login: the reply's two leading bytes (unused by OnPlayerLogin), pushes 0x25 to 0x30 (EQEmu sends only 0x31).
+- [x] Login: remove an existing session after confirmation. Handle the kick reply and the offline Trader or Buyer cancellation flow through the final play result.
+- [ ] Login: the reply's two leading bytes and pushes 0x25 to 0x2d.
 - [x] **The world and zone link-death timeout is the original's 180 s of silence** (Params 0x12, UdpConnection +0x15c), not 15 s.
   - 15 s is the keepalive delay (Params 0xe) and /offlinemode's exit window (0x3a98 @0x53ddc3).
   - Login (14.8 s) and chat (44 s) keep the client's limits (docs/unknowns.md). Checked live 2026-10-31.
@@ -700,6 +700,11 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   from `uifiles/default` only; the Lua packs' (`UiTextures::spell_icon`) take as many sheets as the UI's
   `A_SpellIcons` lists, so a server UI with more sheets shows its later icons in the packs only.
 - [ ] Map legacy window placement to matching pack-specific windows where the Modern and Gamepad layouts can use it.
+- [ ] **Kept windows in the shipped packs** (docs/dev-ui.md "Kept windows"). Modern's HUD lib (`lib/hud.lua`,
+  `lib/escape.lua`, `lib/theme.lua`) no longer stamps frames or reads the clock while settled. Left: the windows'
+  own frame stamps (`chat.lua`, `target.lua`, `hotbuttons.lua`, `raid.lua`, `spellbook.lua`, `lib/bufftray.lua`,
+  `lib/itemtools.lua`, ...), Gamepad's windows, and the Volatile reads `LuaUi::volatile_windows` names (`hs.BuffSlot`,
+  `hs.GemInfo`, chat's `hs.UI.chat.Windows`) classified by what they actually read.
 - [x] **Accessibility** (presentation, so Hailstone's own, not a RoF2 rule; docs/dev-ui.md "Accessibility").
   - [x] Colour Vision (deuteranopia, protanopia, tritanopia): the con colours everywhere `game::con_rgb` reaches, and
     the packs' health, good and bad colours. Con Labels for the target.
@@ -898,6 +903,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 ## 4. Check live (implemented, not confirmed)
 
+- [ ] Check staff actions, petition checkout and follow-up, and Soulmark changes with Guide and GM roles on a server that supports them.
+
 - [ ] **Weather fog band and lightning frame (classic lighting)**: rain started with the GM `#weather` command outdoors on the test server; the fog closes over about a second and returns once the rain fades; a mode-2 particle switch comes on once it is in (docs/graphics.md "Weather").
 - [x] Shift-click / Ctrl-click quantity flags (checked live).
 - [x] Modern quantity dialog: opened again for another request while its box has the keyboard, the box shows the new amount.
@@ -1016,7 +1023,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 ## Not planned
 
-Voice macros and audio triggers; the commercial-service windows (the marketplace's funding pages among them); the zone guide, zone path and tribute trophies (no data on EQEmu); Miles' reverb DSP and DLS synthesis; the client's own graphics settings.
+Voice macros and audio triggers; the commercial-service windows (the marketplace's funding pages among them); tribute trophies; Miles' reverb DSP and DLS synthesis; the client's own graphics settings.
 
 ## Memory
 

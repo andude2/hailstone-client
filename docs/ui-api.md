@@ -72,6 +72,24 @@ An interface can use
 `hs.UI.chat.Link(slot, 1003, id)` to toggle the group in that tab. The toggle resets its cached text. Calls that
 omit the sixth argument receive the individual messages as ordinary lines.
 
+Pass a seventh argument of `true` to `Text` to apply the selected tab's optional player, channel, mention, and
+timestamp styling. Its version accounts for the styling, so an existing incremental cache refreshes when necessary.
+
+The Chat Window Manager has a separate settings model that reads any open tab without selecting or acknowledging it.
+`ManagerState(revision[, into])` returns the current revision and, when that revision differs, a snapshot with
+`windows`, `tabs`, `categories`, `channels`, `languages`, `fontSizes`, `faces`, `tells`, `melee`, `spells`,
+`textAvailable`, `textEnabled`, and `textFilters`. Window and tab records carry a `slot` and `serial`. Window tabs
+are listed in display order and refer to the logical slots in `tabs`. A caller can reuse `into` across reads.
+
+`ManagerFilters(tabSlot, tabSerial, categoryId, query[, receives, available])` returns the two filter lists for
+that logical tab. A nonempty query searches all categories. The optional tables let the caller reuse the results.
+`ManagerPreview(tabSlot, tabSerial[, into])` renders sample lines as arrays of `{text, color, background?}` spans.
+Colors are `0xRRGGBB`. `ManagerAction(action, slot, serial[, value[, extra]])` applies an edit through the same
+chat settings used by the context menus. The serial guards against a tab or window being closed and its slot
+reused. Move and combine take a destination slot and serial as their last two arguments. Global actions use slot
+and serial zero. Creation and detaching return the resulting tab's slot and serial after success. Manager mutations
+need `commands`.
+
 ## Optional world nameplate presentations
 
 `hs.UI.nameplates` is a generic drawing service, also `require('hailstone').nameplates` for ordinary add-on scripts;

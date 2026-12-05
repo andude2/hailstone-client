@@ -2719,16 +2719,17 @@ StepClock time + 1, bridged to the missile's 32-bit clock. Not checked against r
 
 ### Spell hit modes
 
-Hailstone extends the melee Hit Modes menu with **Direct Spell Damage**, **Damage Over Time**, **Healing** and
+Hailstone extends the hit modes with **Direct Spell Damage**, **Damage Over Time**, **Healing** and
 **Healing Over Time**, each with:
 
 - **Normal** (the default): the original sentence;
 - **Abbreviated**: a concise amount, effect kind and available actor/spell names;
 - **Number Only**: the amount.
 
-The modern chat's right-click menu offers **Hit Modes** beside **Filters**; the gamepad has them in Options >
-Interface. **ALL** changes melee and spell categories together. Settings are per character in UI.ini's
-`[ChatManager] SpellHitMode0..3`; the original `HitMode0..7` keep their meaning.
+In Modern, open **Chat Window Manager → Chat-wide settings → Individual hit modes…**. **All hit reports**
+changes melee and spell categories together. Gamepad has these controls under **Options → Interface**. The
+character's UI.ini stores spell modes under `[ChatManager] SpellHitMode0..3` and retains the original
+`HitMode0..7` for melee modes.
 
 A deliberate display addition: no spell rules, filters or colours change. Checked: the original's six melee report
 helpers (`0x4f7d70..0x4f8270`) select the display by modes 0/1/2 while `OutputTextToLog` gets the full input; the

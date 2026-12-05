@@ -11,6 +11,7 @@
 
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "core/sha256.h"
 #include "core/process_serial.h"
@@ -1949,6 +1950,7 @@ void GameConnection::load_kept_items() {
     ++kept_revision_;
     std::filesystem::path path = own_files().kept_items();
     if (path.empty()) return;
+    core::file_writer().settle(path); // not the list from before a save still on its way
     std::ifstream in(path, std::ios::binary);
     if (!in) return;
     std::ostringstream text;
@@ -1994,9 +1996,7 @@ void GameConnection::set_items_kept(const std::vector<std::pair<std::uint32_t, s
     }
     std::filesystem::path path = own_files().kept_items();
     if (path.empty()) return; // no character yet: kept for this session only
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    if (!write_file_atomic(path, kept_items_.format())) log::warn("cannot write {}", path.string());
+    core::file_writer().replace(path, kept_items_.format()); // (file thread; unchanged: not written)
 }
 
 bool GameConnection::refuse_kept_id(std::uint32_t id, std::string_view verb) {

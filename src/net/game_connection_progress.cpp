@@ -27,6 +27,32 @@
 
 namespace hailstone::net {
 
+bool GameConnection::handle_task_status(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpSharedTaskTemplateLock:
+        if (auto flag = decode_shared_task_template_lock(p)) {
+            auto* task = tasks_.find(game::kTaskTypeShared, 0);
+            if (task && task->task_id == flag->task_id) {
+                task->monster_templates_locked = flag->locked;
+                if (monster_mission_catalog_ && monster_mission_catalog_->task_id == flag->task_id)
+                    monster_mission_catalog_->selection_locked = flag->locked;
+                refresh_monster_mission_availability();
+            }
+        }
+        return true;
+    case kOpTaskPointsDelta:
+        if (auto delta = decode_task_points_delta(p)) {
+            if (!tasks_.point_changes) tasks_.point_changes.emplace();
+            tasks_.point_changes->balance += *delta;
+            if (*delta > 0) tasks_.point_changes->earned += *delta;
+            ++tasks_.revision;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 namespace {
 
 constexpr float kInteractRange = 20.0f; // PlayerClient_IsWithinInteractRange(npc, 1, 20.0)
@@ -298,6 +324,7 @@ void GameConnection::reset_progress_for_zone() {
     training_requested_ = 0;
     combine_pending_ = false;
     tasks_.offers.reset();
+    ++tasks_.shared_assignment_revision;
     reset_shroud_selection();
     close_shroud_bank();
     shroud_restoring_ = false;
@@ -315,6 +342,134 @@ void GameConnection::request_aa_data() {
 }
 
 // ---------------------------------------------------------------- skills and levels
+
+bool GameConnection::handle_profile_progression(Op op, const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpZoneExpansionFlags:
+        if (auto flags = decode_zone_expansion_flags(p); flags && profile_) profile_->expansions = *flags;
+        return true;
+    case kOpOwnExpansionSettings:
+    case kOpOtherExpansionSettings:
+        if (auto settings = decode_expansion_settings(p); settings && profile_) {
+            const bool own = p.opcode == kOpOwnExpansionSettings;
+            if (own) profile_->expansions = settings->mask;
+            if (settings->staff_only && !player_is_gm()) return true;
+            // List the supported expansion names in bit order.
+            constexpr std::string_view names[]{
+                "Kunark", "Velious", "Luclin", "Planes of Power", "Legacy of Ykesha", "Lost Dungeons of Norrath",
+                "Gates of Discord", "Omens of War", "Dragons of Norrath", "Depths of Darkhollow",
+                "Prophecy of Ro", "The Serpent's Spine", "The Buried Sea", "Secrets of Faydwer",
+                "Seeds of Destruction", "Underfoot", "House of Thule", "Veil of Alaris", "Rain of Fear"
+            };
+            std::string owned;
+            for (std::size_t bit = 0; bit < std::size(names); ++bit) {
+                if (!(settings->mask & (1u << bit))) continue;
+                if (!owned.empty()) owned += ", ";
+                owned += names[bit];
+            }
+            if (owned.empty()) owned = "None";
+            chat(ChatEvent::Kind::System, own ? "Your expansion settings are: " + owned :
+                 std::format("The expansion settings for {} are: {}", settings->name, owned));
+        }
+        return true;
+    case kOpServerFeatureSettings:
+        if (auto settings = decode_server_feature_settings(p)) {
+            server_feature_rules_ = settings->enabled;
+            server_feature_mask_ = settings->mask;
+        }
+        return true;
+    case kOpProfileLevel:
+    case kOpLevelGain:
+        if (auto update = decode_profile_level_update(p); update && profile_ && world_.player() &&
+            update->spawn_id == world_.player_id && update->level != 0) {
+            if (update->level != pstatus_.level && !level_before_snapshot_)
+                level_before_snapshot_ = pstatus_.level;
+            apply_profile_level(update->level);
+            if (p.opcode == kOpLevelGain && last_level_gain_notice_ != update->level) {
+                last_level_gain_notice_ = update->level;
+                recalculate_profile_skills();
+                system(12932, {std::to_string(update->level)});
+            }
+        }
+        return true;
+    case kOpPlayerLevelNotice:
+        if (auto notice = decode_player_level_notice(p); notice && world_.player() &&
+            notice->spawn_id == world_.player_id && notice->factor >= 1.0f && notice->factor < 51.0f)
+            system(4001, {std::to_string(pstatus_.level)}, 15);
+        return true;
+    case kOpProfileLanguage:
+    case kOpProfileSkill:
+        if (auto update = decode_indexed_profile_value(p); update && profile_ && world_.player() &&
+            update->spawn_id == world_.player_id && update->value >= 0) {
+            if (p.opcode == kOpProfileLanguage) {
+                if (update->index >= 32 || update->value > 100) return true;
+                if (profile_->languages.size() <= update->index) profile_->languages.resize(update->index + 1);
+                profile_->languages[update->index] = static_cast<std::uint8_t>(update->value);
+            } else if (update->index < 78 && update->index < profile_->skills.size()) {
+                profile_->skills[update->index] = static_cast<std::uint32_t>(update->value);
+            }
+        }
+        return true;
+    case kOpRecalculateSkills:
+        if (profile_ && world_.player()) recalculate_profile_skills();
+        return true;
+    default:
+        break;
+    }
+    if (op != Op::IncreaseStats) return false;
+    if (auto update = decode_indexed_profile_value(p); update && profile_ && world_.player()) {
+        if (update->spawn_id != world_.player_id) {
+            system(update->value < 0 ? 12915 : 12916, {}, 15);
+        } else {
+            constexpr std::uint32_t PlayerProfile::*stats[]{
+                &PlayerProfile::str, &PlayerProfile::dex, &PlayerProfile::agi, &PlayerProfile::sta,
+                &PlayerProfile::int_, &PlayerProfile::wis, &PlayerProfile::cha
+            };
+            if (update->index < std::size(stats) && update->value > 0)
+                (*profile_).*stats[update->index] = static_cast<std::uint32_t>(update->value);
+        }
+    }
+    return true;
+}
+
+void GameConnection::apply_profile_level(std::uint8_t level) {
+    if (pstatus_.level != level) last_level_gain_notice_.reset();
+    pstatus_.level = level;
+    if (profile_) profile_->level = level;
+    if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) it->second.level = level;
+}
+
+void GameConnection::recalculate_profile_skills() {
+    auto& profile = *profile_;
+    const auto level = profile.level;
+    profile.points = level * 5u + 5u;
+    const auto& caps = tables().skill_caps;
+    if (caps.empty()) return;
+    constexpr std::uint32_t preserve[]{55, 56, 57, 58, 59, 60, 61, 63, 64, 65, 68, 69};
+    auto skills = profile.skills;
+    skills.resize(std::max(skills.size(), static_cast<std::size_t>(game::mechanics::kSkillCount)));
+    with_character([&](game::mechanics::Character& live) {
+        game::mechanics::Character character(live.sheet(), tables(), live.spells());
+        for (std::uint32_t skill = 0; skill < game::mechanics::kSkillCount; ++skill) {
+            if (profile.shroud_type == 0 && std::ranges::find(preserve, skill) != std::end(preserve)) continue;
+            if (caps.cap(profile.class_, skill, 100) <= 0) continue;
+            skills[skill] = level < caps.min_level(skill, profile.class_) ? 0 :
+                static_cast<std::uint32_t>(std::max(0, character.skill_cap(level, profile.class_, skill)));
+        }
+        const auto cls = profile.class_;
+        const bool specialized = ((cls == 2 || cls == 6 || cls == 10) && level >= 30) ||
+                                 (cls >= 11 && cls <= 14 && level >= 20);
+        std::fill_n(skills.begin() + 43, 5, specialized ? 49u : 0u);
+        if (profile.race == 4 || profile.race == 6 || profile.race == 11 || profile.race == 12 ||
+            profile.race == 128 || profile.race == 130 || profile.race == 330) {
+            for (std::uint32_t skill : {27u, 29u, 39u, 42u, 50u, 57u})
+                if (int rank = character.racial_skill_bonus(skill); rank > 0)
+                    skills[skill] = static_cast<std::uint32_t>(rank);
+        }
+        skills[40] = 200;
+    });
+    profile.skills = std::move(skills);
+}
 
 void GameConnection::handle_skill_update(const AppPacket& p) {
     // Handle_OP_SkillUpdate @0x4be7c0: a skill (0..99) or a language (100..131), and eqstr 12091 with its
@@ -338,17 +493,16 @@ void GameConnection::handle_skill_update(const AppPacket& p) {
     if (u->announce) system(12091, {name, std::to_string(value)}, 270); // the Skills filter
 }
 
-void GameConnection::handle_level_update(std::uint32_t new_level) {
+void GameConnection::handle_level_update(std::uint32_t current, std::uint32_t new_level, bool award_practice) {
     // Handle_OP_LevelUpdate @0x4b9c10: losing levels prints 442 /
     // 443 (colour 13); gaining one adds 5 practice points.
-    std::uint32_t current = pstatus_.level;
     if (current == 0) return;
     if (new_level < current) {
         std::uint32_t lost = current - new_level;
         if (lost == 1) system(442, {std::to_string(new_level)}, 13);
         else system(443, {std::to_string(lost), std::to_string(new_level)}, 13);
     }
-    if (new_level > current && profile_) profile_->points += 5;
+    if (award_practice && new_level > current && profile_) profile_->points += 5;
 }
 
 std::int32_t GameConnection::skill_value(std::uint32_t skill) const {
@@ -415,6 +569,14 @@ std::vector<const game::AltAbility*> GameConnection::aa_list(std::int32_t type, 
 game::AAReadiness GameConnection::aa_readiness(std::uint32_t rank_id) const {
     const std::array<std::uint32_t, 1> id{rank_id};
     return aa_readiness_bulk(id).front();
+}
+
+game::AAReadiness GameConnection::aa_readiness(std::uint32_t rank_id, const game::mechanics::Character* player) const {
+    if (!player || !profile_) return aa_readiness(rank_id);
+    const game::AltAbility* a = alt_adv_.get(rank_id);
+    if (!a) return game::AAReadiness{};
+    const std::int32_t reduction = a->refresh != 0 ? player->total_effect(264, true, a->group, true, true) : 0;
+    return alt_adv_.readiness(*a, reduction, unix_now());
 }
 
 std::vector<game::AAReadiness> GameConnection::aa_readiness_bulk(std::span<const std::uint32_t> rank_ids) const {
@@ -847,6 +1009,14 @@ void GameConnection::tradeskill_select(std::uint32_t recipe_id) {
     tradeskill_.selected = recipe_id;
     tradeskill_.details.reset();
     if (recipe_id && in_zone_before_exit()) send_zone(encode_recipe_details_request(recipe_id));
+}
+
+bool GameConnection::tradeskill_inspect(std::uint32_t recipe_id) {
+    if (!tradeskill_.open || !recipe_id || !in_zone_before_exit()) return false;
+    if (!std::any_of(tradeskill_.recipes.begin(), tradeskill_.recipes.end(),
+                     [recipe_id](const RecipeReply& r) { return r.recipe_id == recipe_id; }))
+        return false;
+    return send_zone(encode_recipe_inspect_request(recipe_id));
 }
 
 void GameConnection::tradeskill_favorite(std::uint32_t recipe_id, bool add) {

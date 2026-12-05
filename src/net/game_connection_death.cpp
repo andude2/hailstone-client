@@ -184,6 +184,7 @@ void GameConnection::handle_death(const Death& d) {
         respawn_spawn_pending_ = false;
         respawn_placement_.reset();
         death_tip_pending_ = true; // 0x531730: CEverQuest +0x39580 = 1 (the death tip at the next zone-in)
+        reset_server_movement();
         pstatus_.dead = true;
         invalidate_interaction_context();
         pstatus_.owner_status = 4;

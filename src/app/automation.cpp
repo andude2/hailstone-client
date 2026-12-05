@@ -4,6 +4,7 @@
 #include <chrono>
 #include <set>
 #include <format>
+#include <future>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -14,6 +15,7 @@
 #include "app/addon_install.h"
 #include "app/autoexec.h"
 #include "app/crew_actors.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "game/eq_names.h"
@@ -112,6 +114,7 @@ struct Automation::Impl {
     // approvals file, so it is asked once a second (and at once after a button there), not every frame.
     std::vector<plugin::NativePlugins::Info> dev_plugins;
     std::optional<std::chrono::steady_clock::time_point> dev_plugins_at;
+    std::future<std::vector<plugin::NativePlugins::Listed>> dev_plugins_listing; // on the file thread
     // MacroQuest's .cfg files (app/autoexec.h, docs/autoexec.md): the names to run at the next frame() and at the
     // one after (zoned.cfg, which MacroQuest runs delayed), run there rather than inside the hook that raised them.
     plugin::Hooks::Owner cfg_owner = 0;
@@ -635,6 +638,12 @@ void Automation::imgui(bool dev) {
     ui::lua::raise_guarded_windows(); // the question above every window drawn this frame
 }
 
+bool Automation::draws_every_refresh() const {
+    const Impl& m = *impl_;
+    return (m.scripts && m.scripts->draws_every_refresh()) || (m.plugins && m.plugins->draws_every_refresh()) ||
+           m.hooks.has_imgui_hooks();
+}
+
 bool Automation::world_wanted() const {
     return !impl_->parked && impl_->plugins && impl_->plugins->world_wanted();
 }
@@ -751,9 +760,17 @@ void Automation::Impl::dev_window() {
     }
     if (ImGui::CollapsingHeader("Compiled plugins", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto now = std::chrono::steady_clock::now();
-        if (!dev_plugins_at || now - *dev_plugins_at >= std::chrono::seconds(1)) {
+        // The folders are listed and the files hashed on the file thread (core/file_writer.h) every second; the
+        // first look, and one after a load or unload, here and now.
+        if (dev_plugins_listing.valid() &&
+            dev_plugins_listing.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            dev_plugins = plugins->list_from(dev_plugins_listing.get());
+        if (!dev_plugins_at) {
             dev_plugins = plugins->list();
             dev_plugins_at = now;
+        } else if (!dev_plugins_listing.valid() && now - *dev_plugins_at >= std::chrono::seconds(1)) {
+            dev_plugins_at = now;
+            dev_plugins_listing = core::file_writer().run(plugins->list_job());
         }
         for (const auto& i : dev_plugins) {
             ImGui::PushID(i.name.c_str());

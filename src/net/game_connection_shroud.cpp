@@ -152,7 +152,9 @@ const MonsterMissionTemplate* GameConnection::monster_mission_template(std::uint
 void GameConnection::refresh_monster_mission_availability() {
     if (!shroud_selection_ || !shroud_selection_->native_mission || !monster_mission_catalog_) return;
     // The existing assignment is locked once the server sets the task's flag (CTaskTemplateSelectWnd @0x76d7e0).
-    const bool can_change = !monster_mission_catalog_->selection_locked || shared_task_member_template(character_) == 0;
+    const auto* task = tasks_.find(game::kTaskTypeShared, 0);
+    const bool locked = task && task->task_id == monster_mission_catalog_->task_id && task->monster_templates_locked;
+    const bool can_change = !locked || shared_task_member_template(character_) == 0;
     for (auto& category : shroud_selection_->categories) {
         for (auto& branch : category.branches) {
             for (auto& form : branch.forms) {
@@ -169,8 +171,9 @@ void GameConnection::refresh_monster_mission_availability() {
 }
 
 void GameConnection::set_monster_mission_catalog(MonsterMissionCatalog catalog) {
-    const auto* task = tasks_.find(game::kTaskTypeShared, 0);
+    auto* task = tasks_.find(game::kTaskTypeShared, 0);
     if (!task || task->task_id != catalog.task_id) return;
+    task->monster_templates_locked = catalog.selection_locked;
     const bool was_open = shroud_selection_open_ && shroud_selection_ &&
                           shroud_selection_->context_id == catalog.task_id;
     const bool first_offer = !monster_mission_catalog_ || monster_mission_catalog_->task_id != catalog.task_id ||

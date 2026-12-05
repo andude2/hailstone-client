@@ -19,6 +19,7 @@
 #include "game/sound_rules.h"
 #include "game/world_state.h"
 #include "net/game_connection.h"
+#include "net/ability_packets.h"
 #include "net/opcodes.h"
 #include "net/notice_packets.h"
 #include "net/packet_io.h"
@@ -95,14 +96,131 @@ bool GameConnection::is_ignored(const std::string& name) const {
 }
 
 void GameConnection::reset_player_for_zone() {
+    regen_divisors_.reset();
+    pstatus_.berserk = false;
+    ability_packets_.clear();
+    clear_chat_copy();
     inspect_.reset();
     book_.reset();
+    server_window_requests_.clear();
     discard_questions(); // the shown one and those waiting: they were about the zone left
+    account_session_kick_.reset();
     offline_mode_at_ = 0; // CEverQuest_ResetClientStateForZone @0x531b36
     // A deliberate change from the original, which keeps its duel globals (0xddf7e4..0xddf7ec) across a zone: the
     // duel ends with the zone. EQEmu ends it on the server too when the client leaves (Client::~Client), so the old
     // opponent's id would otherwise name whoever holds it in the new zone (an attackable stranger).
     duel_ = {};
+}
+
+bool GameConnection::handle_optional_ui_packet(const AppPacket& p) {
+    const bool active = in_zone_before_exit() && !zone_change_pending_;
+    switch (p.opcode) {
+    case kOpFirstUseCatalog: {
+        auto alerts = decode_first_use_catalog(p);
+        if (!alerts) return true;
+        std::unordered_map<std::uint32_t, FirstUseAlert> replacement;
+        replacement.reserve(alerts->size());
+        for (auto& alert : *alerts) replacement.insert_or_assign(alert.id, std::move(alert));
+        first_use_alerts_.swap(replacement);
+        return true;
+    }
+    case kOpFirstUseDisplay: {
+        const auto id = decode_first_use_alert_id(p);
+        if (!active || !id) return true;
+        const auto alert = first_use_alerts_.find(*id);
+        if (alert == first_use_alerts_.end()) return true;
+        std::string text = alert->second.string_id >= 0
+            ? strings_.db_string(static_cast<std::uint32_t>(alert->second.string_id), 33)
+            : std::string{};
+        if (text.empty()) text = alert->second.text;
+        if (text.empty()) return true;
+        auto same_alert = [id](const Confirmation& c) { return c.id == kConfirmFirstUseAlert && c.data == *id; };
+        if (confirmation_ && same_alert(*confirmation_)) {
+            confirmation_->text = std::move(text);
+            return true;
+        }
+        for (auto& c : confirm_queue_) {
+            if (!same_alert(c)) continue;
+            c.text = std::move(text);
+            return true;
+        }
+        if (confirm_queue_.size() >= 16) return true;
+        Confirmation c;
+        c.id = kConfirmFirstUseAlert;
+        c.data = *id;
+        c.text = std::move(text);
+        c.plain_text = c.ok_only = true;
+        ask(std::move(c));
+        return true;
+    }
+    case kOpServerWindow:
+    case kOpWindowVisibility:
+        if (active && server_window_requests_.size() < 64) {
+            if (const auto request = decode_server_window_request(p)) server_window_requests_.push_back(*request);
+        }
+        return true;
+    case kOpPollCatalog:
+        if (auto polls = decode_poll_catalog(p)) polls_ = std::move(*polls);
+        return true;
+    case kOpPollUpdate: {
+        auto polls = decode_poll_catalog(p);
+        if (!polls || polls->empty()) return true;
+        auto& update = polls->front();
+        const auto old = std::ranges::find(polls_, update.id, &PollSummary::id);
+        if (old != polls_.end()) old->open = update.open;
+        else if (polls_.size() < 1024) polls_.push_back(std::move(update));
+        return true;
+    }
+    case kOpPollEligibility:
+        if (auto ids = decode_poll_eligibility(p)) {
+            std::ranges::sort(*ids);
+            eligible_poll_ids_ = std::move(*ids);
+        }
+        return true;
+    case kOpPollList: {
+        const auto request = decode_poll_list(p);
+        if (!active || !request) return true;
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmPollList; });
+        std::string text;
+        for (const auto& poll : polls_) {
+            if (!poll.open || !std::ranges::binary_search(eligible_poll_ids_, poll.id) ||
+                (request->selected_id ? request->selected_id != poll.id : !poll.listed)) continue;
+            if (!text.empty()) text += '\n';
+            const auto& title = request->heading.empty() ? poll.title : request->heading;
+            text += title.empty() ? std::format("Poll {}", poll.id) : std::format("({}) {}", poll.id, title);
+        }
+        if (text.empty()) {
+            if (strings_.has(7650)) system(7650, {}, 0xf);
+            else ui_message("There are no active polls to vote on.", 0, 0xf);
+            return true;
+        }
+        Confirmation c;
+        c.id = kConfirmPollList;
+        c.text = std::move(text);
+        c.plain_text = c.ok_only = true;
+        ask(std::move(c));
+        return true;
+    }
+    case kOpPvpPrompt: {
+        if (!active) return true;
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmPvp; });
+        Confirmation c{kConfirmPvp, strings_.has(533) ? strings_.format(533, std::vector<std::string>{})
+                                                     : "Enable player-versus-player combat for this character?",
+                       {}, ItemSlot::invalid(), AppPacket(kOpPvpPrompt)};
+        c.timeout_ms = 20000;
+        c.plain_text = true;
+        ask(std::move(c));
+        return true;
+    }
+    case kOpTestCopySimulation:
+        if (active) {
+            if (strings_.has(7585)) system(7585, {}, 0xd);
+            else ui_message("Test copy simulation succeeded.", 0, 0xd);
+        }
+        return true;
+    default:
+        return false;
+    }
 }
 
 // ---------------------------------------------------------------- duels
@@ -162,6 +280,7 @@ void GameConnection::duel_decline_message(std::vector<std::string>& args) {
     if (args.empty() || args[0].empty()) args = {it->second.name};
     if (args[0] != it->second.name) return;
     duel_.challenged = 0;
+    core::ui_revision::bump_game(); // (its packet bumps only the chat: GameConnection's packet loop)
 }
 
 void GameConnection::handle_duel_request(std::uint32_t challenger) {
@@ -354,6 +473,9 @@ void GameConnection::surname_command(const std::string& args) {
 void GameConnection::ask(Confirmation c) {
     if (drive_input_ || drive_ui_) return; // the Crew mirror displays the source's question
     c.drive_id = ++drive_question_sequence_;
+    if (c.id == kConfirmPvp || c.id == kConfirmReAnchor) {
+        c.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(c.timeout_ms);
+    }
     if (confirmation_) confirm_queue_.push_back(std::move(c));
     else confirmation_ = std::move(c);
 }
@@ -411,7 +533,34 @@ void GameConnection::answer_confirmation(bool yes) {
         confirmation_ = std::move(confirm_queue_.front());
         confirm_queue_.pop_front();
     }
+    if (c.id == kConfirmSacrifice) {
+        if (in_zone_before_exit() && !zone_change_pending_ && !pstatus_.dead && c.data == world_.player_id)
+            send_zone(answer_sacrifice(c.data, yes));
+        return;
+    }
+    if (c.id == kConfirmChatCopy) {
+        if (yes && in_zone_before_exit() && c.value == chat_copy_requested_) {
+            chat_copy_recipient_ = std::move(c.value);
+            chat(ChatEvent::Kind::System, "Zone chat copying is on. Enter /chatcopy off to stop.");
+        }
+        return;
+    }
     if (c.id == kConfirmDzInvite) return answer_dz_invite(yes); // a no answers too
+    if (c.id == kConfirmKickExpedition || c.id == kConfirmKickSharedTask) {
+        if (yes) confirm_kick_players(c);
+        return;
+    }
+    if (c.id == kConfirmCharacterNameApproval || c.id == kConfirmNameChangeApproval ||
+        c.id == kConfirmRaceChange || c.id == kConfirmRaceReminderOff)
+        return answer_identity_question(c, yes);
+    if (c.id == kConfirmReAnchor || c.id == kConfirmPvp) {
+        if (yes && in_zone_before_exit() && !zone_change_pending_ &&
+            std::chrono::steady_clock::now() < c.expires_at) {
+            send_zone(std::move(c.offer));
+        }
+        return;
+    }
+    if (c.id == kConfirmFirstUseAlert || c.id == kConfirmPollList) return;
     if (c.id == kConfirmMarketplaceResult || c.id == kConfirmMarketplaceNotice) {
         // The window's popup callback (0x6d8570): a purchase's answer goes back to the main page (a Results OK
         // click); every popup then runs UpdateButtonStates and clears wnd +0x315.
@@ -453,10 +602,16 @@ void GameConnection::answer_confirmation(bool yes) {
         if (yes && in_zone_before_exit()) send_zone(AppPacket(kOpOfflineMode));
         return;
     }
+    if (c.id == kConfirmAccountSessionKick) return answer_account_session_kick(yes);
     if (c.id == kConfirmVeteranReward) {
         // 0x7e (/veteranReward): yes: 3600 and opcode 0x7d89 (not in EQEmu's table); no: 3601. Colour 0xf.
         system(yes ? 3600 : 3601, {}, 0xf);
         if (yes && in_zone_before_exit()) send_zone(encode_veteran_reward_claim());
+        return;
+    }
+    if (c.id == kConfirmGuildWar || c.id == kConfirmGuildPeace) {
+        if (!in_zone_before_exit() || !guild_.in_guild() || guild_.guild_id != c.data || guild_.rank != 1) return;
+        if (auto reply = answer_guild_war_peace(c.offer, character_, yes)) send_zone(*reply);
         return;
     }
     if (c.id == kConfirmNameResult) return;
@@ -1211,6 +1366,7 @@ bool GameConnection::player_command(std::string_view h, const std::string& args)
     }
     if (h == "Cmd_surname") { surname_command(args); return true; }
     if (h == "Cmd_changename") { name_change_command(kNameCharacter, args); return true; }
+    if (h == "Cmd_racechange") { open_race_change(false); return true; }
     if (h == "Cmd_changepetname") { name_change_command(kNamePet, args); return true; }
     if (h == "Cmd_changemercname") { name_change_command(kNameMerc, args); return true; }
     if (h == "Cmd_corpse") { corpse_command(Op::GMSummon); return true; }

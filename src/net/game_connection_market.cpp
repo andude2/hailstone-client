@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 
+#include "core/file_writer.h"
 #include "core/capped_map.h"
 #include "core/character_files.h"
 #include "core/ini_file.h"
@@ -804,16 +805,14 @@ std::uint32_t fast_time() { return static_cast<std::uint32_t>(std::time(nullptr)
 void GameConnection::barter_log(const std::string& text) {
     // Barter_WriteLog @0x421630: "[ctime] text" appended to Logs\btrlog_<server>_<character>.txt (here btrlog.txt in
     // the character's folder).
+    // Hailstone: appended on the file thread (core/file_writer.h), not on the frame.
     auto path = own_files().barter_log();
     if (path.empty()) return;
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::app | std::ios::binary);
-    if (!out) return;
     std::time_t t = std::time(nullptr);
     char stamp[32] = {};
     std::strftime(stamp, sizeof stamp, "%a %b %d %H:%M:%S %Y", std::localtime(&t)); // __ctime32 without its newline
-    out << '[' << stamp << "] " << text << '\n';
+    core::file_writer().append(path, '[' + std::string(stamp) + "] " + text + '\n');
+    core::file_writer().close(path); // (a line now and then: not held open)
 }
 
 void GameConnection::barter_status(std::uint32_t color, const std::string& text, bool log) {

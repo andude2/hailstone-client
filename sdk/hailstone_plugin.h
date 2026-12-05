@@ -1356,8 +1356,20 @@ typedef struct PluginHostApi {
      * "Plugin <this plugin>/(more)". Returns 1 counted, 0 for a bad name or time (negative, not finite), or off the
      * client's thread. Needs no capability. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, frame_section) first. */
     int (*frame_section)(void* host, const char* name, float ms);
+    /* The HUD should repaint within delay_ms (0: on its next refresh), for a plugin that keeps its Dear ImGui windows
+     * as last drawn instead of drawing them every refresh (ImGui::SetNextWindowRefreshPolicy with
+     * ImGuiWindowRefreshFlags_TryToAvoidRefresh, then Begin and End). With the UI refresh rate capped, the client
+     * skips a routine refresh when nothing it shows has changed, and a window kept that way does not count as a
+     * change; OnUpdateImGui then runs only when something else repaints, at least once a second. Call this for
+     * when the plugin's kept drawing is next due to change (its data refreshes, a timer it shows), and at once when
+     * something it shows changed. The earliest request wins, and the repaint that meets it meets every request: ask
+     * again after each draw for the next (a request made inside the draw that meets one counts for the next). The
+     * client's thread only, as every host function: from another it does nothing and returns 0.
+     * Returns 1, or 0 without the 'ui' capability. Needs 'ui'. Added later in ABI 4: test
+     * HAILSTONE_HOST_HAS(host, request_ui_refresh) first. */
+    int (*request_ui_refresh)(void* host, uint32_t delay_ms);
     /* ---- ABI 6: this branch's own calls, appended after upstream's ABI 4 table (set_ui_contribution through
-     * frame_section above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
+     * request_ui_refresh above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);

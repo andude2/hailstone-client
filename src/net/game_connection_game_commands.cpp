@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 
 #include "core/log.h"
@@ -17,6 +18,7 @@
 #include "net/game_connection.h"
 #include "net/packet_io.h"
 #include "net/player_packets.h"
+#include "net/precipitation_request.h"
 #include "net/spell_packets.h"
 
 namespace hailstone::net {
@@ -59,6 +61,41 @@ constexpr std::uint32_t kExpansionRainOfFear = 0x40000;
 } // namespace
 
 bool GameConnection::game_command(std::string_view h, const std::string& args) {
+    if (h == "Cmd_rain" || h == "Cmd_snow") {
+        if (!in_zone_before_exit() || !player_is_gm()) return true;
+        const bool snow = h == "Cmd_snow";
+        std::string_view rest = args;
+        const auto setting = game::next_cmd_arg(rest);
+        std::int32_t kind = snow ? 1 : 0;
+        const auto active = zone_weather_ && zone_weather_->intensity > 0 &&
+                            (snow ? zone_weather_->kind == 1 : zone_weather_->kind == 0 || zone_weather_->kind == 4);
+        std::int32_t intensity = active ? 0 : 100;
+        if (iequals(setting, "on")) intensity = snow ? 25 : 100;
+        else if (iequals(setting, "off")) intensity = 0;
+        else if (!setting.empty()) {
+            const auto parsed = std::from_chars(setting.data(), setting.data() + setting.size(), intensity);
+            if (parsed.ec != std::errc{} || parsed.ptr != setting.data() + setting.size()) return true;
+            intensity = std::clamp(intensity, 0, 100);
+        }
+        if (!snow) {
+            const auto effect = game::next_cmd_arg(rest);
+            if (!effect.empty()) {
+                const auto parsed = std::from_chars(effect.data(), effect.data() + effect.size(), kind);
+                if (parsed.ec != std::errc{} || parsed.ptr != effect.data() + effect.size() || kind < 0 || kind > 7)
+                    return true;
+            }
+        }
+        const auto time = current_time_of_day();
+        const auto request = rain_snow_request(kind, intensity, time ? time->hour : 0);
+        ByteWriter w;
+        w.le(request.rain);
+        w.le(request.snow);
+        w.le(request.on);
+        w.le(request.hours);
+        w.le(request.kind);
+        if (send_zone(AppPacket(kRainSnowOpcode, w.take()))) system(request.message);
+        return true;
+    }
     if (h == "Cmd_shieldgroup") { shield_group_command(); return true; }
     if (h == "Cmd_blockspell") { blockspell_command(args); return true; }
     if (h == "Cmd_sheathe") {

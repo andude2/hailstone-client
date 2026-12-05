@@ -156,6 +156,20 @@ TEST_CASE("mock server: RoF2 Monster Mission templates enforce roster capacity a
     assign("Gennro", kForm + 1);
     REQUIRE(rig.until([&] { return conn.shared_task_member_template("Gennro") == kForm + 1; }));
     CHECK_FALSE(conn.select_shroud(revision, kForm));
+    const auto set_lock = [&](std::uint32_t task_id, std::uint8_t flag) {
+        ByteWriter lock;
+        lock.zeros(8);
+        lock.le(task_id);
+        lock.le(flag);
+        conn.receive_zone_packet_for_test({kOpSharedTaskTemplateLock, lock.take()});
+    };
+    const auto unlocked = [&] { return conn.shroud_selection()->categories.front().branches.front().forms.front().unlocked; };
+    set_lock(kMission + 1, 0);
+    CHECK_FALSE(unlocked());
+    set_lock(kMission, 0);
+    CHECK(unlocked());
+    set_lock(kMission, 1);
+    CHECK_FALSE(unlocked());
     assign("Gennro", 0);
     REQUIRE(rig.until([&] { return conn.shared_task_member_template("Gennro") == 0; }));
     CHECK(conn.request_shroud_stats(revision, kForm));

@@ -198,6 +198,19 @@ public:
         std::string why;        // when caps is 0
     };
     std::vector<Found> found() const;
+    // found() in two steps, so the Scripts window lists on the file thread (core/file_writer.h): the job lists the
+    // folders and hashes the files (a file whose size and time are those last hashed is not read again), touching
+    // nothing of the host while it runs; found_from() applies the rules to its list, on the frame.
+    struct Listed {
+        std::string name;
+        std::filesystem::path entry;
+        bool server = false;
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+        std::optional<Sha256Digest> hash;
+    };
+    std::function<std::vector<Listed>()> found_job() const;
+    std::vector<Found> found_from(const std::vector<Listed>& listed) const;
     // The folders scripts are looked for in, in order (the server's first when there is one).
     std::vector<std::filesystem::path> folders() const;
     // A running script's mq.configDir (config/<name>/) as UTF-8: MacroQuest.Path[config] while it runs; nullopt for
@@ -221,6 +234,9 @@ public:
     void pulse();
     // Once a frame inside the ImGui frame: the scripts' mq.imgui windows.
     void imgui();
+    // A running script has an mq.imgui window registered: its draw function may open a window from one call to the
+    // next, so a cached HUD paints every routine refresh while it runs (Automation::draws_every_refresh).
+    bool draws_every_refresh() const;
     // After the server's rules changed: stops the scripts they no longer allow, updates the others' capabilities,
     // and starts the server's scripts its hailstone.cfg names ([scripts] run) and the allowed ones `autoload` names
     // (hailstone.ini scripts.autoload) or the character's autorun list does.

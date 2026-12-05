@@ -66,7 +66,11 @@ void TraderPrices::load(const std::filesystem::path& path) {
     ini_.load(path);
 }
 
-bool TraderPrices::save() const { return !path_.empty() && ini_.save(path_); }
+bool TraderPrices::save() const {
+    if (path_.empty()) return false;
+    ini_.save_later(path_); // (on the file thread, core/file_writer.h)
+    return true;
+}
 
 std::optional<std::uint32_t> TraderPrices::get(const net::Item& item) const {
     if (const auto instance = instance_price_key(item); !instance.empty())

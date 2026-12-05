@@ -15,9 +15,12 @@
 #include "ui/layout_profile.h"
 #include "ui/lua/lua_draw_scope.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
+#include "ui/lua/window_replay.h"
 #include "ui/text_floor.h"
 #include "ui/texture_ids.h"
 #include "core/lua_keep.h"
+#include "core/ui_revision.h"
 
 #include <lua.hpp>
 
@@ -242,6 +245,7 @@ int Begin(lua_State *L) {
 	bool visible = ImGui::Begin(name, hasOpen ? &open : nullptr, flags);
 	style.WindowMenuButtonPosition = menuButton;
 	ImGuiWindow* window = ImGui::GetCurrentWindow();
+	paint::note_window_begun(window->BeginOrderWithinContext);
 	begun().push_back({window, false, ImGui::GetWindowDrawList()->_ClipRectStack.Size});
 	if (own_pack) {
 		window->StateStorage.SetInt(profile_window_marker(), open && !window->Hidden ? ImGui::GetFrameCount() : -1);
@@ -296,6 +300,7 @@ int BeginChild(lua_State *L) {
 		return Ret(L, false);
 	}
 	const bool visible = ImGui::BeginChild(id, size, childFlags, flags);
+	paint::note_window_begun(ImGui::GetCurrentWindow()->BeginOrderWithinContext);
 	begun().push_back({ImGui::GetCurrentWindow(), true, ImGui::GetWindowDrawList()->_ClipRectStack.Size});
 	return Ret(L, visible);
 }
@@ -1001,6 +1006,124 @@ int IsWindowFocused(lua_State *L) { return Ret(L, ImGui::IsWindowFocused(I(L, 1,
 int IsWindowAppearing(lua_State *L) { // false outside a window (ImGui would read a null window)
 	return Ret(L, ImGui::GetCurrentContext()->CurrentWindow && ImGui::IsWindowAppearing());
 }
+// id = ui.GetWindowId(): the current window's ImGui id (0 outside one), for ui.WindowUp.
+int GetWindowId(lua_State *L) {
+	const ImGuiWindow *w = ImGui::GetCurrentContext()->CurrentWindow;
+	lua_pushinteger(L, w ? static_cast<lua_Integer>(w->ID) : 0);
+	return 1;
+}
+// up = ui.WindowUp(nameOrId [, frames = 1]): the ImGui window was up within the last `frames` frames, drawn or kept
+// by a cached HUD (ui/lua/window_replay.h). Unlike a frame stamp the window sets as it draws, this holds while the
+// window is kept, so liveness checks between windows (a layout giving a closed frame's room back) see it.
+int WindowUp(lua_State *L) {
+	// (Anything but a name or an id, nil included, names no window: false, not an error, as a liveness check of an
+	// entry kept from before its name was noted.)
+	const int type = lua_type(L, 1);
+	const ImGuiWindow *w = type == LUA_TNUMBER ? ImGui::FindWindowByID(static_cast<ImGuiID>(lua_tointeger(L, 1)))
+		: type == LUA_TSTRING ? ImGui::FindWindowByName(lua_tostring(L, 1)) : nullptr;
+	const lua_Integer frames = luaL_optinteger(L, 2, 1);
+	return Ret(L, w && ImGui::GetFrameCount() - w->LastFrameActive <= frames);
+}
+// frame = ui.MemoFrame(): the frame number, as ui.GetFrameCount, for a cache kept within one frame only (a value read
+// once a frame for every slot drawn). Unlike ui.GetFrameCount it does not keep a cached HUD from keeping the window
+// (ui/lua/paint_tracking.h): never use it to tell whether another window, or this one, drew on the last frame.
+int MemoFrame(lua_State *L) {
+	lua_pushinteger(L, static_cast<lua_Integer>(imgui_frame()));
+	return 1;
+}
+// value = ui.FrameShared(key, build): build() once a frame for every window that asks for `key`, its value shared.
+// The reads build made (their classes, and the earliest ui.RedrawIn) are kept with the value and noted again for each
+// window given it, so a cached HUD keeps a window that got the value from another's build only while what build read
+// is unchanged (window_replay.h). A cache filled by hand from ui.MemoFrame records the reads for the first window
+// alone, and the others look as if they read nothing.
+int FrameShared(lua_State *L) {
+	static const char kShared = 0;
+	luaL_checkany(L, 1);
+	luaL_checktype(L, 2, LUA_TFUNCTION);
+	if (lua_isnil(L, 1)) return luaL_argerror(L, 1, "a key");
+	const auto frame = static_cast<lua_Integer>(imgui_frame());
+	using SteadyClock = std::chrono::steady_clock;
+	if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kShared) != LUA_TTABLE) {
+		lua_pop(L, 1);
+		lua_newtable(L);
+		lua_pushvalue(L, -1);
+		lua_rawsetp(L, LUA_REGISTRYINDEX, &kShared);
+	}
+	const int shared = lua_gettop(L);
+	lua_pushvalue(L, 1);
+	if (lua_rawget(L, shared) == LUA_TTABLE) { // {frame, classes, redraw at (steady ticks; nil: none), value}
+		const int entry = lua_gettop(L);
+		lua_rawgeti(L, entry, 1);
+		const bool same_frame = lua_isinteger(L, -1) && lua_tointeger(L, -1) == frame;
+		lua_pop(L, 1);
+		if (same_frame) {
+			lua_rawgeti(L, entry, 2);
+			auto classes = static_cast<paint::Classes>(lua_tointeger(L, -1));
+			// An action build took (an Effect) is the first window's: the others draw every time, as it does, without
+			// taking it again.
+			if (classes & paint::kEffect)
+				classes = static_cast<paint::Classes>((classes & ~paint::kEffect) | paint::kVolatile);
+			paint::note(classes, "ui.FrameShared");
+			lua_pop(L, 1);
+			if (lua_rawgeti(L, entry, 3) == LUA_TNUMBER) {
+				const SteadyClock::time_point at{SteadyClock::duration(lua_tointeger(L, -1))};
+				paint::note_redraw_in(at - SteadyClock::now());
+			}
+			lua_pop(L, 1);
+			lua_rawgeti(L, entry, 4);
+			return 1;
+		}
+	}
+	const bool reuse = lua_type(L, shared + 1) == LUA_TTABLE; // (the key's entry, refilled: no table a frame)
+	lua_settop(L, reuse ? shared + 1 : shared);
+	paint::Classes classes = paint::kPure;
+	SteadyClock::time_point redraw_at = SteadyClock::time_point::max();
+	int status = LUA_OK;
+	{
+		// (Merged into the window's own recording as it ends; ended before an error is raised again.)
+		paint::Recording recording;
+		lua_pushvalue(L, 2);
+		status = lua_pcall(L, 0, 1, 0);
+		classes = recording.classes();
+		redraw_at = recording.redraw_at();
+	}
+	if (status != LUA_OK) return lua_error(L);
+	const int value = lua_gettop(L);
+	if (reuse) lua_pushvalue(L, shared + 1);
+	else lua_createtable(L, 4, 0);
+	lua_pushinteger(L, frame);
+	lua_rawseti(L, -2, 1);
+	lua_pushinteger(L, static_cast<lua_Integer>(classes));
+	lua_rawseti(L, -2, 2);
+	if (redraw_at != SteadyClock::time_point::max())
+		lua_pushinteger(L, static_cast<lua_Integer>(redraw_at.time_since_epoch().count()));
+	else
+		lua_pushnil(L);
+	lua_rawseti(L, -2, 3);
+	lua_pushvalue(L, value);
+	lua_rawseti(L, -2, 4);
+	if (reuse) {
+		lua_pop(L, 1);
+	} else {
+		lua_pushvalue(L, 1);
+		lua_insert(L, -2);
+		lua_rawset(L, shared);
+	}
+	lua_pushvalue(L, value);
+	return 1;
+}
+// ui.Invalidate(): Lua state other windows read has changed (a shared layout solved again, a shared cache refilled):
+// every window of a cached HUD draws on its next refresh instead of being kept (core/ui_revision.h).
+int Invalidate(lua_State *) {
+	core::ui_revision::bump(core::ui_revision::Source::Ui);
+	return 0;
+}
+// rev = ui.StateRevision(): a number that changes whenever a setting, an option or another script action may have
+// changed what the windows read: a cache key that, unlike ui.GetFrameCount, does not make a window drawn every time.
+int StateRevision(lua_State *L) {
+	lua_pushinteger(L, static_cast<lua_Integer>(core::ui_revision::get(core::ui_revision::Source::Ui) & 0x7fffffffffffffffull));
+	return 1;
+}
 // ui.SetWindowFocus(name): that window focused and on top; nil takes the focus from every window.
 int SetWindowFocus(lua_State *L) {
 	ImGui::SetWindowFocus(lua_isnoneornil(L, 1) ? nullptr : S(L, 1));
@@ -1264,11 +1387,34 @@ int IsItemDisabled(lua_State *L) {
 }
 int IsItemFocused(lua_State *L) { return Ret(L, ImGui::IsItemFocused()); } // the gamepad's navigation cursor is on it
 int IsWindowHovered(lua_State *L) { return Ret(L, ImGui::IsWindowHovered(I(L, 1))); }
-int IsMouseDoubleClicked(lua_State *L) { return Ret(L, MouseButtonOk(I(L, 1)) && ImGui::IsMouseDoubleClicked(I(L, 1))); }
-int IsMouseClicked(lua_State *L) { return Ret(L, MouseButtonOk(I(L, 1)) && ImGui::IsMouseClicked(I(L, 1))); }
-int IsMouseReleased(lua_State *L) { return Ret(L, MouseButtonOk(I(L, 1)) && ImGui::IsMouseReleased(I(L, 1))); }
-int IsMouseDown(lua_State *L) { return Ret(L, MouseButtonOk(I(L, 1)) && ImGui::IsMouseDown(I(L, 1))); }
-int IsMouseDragging(lua_State *L) { return Ret(L, MouseButtonOk(I(L, 1)) && ImGui::IsMouseDragging(I(L, 1))); }
+// The button a query asks about, for a cached HUD (paint::kMouseLeft / kMouseRight): its press or release over the
+// world draws the windows that read it. The others' events repaint every window.
+int MouseButtonRead(lua_State *L) {
+	const int button = I(L, 1);
+	if (button == ImGuiMouseButton_Left) paint::note(paint::kMouseLeft);
+	else if (button == ImGuiMouseButton_Right) paint::note(paint::kMouseRight);
+	return button;
+}
+int IsMouseDoubleClicked(lua_State *L) {
+	const int b = MouseButtonRead(L);
+	return Ret(L, MouseButtonOk(b) && ImGui::IsMouseDoubleClicked(b));
+}
+int IsMouseClicked(lua_State *L) {
+	const int b = MouseButtonRead(L);
+	return Ret(L, MouseButtonOk(b) && ImGui::IsMouseClicked(b));
+}
+int IsMouseReleased(lua_State *L) {
+	const int b = MouseButtonRead(L);
+	return Ret(L, MouseButtonOk(b) && ImGui::IsMouseReleased(b));
+}
+int IsMouseDown(lua_State *L) {
+	const int b = MouseButtonRead(L);
+	return Ret(L, MouseButtonOk(b) && ImGui::IsMouseDown(b));
+}
+int IsMouseDragging(lua_State *L) {
+	const int b = MouseButtonRead(L);
+	return Ret(L, MouseButtonOk(b) && ImGui::IsMouseDragging(b));
+}
 int IsMouseHoveringRect(lua_State *L) {
 	return Ret(L, ImGui::IsMouseHoveringRect(ImVec2(F(L, 1), F(L, 2)), ImVec2(F(L, 3), F(L, 4))));
 }
@@ -1283,6 +1429,28 @@ int GetFrameCount(lua_State *L) { // the frame number, 64-bit (ui/imgui_frame.h:
 int GetTime(lua_State *L) { // seconds since ImGui started
 	lua_pushnumber(L, ImGui::GetTime());
 	return 1;
+}
+// GetTime in whole seconds: a cached HUD keeps a window that reads it, and draws it again at the next whole second
+// (paint::note_redraw_in).
+int Seconds(lua_State *L) {
+	const double t = ImGui::GetTime();
+	const double next = std::floor(t) + 1.0 - t;
+	paint::note_redraw_in(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+		std::chrono::duration<double>(next)));
+	lua_pushinteger(L, static_cast<lua_Integer>(t));
+	return 1;
+}
+// GetTime that keeps a cached HUD's window: what it draws from the time says when that changes (RedrawIn).
+int Clock(lua_State *L) {
+	lua_pushnumber(L, ImGui::GetTime());
+	return 1;
+}
+// The window drawing is kept until `seconds` from now at most (0: drawn again on the next refresh).
+int RedrawIn(lua_State *L) {
+	const double seconds = std::max(luaL_checknumber(L, 1), 0.0);
+	paint::note_redraw_in(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+		std::chrono::duration<double>(std::min(seconds, 3600.0))));
+	return 0;
 }
 int IsKeyDown(lua_State *L) {
 	int key = I(L, 1);
@@ -1301,6 +1469,26 @@ int IsKeyPressed(lua_State *L) {
 // to sweep). uiScale is set on each call (an option may change it within the frame). Read-only: what the caller gets
 // is a view of it whose writes raise, so no window (a plugin's) can change what the windows after it read.
 int ReadOnlyWrite(lua_State *L) { return luaL_error(L, "ui.GetIO(): the table is read-only"); }
+// The view's __index (upvalue 1 the real table): fps (with its Framerate/DeltaTime aliases) moves with the clock,
+// so only a window that reads one is drawn on every refresh of a cached HUD (paint_tracking.h); the rest changes
+// with input or the display.
+int IoIndex(lua_State *L) {
+	std::size_t n = 0;
+	const char *key = lua_tolstring(L, 2, &n);
+	if (key && (std::string_view(key, n) == "fps" || std::string_view(key, n) == "Framerate")) {
+		paint::note(paint::kVolatile, "GetIO().fps");
+		lua_pushnumber(L, ImGui::GetIO().Framerate);
+		return 1;
+	}
+	if (key && std::string_view(key, n) == "DeltaTime") {
+		paint::note(paint::kVolatile, "GetIO().DeltaTime");
+		lua_pushnumber(L, ImGui::GetIO().DeltaTime);
+		return 1;
+	}
+	lua_pushvalue(L, 2);
+	lua_rawget(L, lua_upvalueindex(1));
+	return 1;
+}
 int GetIO(lua_State *L) {
 	static const char kView = 0, kReal = 0, kFrame = 0;
 	const auto frame = static_cast<lua_Integer>(imgui_frame());
@@ -1312,6 +1500,7 @@ int GetIO(lua_State *L) {
 		lua_newtable(L); // the view
 		lua_createtable(L, 0, 3);
 		lua_pushvalue(L, -3);
+		lua_pushcclosure(L, &IoIndex, 1);
 		lua_setfield(L, -2, "__index");
 		lua_pushcfunction(L, &ReadOnlyWrite);
 		lua_setfield(L, -2, "__newindex");
@@ -1330,9 +1519,6 @@ int GetIO(lua_State *L) {
 		ImGuiIO &io = ImGui::GetIO();
 		lua_pushnumber(L, io.DisplaySize.x); lua_setfield(L, real, "width");
 		lua_pushnumber(L, io.DisplaySize.y); lua_setfield(L, real, "height");
-		lua_pushnumber(L, io.Framerate); lua_setfield(L, real, "fps");
-		lua_pushnumber(L, io.Framerate); lua_setfield(L, real, "Framerate");
-		lua_pushnumber(L, io.DeltaTime); lua_setfield(L, real, "DeltaTime");
 		lua_pushboolean(L, io.KeyCtrl); lua_setfield(L, real, "ctrl");
 		lua_pushboolean(L, io.KeyShift); lua_setfield(L, real, "shift");
 		lua_pushboolean(L, io.KeyAlt); lua_setfield(L, real, "alt");
@@ -1630,6 +1816,8 @@ void SetInts(lua_State *L, const char *table, std::initializer_list<std::pair<co
 
 } // namespace
 
+ImGuiID layout_profile_marker() { return profile_window_marker(); }
+
 WindowDrawScope::WindowDrawScope() : before_(g_foregroundFrame) { g_foregroundFrame = -1; }
 WindowDrawScope::~WindowDrawScope() { g_foregroundFrame = before_; }
 
@@ -1789,7 +1977,7 @@ bool ContextOnly(std::string_view name) {
 		"SetNextWindowSize", "SetNextWindowSizeConstraints", "SetNextWindowPos", "SetNextWindowBgAlpha",
 		"SetNextWindowCollapsed", "SetNextWindowFocus",
 		"SetNextItemWidth", "SetNextItemAllowOverlap", "SetNextItemOpen", "CaptureKeyboard", "SetNavCursorVisible",
-		"SetClipboardText", "GetClipboardText"})
+		"SetClipboardText", "GetClipboardText", "GetWindowId", "WindowUp", "Invalidate", "StateRevision", "MemoFrame", "FrameShared"})
 		if (name == allowed) return true;
 	return false;
 }
@@ -1817,7 +2005,8 @@ void register_ui_api(lua_State *L) {
 		{"GetContentRegionAvail", GetContentRegionAvail}, {"GetContentRegionMax", GetContentRegionMax}, {"GetWindowContentRegionWidth", GetWindowContentRegionWidth}, {"GetWindowWidth", GetWindowWidth}, {"GetWindowHeight", GetWindowHeight}, {"GetMainViewport", GetMainViewport}, {"GetColorU32", GetColorU32}, {"Columns", Columns}, {"NextColumn", NextColumn}, {"SetColumnWidth", SetColumnWidth}, {"GetCursorPos", GetCursorPos}, {"SetCursorPos", SetCursorPos}, {"SetCursorScreenPos", SetCursorScreenPos}, {"GetScrollY", GetScrollY}, {"SetScrollY", SetScrollY}, {"GetScrollMaxY", GetScrollMaxY}, {"GetMousePos", GetMousePos}, {"GetWindowPos", GetWindowPos}, {"Foreground", Foreground},
 		{"GetWindowSize", GetWindowSize}, {"FindWindowRect", FindWindowRect}, {"PushClipRect", PushClipRect}, {"PopClipRect", PopClipRect},
 		{"SetScrollHereY", SetScrollHereY}, {"IsWindowFocused", IsWindowFocused},
-		{"IsWindowAppearing", IsWindowAppearing}, {"SetWindowFocus", SetWindowFocus}, {"IsItemFocused", IsItemFocused},
+		{"IsWindowAppearing", IsWindowAppearing}, {"GetWindowId", GetWindowId}, {"WindowUp", WindowUp},
+		{"Invalidate", Invalidate}, {"StateRevision", StateRevision}, {"MemoFrame", MemoFrame}, {"FrameShared", FrameShared}, {"SetWindowFocus", SetWindowFocus}, {"IsItemFocused", IsItemFocused},
 		{"BeginTable", BeginTable}, {"EndTable", EndTable}, {"TableNextRow", TableNextRow},
 		{"TableNextColumn", TableNextColumn}, {"TableSetColumnIndex", TableSetColumnIndex}, {"TableSetBgColor", TableSetBgColor}, {"TableGetHoveredColumn", TableGetHoveredColumn}, {"BeginDisabled", BeginDisabled}, {"EndDisabled", EndDisabled}, {"TableSetupColumn", TableSetupColumn}, {"TableHeadersRow", TableHeadersRow}, {"TableHeadersRowClicked", TableHeadersRowClicked},
 		{"TableSetupScrollFreeze", TableSetupScrollFreeze}, {"TableGetSortSpecs", TableGetSortSpecs},
@@ -1827,7 +2016,7 @@ void register_ui_api(lua_State *L) {
 		{"OpenPopup", OpenPopup}, {"BeginPopup", BeginPopup}, {"BeginPopupModal", BeginPopupModal}, {"BeginPopupContextItem", BeginPopupContextItem},
 		{"BeginPopupContextWindow", BeginPopupContextWindow}, {"EndPopup", EndPopup}, {"BeginMenu", BeginMenu}, {"EndMenu", EndMenu}, {"CloseCurrentPopup", CloseCurrentPopup}, {"MenuItem", MenuItem}, {"SetNextWindowFocus", SetNextWindowFocus}, {"SetNextItemAllowOverlap", SetNextItemAllowOverlap},
 		{"IsItemHovered", IsItemHovered}, {"IsItemClicked", IsItemClicked}, {"IsItemActive", IsItemActive}, {"IsItemDisabled", IsItemDisabled}, {"IsWindowHovered", IsWindowHovered},
-		{"IsMouseDoubleClicked", IsMouseDoubleClicked}, {"IsMouseClicked", IsMouseClicked}, {"IsMouseReleased", IsMouseReleased}, {"IsMouseDown", IsMouseDown}, {"IsMouseDragging", IsMouseDragging}, {"IsMouseHoveringRect", IsMouseHoveringRect}, {"GetTime", GetTime}, {"GetFrameCount", GetFrameCount}, {"GetItemID", GetItemID}, {"IsKeyDown", IsKeyDown}, {"IsKeyPressed", IsKeyPressed}, {"CaptureKeyboard", CaptureKeyboard}, {"GetIO", GetIO},
+		{"IsMouseDoubleClicked", IsMouseDoubleClicked}, {"IsMouseClicked", IsMouseClicked}, {"IsMouseReleased", IsMouseReleased}, {"IsMouseDown", IsMouseDown}, {"IsMouseDragging", IsMouseDragging}, {"IsMouseHoveringRect", IsMouseHoveringRect}, {"GetTime", GetTime}, {"Seconds", Seconds}, {"Clock", Clock}, {"RedrawIn", RedrawIn}, {"GetFrameCount", GetFrameCount}, {"GetItemID", GetItemID}, {"IsKeyDown", IsKeyDown}, {"IsKeyPressed", IsKeyPressed}, {"CaptureKeyboard", CaptureKeyboard}, {"GetIO", GetIO},
 		{"BeginDragDropSource", BeginDragDropSource}, {"SetDragDropPayload", SetDragDropPayload},
 		{"EndDragDropSource", EndDragDropSource}, {"BeginDragDropTarget", BeginDragDropTarget},
 		{"AcceptDragDropPayload", AcceptDragDropPayload}, {"EndDragDropTarget", EndDragDropTarget},

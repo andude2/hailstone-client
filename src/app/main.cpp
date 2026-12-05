@@ -33,6 +33,7 @@
 #include "app/zone_particles.h"
 #include "game/spells.h"
 #include "assets/ground_refine.h"
+#include "assets/mesh_tangents.h"
 #include "assets/sky.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone_flora.h"
@@ -131,6 +132,7 @@ struct Options {
     std::optional<std::string> textures; // --textures DIR: replacement textures (assets/texture_overrides.h)
     bool no_relief = false;              // --no-relief: a pack's height maps not drawn in relief (display.relief)
     bool no_material_maps = false;       // --no-material-maps: a pack's colour without its normal and roughness maps
+    bool no_mesh_tangents = false;       // --no-mesh-tangents: the normal maps on the per-pixel frame (assets/mesh_tangents.h)
     int time_type = -1;           // viewer OP_NewZone time_type; -1: 1 with a sky, 0 without
     int vision = 0;               // --vision: 1 infravision, 2 ultravision (the race's innate)
     hailstone::render::VertexLighting lighting = hailstone::render::VertexLighting::Classic;
@@ -330,6 +332,7 @@ void usage() {
         "  --textures DIR     viewer: replacement textures from DIR (a pack under textures/, or a path), or off\n"
         "                     (default: display.texture_folder)\n"
         "  --no-material-maps viewer: a texture pack's colour only, without its normal and roughness maps\n"
+        "  --no-mesh-tangents viewer: normal maps on the per-pixel frame, not the meshes' tangents (to compare)\n"
         "  --weather W N      viewer: rain or snow at intensity N (1..10), already soaked in or lying\n"
         "  --weather-age S    viewer: S seconds after --weather began (its transition; default 600, settled)\n"
         "  --weather-stopped S  viewer: --weather stopped S seconds ago (the clearing)\n"
@@ -549,6 +552,8 @@ static bool parse_scene_args(Options& o, int argc, char** argv, int& i) {
         o.textures = argv[++i];
     } else if (arg("--no-material-maps")) {
         o.no_material_maps = true;
+    } else if (arg("--no-mesh-tangents")) {
+        o.no_mesh_tangents = true;
     } else if (arg("--no-fire")) {
         o.no_fire = true;
     } else if (arg("--fire")) {
@@ -939,6 +944,7 @@ int main(int argc, char** argv) {
                 platform::textures_dir()));
             assets::texture_overrides().set_material_maps(!opts.no_material_maps &&
                                                           config.get_bool("display.material_maps", true));
+            assets::set_mesh_tangents_enabled(!opts.no_mesh_tangents && config.get_bool("display.mesh_tangents", true));
             // The built-in extensions' settings (core/extensions.h), hailstone.ini's, before the viewer loads.
             extensions::configure(config);
         }

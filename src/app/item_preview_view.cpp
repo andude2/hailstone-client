@@ -268,7 +268,11 @@ void ItemPreviewView::set_subject(std::shared_ptr<const assets::CharacterModel> 
                                   bool stand_in, SubjectUpdate update) {
     const bool dye = update == SubjectUpdate::ArmorDye;
     const bool reframe = !dye || model != model_ || scale != scale_ || z_offset != z_offset_ || stand_in != stand_in_;
-    if (model && !mesh) mesh = std::make_shared<assets::CharacterMesh>(model->default_mesh());
+    if (model && !mesh) {
+        auto rest = std::make_shared<assets::CharacterMesh>(model->default_mesh());
+        assets::add_character_tangents(*model, *rest);
+        mesh = std::move(rest);
+    }
     if (dye_subject_ && mesh_ && mesh_ != mesh) actors_->forget_preview_mesh(*mesh_);
     model_ = std::move(model);
     stand_in_ = stand_in;
@@ -300,6 +304,7 @@ bool ItemPreviewView::set_item_subject(std::uint32_t number) {
     rest.tracks = {{assets::BonePose{}}};
     model->clips[""] = rest;
     auto mesh = std::make_shared<assets::CharacterMesh>(std::move(held->mesh));
+    assets::add_character_tangents(*model, *mesh);
     for (const auto& e : held->emitters)
         if (const auto* point = assets::find_point(held->points, e.point))
             mesh->emitters.push_back({0, assets::point_matrix(*point), e, "IT" + std::to_string(number)});

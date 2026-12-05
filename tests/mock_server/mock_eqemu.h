@@ -109,6 +109,8 @@ public:
     bool login_token_mode = false;
     int handshake_requests = 0;
     int login_requests = 0;
+    int play_requests = 0;
+    std::size_t kick_request_size = 0;
     std::vector<net::AppPacket> world_log;  // every application packet the world server received, in order
     std::vector<net::AppPacket> zone_log;
     std::vector<net::AppPacket> ucs_log;
