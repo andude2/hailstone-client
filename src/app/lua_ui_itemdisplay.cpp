@@ -335,15 +335,24 @@ public:
         }
         if (id == "ItemDescription") {
             // UpdateStrings @0x69ae30: ItemInfo, then SolventText and "<BR>" when there is one.
-            out.text = d->description;
+            // Place SolventText and Item ID after item description lines and before detailed spell descriptions.
+            const std::size_t split = std::min(d->spell_descriptions_offset, d->description.size());
+            std::string before = d->description.substr(0, split);
+            const std::string_view after(d->description.data() + split, d->description.size() - split);
             std::string solvent = host.conn ? host.conn->augment_solvent_text(static_cast<std::uint32_t>(window_key(host)))
                                             : std::string();
-            if (!solvent.empty()) *out.text += solvent + "<BR>";
+            if (!solvent.empty()) {
+                if (!before.empty() && !before.ends_with("<BR>")) before += "<BR>";
+                before += solvent + "<BR>";
+            }
             if (const auto* it = item(host);
                 it && (!host.find_option || host.find_option("item_show_id").value_or(1) != 0)) {
-                if (!out.text->empty() && !out.text->ends_with("<BR>")) *out.text += "<BR>";
-                *out.text += std::format("Item ID: {}<BR>", it->id);
+                if (!before.empty() && !before.ends_with("<BR>")) before += "<BR>";
+                before += std::format("Item ID: {}<BR>", it->id);
+                if (!after.empty() && !after.starts_with("<BR>")) before += "<BR>";
             }
+            before += after;
+            out.text = std::move(before);
             return;
         }
         if (id == "Hailstone_EvolvingFinalResult") {

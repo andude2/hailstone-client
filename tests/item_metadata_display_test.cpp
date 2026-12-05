@@ -24,6 +24,7 @@
 #include "net/augment_packets.h"
 #include "net/game_connection.h"
 #include "scratch_dir.h"
+#include "stml_plain.h"
 #include "ui/item_windows.h"
 #include "stml_plain.h"
 
@@ -276,6 +277,115 @@ TEST_CASE("Item presentation: item IDs are optional footers on open item descrip
     show_id = 1;
     CHECK(lua.text(first) == first_default);
     CHECK(lua.text(second) == second_default);
+}
+
+TEST_CASE("Item presentation: item IDs appear after item description lines and before spell descriptions") {
+    PresentationGui gui;
+    auto extension = std::make_shared<PresentationExtension>();
+    extension->enabled = true;
+    extension->description = "Extension details";
+    auto options = test::quick_options();
+    options.plugins = extension;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+
+    auto make_spell_line = [](std::string_view id, std::string_view name) {
+        std::array<std::string_view, 237> fields{};
+        fields[0] = id;
+        fields[1] = name;
+        fields[16] = "7";
+        fields[17] = "10";
+        fields[20] = "20";
+        fields[21] = "20";
+        fields[70] = "100";
+        fields[71] = "100";
+        std::fill(fields.begin() + 86, fields.begin() + 98, "254");
+        fields[86] = "46"; // Fire Resist
+        fields[98] = "6";
+        fields[155] = "0";
+        std::string line;
+        for (const auto f : fields) {
+            line += f;
+            line += '^';
+        }
+        line.back() = '\n';
+        return line;
+    };
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(make_spell_line("500", "Fiery Ward")) == 1);
+    rig.conn.set_spell_table_for_test(spells);
+    rig.conn.request_augment_info(100, 7);
+    rig.conn.receive_zone_packet_for_test(net::encode(net::AugmentInfo{100, 7, "Test distiller", 0}));
+
+    std::vector<net::Item> displays(2);
+    displays[0].id = 4242;
+    displays[0].name = "Ward Blade";
+    displays[0].damage = 20;
+    displays[0].delay = 30;
+    displays[0].favor = 150;
+    displays[0].effects[net::kEffectProc].effect = 500;
+    displays[0].effects[net::kEffectProc].name = "Fiery Ward";
+    displays[1].id = 5252;
+    displays[1].name = "Spell: Fiery Ward";
+    displays[1].item_type = 20;
+    displays[1].classes = 1;
+    displays[1].effects[net::kEffectScroll].effect = 500;
+    displays[1].effects[net::kEffectScroll].name = "Fiery Ward";
+    std::vector<std::uint64_t> window_ids{7, 8};
+
+    std::optional<int> show_id;
+    app::UiHost host;
+    host.conn = &rig.conn;
+    host.game = &rig.game;
+    host.ui_ready = host.in_game = true;
+    host.item_displays = &displays;
+    host.item_display_ids = &window_ids;
+    host.find_option = [&](std::string_view option) { return option == "item_show_id" ? show_id : std::nullopt; };
+    app::UiApi api(host);
+    PresentationLua lua(api);
+
+    const char* first = "return (hs.UI.windows.Text('ItemDisplayWindow', 'ItemDescription'))";
+    const char* second = "return (hs.UI.windows.Text('ItemDisplayWindow#2', 'ItemDescription'))";
+    const auto weapon_desc = lua.text(first);
+    const auto weapon_plain = stml_without_colors(weapon_desc);
+    const auto ratio_at = weapon_plain.find("Delay/Damage Ratio:");
+    const auto tribute_at = weapon_plain.find("Personal Tribute:");
+    const auto ext_at = weapon_plain.find("Extension details");
+    const auto distiller_at = weapon_plain.find("Test distiller");
+    const auto id_at = weapon_plain.find("Item ID: 4242");
+    const auto spell_block_at = weapon_desc.find("Fiery Ward</C>");
+    const auto spell_block_plain_at = weapon_plain.find("<BR>Fiery Ward<BR>");
+    const auto slot_at = weapon_plain.find("Increase Fire Resist by 20");
+    REQUIRE(ratio_at != std::string::npos);
+    REQUIRE(tribute_at != std::string::npos);
+    REQUIRE(ext_at != std::string::npos);
+    REQUIRE(distiller_at != std::string::npos);
+    REQUIRE(id_at != std::string::npos);
+    REQUIRE(spell_block_at != std::string::npos);
+    REQUIRE(spell_block_plain_at != std::string::npos);
+    REQUIRE(slot_at != std::string::npos);
+    CHECK(ratio_at < tribute_at);
+    CHECK(tribute_at < ext_at);
+    CHECK(ext_at < distiller_at);
+    CHECK(distiller_at < id_at);
+    CHECK(id_at < spell_block_plain_at);
+    CHECK(spell_block_plain_at < slot_at);
+    CHECK(weapon_desc.find("Item ID: 4242") < spell_block_at);
+
+    const auto scroll_desc = lua.text(second);
+    const auto scroll_plain = stml_without_colors(scroll_desc);
+    const auto scroll_id_at = scroll_plain.find("Item ID: 5252");
+    const auto scroll_slot_at = scroll_plain.find("Increase Fire Resist by 20");
+    REQUIRE(scroll_id_at != std::string::npos);
+    REQUIRE(scroll_slot_at != std::string::npos);
+    CHECK(scroll_id_at < scroll_slot_at);
+    CHECK(scroll_desc.find("Item ID: 5252<BR><BR>") != std::string::npos);
+
+    show_id = 0;
+    CHECK(lua.text(first).find("Item ID:") == std::string::npos);
+    CHECK(stml_without_colors(lua.text(first)).find("Increase Fire Resist by 20") != std::string::npos);
+    CHECK(lua.text(second).find("Item ID:") == std::string::npos);
+    CHECK(stml_without_colors(lua.text(second)).find("Increase Fire Resist by 20") != std::string::npos);
 }
 
 TEST_CASE("Item presentation: metadata revision refreshes cached Lua labels, description and measured layout") {

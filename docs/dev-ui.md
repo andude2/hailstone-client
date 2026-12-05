@@ -953,7 +953,7 @@ BodyTintWnd and ColorPickerWnd. CColorPickerWnd serves any caller (`UiHost::pick
 
 ItemDisplayWindow (.. #6) over `game/item_display.h`, pieces placed where the game places them (`hs.ChildRect`, relative to the parent).
 
-- **Show Item ID** adds the item's numeric ID to the end of its description. The option is on by default and updates
+- **Show Item ID** adds the item's numeric ID to its description, before any spell descriptions. The option is on by default and updates
   open item windows as soon as it changes. Find it under **Options → Display → Interface** in Modern or
   **Options → Interface** in Gamepad. The choice is saved as `items.show_id` in the character's `hailstone.ini`.
   In Gamepad's Item Details, use the right stick or mouse wheel to scroll through long descriptions.

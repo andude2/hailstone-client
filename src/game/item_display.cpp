@@ -547,8 +547,15 @@ std::string collectible_trophy_text(const net::Item& item, const ItemDisplayCont
     return s;
 }
 
+struct EffectsText {
+    std::string before_spells;
+    std::string spells;
+    std::string after_spells;
+};
+
 // CItemDisplayWnd_CreateEffectsString @0x6a6810 (what this client keeps of an item).
-std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
+EffectsText effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
+    EffectsText out;
     std::string a, b, c, d; // the original's four text buffers
     std::vector<DisplayedItemSpell> described;
     if (item.item_class == 0) {
@@ -584,7 +591,7 @@ std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
                     c += (line ? *line : str_args(ctx, 0xbbc, {levels})) + "<BR>";
                 }
                 if (ctx.show_spell_descriptions)
-                    c += spell_details(*s, ctx, net::kEffectScroll, s->is_skill ? 0x16b4 : 0x213b);
+                    out.spells += spell_details(*s, ctx, net::kEffectScroll, s->is_skill ? 0x16b4 : 0x213b);
             }
         }
         if (item.item_type == 40) d += compass_text(ctx);
@@ -602,13 +609,13 @@ std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
         for (const auto& [effect, spell, kind] : described) {
             const auto details = spell_details(spell, ctx, kind, 0x213b);
             if (details.empty()) continue;
-            d += "<BR><C " + color_tag(kSpellName) + ">" +
-                 description_plaintext(effect.name.empty() ? spell.name : effect.name) + "</C><BR>";
+            out.spells += "<BR><C " + color_tag(kSpellName) + ">" +
+                          description_plaintext(effect.name.empty() ? spell.name : effect.name) + "</C><BR>";
             if (effect.level > 0) {
                 const auto level = str_args(ctx, 0x1aa4, {std::to_string(effect.level)});
-                d += stml_leading_label(level, ctx.slot_colors) + "<BR>";
+                out.spells += stml_leading_label(level, ctx.slot_colors) + "<BR>";
             }
-            d += details;
+            out.spells += details;
         }
     } else if (item.item_class == 1) {
         a += " " + str(ctx, 0xbe1) + "<BR>"; // Container: CLOSED. (the open state is the window's)
@@ -620,10 +627,12 @@ std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
         a += " ";
         if (item.tradeskills) a += str(ctx, 0x236b) + "<BR>";
     }
-    d += placeable_text(item, ctx);
-    d += collectible_trophy_text(item, ctx);
+    std::string tail = placeable_text(item, ctx) + collectible_trophy_text(item, ctx);
+    if (out.spells.empty()) d += tail;
+    else out.after_spells = std::move(tail);
     auto block = [](const std::string& s) { return s.empty() ? std::string() : s + "<BR>"; };
-    return block(a) + block(b) + block(c) + d;
+    out.before_spells = block(a) + block(b) + block(c) + d;
+    return out;
 }
 
 } // namespace
@@ -988,7 +997,10 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
     d.mod_button = str(ctx, ctx.modified ? 0x3412 : 0x3411);
 
     // UpdateStrings: the effects, then the item's own text (the lore text this client has).
-    d.description = effects_text(item, ctx);
+    // Keep tribute and appended item metadata before detailed spell blocks so Item IDs sit after item details and
+    // before spell descriptions.
+    EffectsText fx = effects_text(item, ctx);
+    d.description = std::move(fx.before_spells);
     // Hailstone shows the server's per-item donation values, separately from trophy benefits.
     const char* per_item = item.stackable() ? " each" : "";
     if (item.favor != 0) d.description += std::format("Personal Tribute: {} favor{}<BR>", item.favor, per_item);
@@ -998,6 +1010,9 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
         d.description += description_plaintext(*text);
         if (!d.description.ends_with("<BR>")) d.description += "<BR>";
     }
+    d.spell_descriptions_offset = d.description.size();
+    d.description += fx.spells;
+    d.description += fx.after_spells;
     return d;
 }
 

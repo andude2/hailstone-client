@@ -96,6 +96,8 @@ struct ItemDisplay {
     int last_row = 0;                          // the lowest row any column uses
     int heroic_count = 0;
     std::string description; // the description STML (ItemInfo + "<BR>Item information:<BR>" + ...)
+    // Byte offset in `description` where detailed spell description blocks begin (npos when none).
+    std::size_t spell_descriptions_offset = std::string::npos;
     std::string mod_button;  // IDW_ModButtonLabel: "Unmodified" / "Modified"
     // The strings BuildItemInfo measures for the window's width (@006a9e6b): the name, the flags, the first slots
     // line, the two class, race and deity lines (empty when not built).
