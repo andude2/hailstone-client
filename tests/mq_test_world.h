@@ -125,7 +125,6 @@ struct GameConnectionTestAccess {
         c.set_mem_frame();
     }
     static void memorize_tick(GameConnection& c, std::int64_t now) { c.memorize_tick(now); }
-    static void update_spells_at(GameConnection& c, std::int64_t now) { c.update_spells_at(now); }
     static void raise_hook_events(GameConnection& c) { c.raise_hook_events(); }
     static game::ClientOptions& client_options(GameConnection& c) { return c.client_options_; }
     static void open_chat_log(GameConnection& c, const std::string& name) { c.open_chat_log(name); }

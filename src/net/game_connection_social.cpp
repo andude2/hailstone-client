@@ -2578,7 +2578,6 @@ void GameConnection::pump_chat_server() { update_chat_server(); }
 void GameConnection::transfer_chat_server(GameConnection& from, GameConnection& to) {
     to.chat_server_ = std::move(from.chat_server_);
     to.chat_server_info_ = std::move(from.chat_server_info_);
-    to.chat_server_target_ = std::move(from.chat_server_target_);
 }
 
 void GameConnection::update_chat_server() {

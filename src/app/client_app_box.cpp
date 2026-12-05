@@ -997,8 +997,8 @@ void ClientApp::update_box_child() {
 }
 
 void ClientApp::end_box_child() {
-    // Left behind, the status would say "in the world" until it went stale (kBoxStatusStale), and a Copy settings or
-    // the online list in that time would count the character as playing. A crash still leaves it to go stale.
+    // Left behind, the status would still say "in the world" to a plain read of the file; the lock released
+    // below is what says the window runs, so removing the file is only tidiness now.
     if (opts_.box_child && !opts_.account.empty() && !box_child_dir_.empty())
         remove_box_status_later(box_child_dir_, opts_.account);
     // the same for a window that played in a launch it started (update_box_self_status)

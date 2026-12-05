@@ -113,8 +113,10 @@ static_assert(offsetof(PluginHostApi, addon_version) ==
               offsetof(PluginHostApi, ui_font) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, frame_section) ==
               offsetof(PluginHostApi, addon_version) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+static_assert(offsetof(PluginHostApi, request_ui_refresh) ==
               offsetof(PluginHostApi, frame_section) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+              offsetof(PluginHostApi, request_ui_refresh) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_confirmation) ==
               offsetof(PluginHostApi, get_loot_data_bulk) + 5 * sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, free_inventory_slots) ==

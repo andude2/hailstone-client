@@ -1011,7 +1011,7 @@ int run_headless(HeadlessOptions options) {
         std::filesystem::path dir;
         std::string account;
         bool active = false;
-        Clock::time_point last_beat{};
+        platform::HeldLock lock; // the box lock: what now says this window runs (core/box_status.h)
         Clock::time_point last_cmd{};
         BoxWindowState last_state = BoxWindowState::Waiting;
         std::string last_char;
@@ -1022,9 +1022,8 @@ int run_headless(HeadlessOptions options) {
         }
         void report(BoxWindowState state, const std::string& character, const std::string& note = {}) {
             if (!active || dir.empty() || account.empty()) return;
-            const auto now = Clock::now();
-            const bool changed = state != last_state || character != last_char || note != last_note;
-            if (!changed && last_beat != Clock::time_point{} && now - last_beat < kBoxStatusBeat) return;
+            // Written when it changes, and only then: the lock above says the window runs.
+            if (state == last_state && character == last_char && note == last_note) return;
             BoxStatus s;
             s.state = state;
             s.character = character;
@@ -1034,7 +1033,6 @@ int run_headless(HeadlessOptions options) {
             last_state = state;
             last_char = character;
             last_note = note;
-            last_beat = now;
         }
         bool poll_quit() {
             if (!active || dir.empty() || account.empty()) return false;
@@ -1052,6 +1050,12 @@ int run_headless(HeadlessOptions options) {
         box_status.dir = box_status_dir(saved_profile_id);
         box_status.account = options.account;
         box_status.active = true;
+        std::error_code ec;
+        std::filesystem::create_directories(box_status.dir, ec);
+        std::string lock_error;
+        if (!box_status.lock.take(box_lock_file(box_status.dir, box_status.account), lock_error))
+            log::warn("headless: cannot hold the box lock for {}: {} (this window will not count as running)",
+                      box_status.account, lock_error);
         box_status.report(BoxWindowState::LoggingIn, options.character);
     }
 
