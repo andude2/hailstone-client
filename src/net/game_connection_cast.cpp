@@ -381,7 +381,7 @@ private:
 void GameConnection::cast_gem(int gem) {
     if (relay_control_action(DriveAction{.kind = DriveActionKind::CastGem, .argument = static_cast<std::uint32_t>(gem)}))
         return;
-    if (state_ != ConnectionState::InZone || pstatus_.dead || gem < 0 || gem >= game::kSpellGems) return;
+    if (!in_zone_before_exit() || pstatus_.dead || gem < 0 || gem >= game::kSpellGems) return;
     const std::uint32_t id = spells_.gems[static_cast<std::size_t>(gem)].spell;
     if (id == game::kNoSpell || !spell_table_->get(id)) return;
     // HandleSpellLeftClick @0x6488f0.
@@ -488,6 +488,8 @@ private:
 };
 
 bool GameConnection::do_combat_ability(std::uint32_t spell, bool rank) {
+    // Disciplines cast through CharacterZoneClient::CastSpell, whose transaction check refuses during camp.
+    // A server detour can send its own cast, so enforce the same restriction before invoking it.
     if (state_ != ConnectionState::InZone || !profile_) return false;
     const game::SpellData* d = spell_table_->get(spell);
     // The server extension's detour runs around the original (NMS: the reuse timers from 20 up).
@@ -500,7 +502,7 @@ bool GameConnection::do_combat_ability(std::uint32_t spell, bool rank) {
 }
 
 void GameConnection::discipline_command(const std::string& args) {
-    if (state_ != ConnectionState::InZone || !profile_) return;
+    if (!in_zone_before_exit() || !profile_) return;
     CombatAbilityQueries q(*this);
     game::mechanics::combat_ability::discipline_command(args, q);
 }

@@ -24,6 +24,11 @@ std::uint64_t GameConnection::interaction_context() const {
     return context_for(interaction_, state_);
 }
 
+std::uint64_t GameConnection::zone_action_context() const {
+    // Send_OP_Camp @0x5317a0 starts the timer without touching the windows or replacing the zone's actors.
+    return context_for(zone_action_interaction_, in_zone_before_exit() ? ConnectionState::InZone : state_);
+}
+
 std::uint64_t GameConnection::context_for(InteractionContext& context, ConnectionState state) const {
     const auto* player = world_.player();
     const auto incarnation = player ? player->incarnation : 0;
@@ -34,7 +39,7 @@ std::uint64_t GameConnection::context_for(InteractionContext& context, Connectio
 }
 
 void GameConnection::invalidate_interaction_context() {
-    interaction_.id = tracking_interaction_.id = 0;
+    interaction_.id = zone_action_interaction_.id = 0;
 }
 
 std::optional<GameConnection::ActorRef> GameConnection::captureActorRef(std::uint32_t id) const {
@@ -82,7 +87,8 @@ game::ServerPathLease GameConnection::queue_find_request(bool quiet, bool npc_or
     const auto policy = npc_origin ? server_ext().map_policy(*this).revision : 0;
     if (!owner_current() || find_requests_.size() >= 64) return {};
     if (!quiet && origin.generation != shown_find_generation_) return {};
-    game::ServerPathLease lease{interaction_context(), origin.owner, origin.generation, core::next_process_identity()};
+    const auto context = quiet ? interaction_context() : zone_action_context();
+    game::ServerPathLease lease{context, origin.owner, origin.generation, core::next_process_identity()};
     find_requests_.push_back({quiet, silent, now, npc_origin, false, lease, actor, policy, std::make_shared<bool>(true),
                               origin.lifetime, origin.has_lifetime});
     return lease;
@@ -99,19 +105,20 @@ void GameConnection::commit_find_request(const game::ServerPathLease& lease) {
 }
 
 bool GameConnection::path_request_current(const PendingFindRequest& request) const {
+    const auto context = [&] { return request.quiet ? interaction_context() : zone_action_context(); };
     const auto owner_current = [&] {
         const auto lifetime = request.owner_lifetime.lock();
-        return request.live && *request.live && request.lease.context == interaction_context() &&
+        return request.live && *request.live && request.lease.context == context() &&
                (!request.has_owner_lifetime || (lifetime && *lifetime)) &&
                (request.quiet || (request.lease == shown_find_lease_ && request.lease.generation == shown_find_generation_));
     };
-    if (!request.lease || !owner_current() || state_ != ConnectionState::InZone ||
-        !world_.player() || pstatus_.dead || (request.actor && !matches(*request.actor))) return false;
-    if (!request.quiet && request.lease != shown_find_lease_) return false;
+    const auto actor_current = [&] { return !request.actor || matches_actor_ref(*request.actor, context()); };
+    const bool available = request.quiet ? state_ == ConnectionState::InZone : in_zone_before_exit();
+    if (!request.lease || !available || !world_.player() || pstatus_.dead || !owner_current() || !actor_current()) return false;
     if (request.npc_origin) {
         if (!request.actor || server_ext().map_policy(*this).revision != request.policy_revision ||
             !npc_find_allowed(request.actor->id)) return false;
-        return matches(*request.actor) && server_ext().map_policy(*this).revision == request.policy_revision && owner_current();
+        return actor_current() && server_ext().map_policy(*this).revision == request.policy_revision && owner_current();
     }
     return owner_current();
 }
@@ -178,6 +185,7 @@ const std::vector<glm::vec3>& GameConnection::find_path() const {
 }
 
 bool GameConnection::has_find_path() const {
+    if (!in_zone_before_exit()) return false;
     if (path_.active() && find_path_allowed()) return true;
     return std::any_of(find_requests_.begin(), find_requests_.end(), [&](const PendingFindRequest& request) {
         return !request.quiet && !request.discard && request.lease == shown_find_lease_;
@@ -185,13 +193,13 @@ bool GameConnection::has_find_path() const {
 }
 
 bool GameConnection::find_path_allowed() const {
-    if (shown_find_lease_ && shown_find_lease_.context != interaction_context()) return false;
+    if (shown_find_lease_ && (!in_zone_before_exit() || shown_find_lease_.context != zone_action_context())) return false;
     if (path_.kind() != game::FindKind::Spawn || !npc_find_identity_) return true;
     const auto identity = *npc_find_identity_;
-    if (identity.context != interaction_context() ||
+    if (identity.context != zone_action_context() ||
         server_ext().map_policy(*this).revision != identity.policy || !npc_find_enabled()) return false;
     const auto* player = world_.player();
-    if (state_ != ConnectionState::InZone || !player || player->incarnation != identity.player ||
+    if (!in_zone_before_exit() || !player || player->incarnation != identity.player ||
         path_.target_id() != static_cast<std::int32_t>(identity.id)) return false;
     const auto actor = world_.spawns.find(static_cast<std::uint32_t>(path_.target_id()));
     return actor != world_.spawns.end() && actor->second.incarnation == identity.actor &&
@@ -243,7 +251,7 @@ void GameConnection::send_find(const game::FindRequest& r, bool found, bool sile
         }
         path_.set_settings(path_settings_, me ? me->heights.avatar_height : 6.0f);
     }
-    if (state_ != ConnectionState::InZone || !me) return;
+    if (!in_zone_before_exit() || !me) return;
     FindPersonRequest fr;
     fr.kind = static_cast<std::uint32_t>(r.kind);
     fr.id = r.id;
@@ -255,7 +263,8 @@ void GameConnection::send_find(const game::FindRequest& r, bool found, bool sile
     const bool npc = npc_find_identity_.has_value() && r.kind == game::FindKind::Spawn;
     const auto lease = queue_find_request(false, npc,
         {shown_find_owner_, generation, npc ? game::ServerPathOrigin::Purpose::NpcFind : game::ServerPathOrigin::Purpose::ManualNavigation},
-        r.kind == game::FindKind::Spawn ? captureActorRef(static_cast<std::uint32_t>(r.id)) : std::nullopt, silent);
+        r.kind == game::FindKind::Spawn ? capture_actor_ref(static_cast<std::uint32_t>(r.id), zone_action_context()) : std::nullopt,
+        silent);
     if (!lease) return;
     if (generation != shown_find_generation_) { rollback_find_request(lease); return; }
     shown_find_lease_ = lease;
@@ -285,7 +294,7 @@ void GameConnection::find_target(const std::string& name) {
     // 0x59da00 does (GetSpawnByName, then PlayerPath_FindSpawn: the player faces the path), to the named spawn
     // (its name with or without EQEmu's number, any case) or else the target.
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || !me) return;
+    if (!in_zone_before_exit() || !me) return;
     auto lower = [](std::string t) {
         for (char& c : t) c = c == ' ' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return t;
@@ -330,21 +339,21 @@ void GameConnection::send_find_path(const game::Spawn& to, FindPathOptions optio
     const bool npc = to.is_npc || to.is_corpse;
     const auto generation = shown_find_generation_;
     const auto policy = npc ? server_ext().map_policy(*this).revision : 0;
-    if (!world_.player() || (npc && !npc_find_allowed(id))) return;
+    if (!in_zone_before_exit() || !world_.player() || (npc && !npc_find_allowed(id))) return;
     if (generation != shown_find_generation_) return;
     const auto actor = world_.spawns.find(id);
     if (actor == world_.spawns.end() || actor->second.incarnation != incarnation || !world_.player()) return;
     npc_find_identity_.reset();
     cancel_server_path(shown_find_lease_);
     ++shown_find_generation_;
-    if (npc) npc_find_identity_ = NpcFindIdentity{id, incarnation, world_.player()->incarnation, interaction_context(), policy};
+    if (npc) npc_find_identity_ = NpcFindIdentity{id, incarnation, world_.player()->incarnation, zone_action_context(), policy};
     send_find(path_.find_spawn(static_cast<std::uint16_t>(id), options.face, eq_time()), true, options.silent);
 }
 
 void GameConnection::find_map_location(const glm::vec3& at) {
     // MapViewMap::HandleRButtonDown @0x6c9680: PlayerPath_FindMapLocation(point, 1). EQEmu answers a request without
     // a spawn with an empty reply (the find fails).
-    if (state_ != ConnectionState::InZone || !world_.player()) return;
+    if (!in_zone_before_exit() || !world_.player()) return;
     // Hailstone: a point no zone holds (not finite, or past any map: the UI hands this through from Lua) is not sent.
     constexpr float kMaxCoord = 1e6f;
     for (int i = 0; i < 3; ++i)
@@ -357,7 +366,7 @@ void GameConnection::find_map_location(const glm::vec3& at) {
 void GameConnection::find_real_estate_plot(std::uint32_t plot) {
     // CRealEstatePlotSearchWnd's Go with mode 0: PlayerPath_FindRealEstatePlot @0x59c2c0 (/find kind 4, the plot at
     // +0x34). EQEmu decodes only the request's npc id, so a stock server fails it (eqstr 6779).
-    if (state_ != ConnectionState::InZone || !world_.player()) return;
+    if (!in_zone_before_exit() || !world_.player()) return;
     cancel_server_path(shown_find_lease_); ++shown_find_generation_;
     npc_find_identity_.reset();
     send_find(path_.find_plot(static_cast<std::int32_t>(plot), true, eq_time()));
@@ -457,7 +466,7 @@ void GameConnection::path_tick() {
     }
     if (generation != shown_find_generation_) return;
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || !me) return;
+    if (!in_zone_before_exit() || !me) return;
     auto u = path_.update(motion_known_ ? position_ : me->position, eq_time(), zone_id(), me->gm, path_floor_);
     if (u.arrived) {
         // Background TargetPath keeps the finish emitters but not the sound or chat.

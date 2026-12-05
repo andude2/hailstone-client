@@ -376,6 +376,20 @@ void ClientApp::register_ui_api(lua_State* L) { ui_api_->register_functions(L); 
 void ClientApp::sync_item_preview() {
     sync_item_preview(previews_[0], conn_ ? &conn_->item_preview() : nullptr);
     sync_item_preview(previews_[1], conn_ ? &conn_->marketplace().preview : nullptr);
+    auto& dye = previews_[UiHost::kArmorDyePreviewView];
+    if (dye.view && dye.view->has_subject() && !ui_host_.armor_dye_draft) dye.view->clear_subject();
+}
+
+bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
+    if (slot.view) return true;
+    if (!actor_library_) return false;
+    try {
+        slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        return true;
+    } catch (const std::exception& e) {
+        log::warn("3D preview unavailable: {}", e.what());
+        return false;
+    }
 }
 
 void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::ItemPreview* ip) {
@@ -384,15 +398,7 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
         slot.serial = 0xffffffffu;
         return;
     }
-    if (!slot.view) {
-        if (!actor_library_) return;
-        try {
-            slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
-        } catch (const std::exception& e) {
-            log::warn("item preview unavailable: {}", e.what());
-            return;
-        }
-    }
+    if (!ensure_preview_view(slot)) return;
     const game::Spawn* me = conn_->world().player();
     // 0x577700: on a copy of the player (0x5769a0) or the item's own model (0x577440); built again for a
     // new reply or when the player's own look changed.
@@ -415,6 +421,31 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
     }
 }
 
+bool ClientApp::sync_armor_dye_preview(PreviewSlot& slot) {
+    const auto draft = ui_host_.armor_dye_preview();
+    const auto* me = conn_ ? conn_->world().player() : nullptr;
+    if (!draft || !me || !actor_renderer_) {
+        if (slot.view && slot.view->has_subject()) slot.view->clear_subject();
+        return false;
+    }
+
+    auto look = game::drawn_appearance(*draft, me->race);
+    game::resolve_new_armor_filter(look, hero_forge_filter());
+    const float scale = me->heights.model_scale;
+    auto choice = actor_renderer_->choose_model(*me);
+    if (!choice.model || !ensure_preview_view(slot)) {
+        if (slot.view && slot.view->has_subject()) slot.view->clear_subject();
+        return false;
+    }
+    if (slot.view->has_subject(*choice.model) && look == slot.look && scale == slot.scale) return true;
+
+    slot.look = look;
+    slot.scale = scale;
+    auto mesh = slot.view->library().dress(*choice.model, look);
+    slot.view->set_subject(choice.model, std::move(mesh), scale, 0.0f, false, ItemPreviewView::SubjectUpdate::ArmorDye);
+    return true;
+}
+
 void ClientApp::update_ui_host() {
     UiHost& h = ui_host_;
     h.conn = conn_.get();
@@ -422,11 +453,12 @@ void ClientApp::update_ui_host() {
     h.real_frame_ms = perf_ui_.real_frame_ms();
     if (!h.item_preview_image) {
         h.item_preview_image = [this](int w, int ht, int view) -> void* {
-            auto& slot = previews_[view == 1 ? 1 : 0];
+            auto& slot = previews_[static_cast<std::size_t>(view)];
+            if (view == UiHost::kArmorDyePreviewView && !sync_armor_dye_preview(slot)) return nullptr;
             return slot.view ? slot.view->image(w, ht) : nullptr;
         };
         h.item_preview_control = [this](std::string_view what, float x, float y, int view) {
-            auto& slot = previews_[view == 1 ? 1 : 0];
+            auto& slot = previews_[static_cast<std::size_t>(view)];
             if (slot.view) slot.view->control(what, x, y);
         };
         // Send_OP_ItemPreviewRequest @0x6ffc20 by item id (the guild bank's Alt right click, sub_0067cb80).

@@ -109,7 +109,7 @@ void GameConnection::reset_player_for_zone() {
 
 void GameConnection::duel() {
     // Cmd_duel @0x4f6930.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto it = world_.spawns.find(world_.target_id);
     const game::Spawn* t = it == world_.spawns.end() ? nullptr : &it->second;
     bool pc = t && !t->is_npc && !t->is_corpse;
@@ -214,7 +214,7 @@ void GameConnection::duel_spawn_removed(std::uint32_t spawn_id, bool decayed) {
 bool GameConnection::inspect(std::uint32_t spawn_id) {
     // Send_OP_InspectRequest @0x51fa40: players only, within 20.
     auto it = world_.spawns.find(spawn_id);
-    if (state_ != ConnectionState::InZone || it == world_.spawns.end() || it->second.is_npc || it->second.is_corpse)
+    if (!in_zone_before_exit() || it == world_.spawns.end() || it->second.is_npc || it->second.is_corpse)
         return false;
     if (distance_to(spawn_id) >= kInspectRange && spawn_id != world_.player_id) {
         system(12378, {it->second.name});
@@ -274,7 +274,7 @@ void GameConnection::close_inspect() { inspect_.reset(); }
 
 void GameConnection::set_inspect_message(const std::string& text) {
     // CInspectWnd_SaveInspectMessage @0x68f520: our own message (254 characters on English clients).
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     std::string t = text.substr(0, 254);
     send_zone(encode_inspect_message(t));
     if (inspect_ && inspect_->own) inspect_->text = t;
@@ -423,7 +423,7 @@ void GameConnection::answer_confirmation(bool yes) {
     if (c.id == 0x89) {
         // ConfirmationDialog_HandleResponse 0x89: with the estate known, +0xb9 = the answer (a no also prints eqstr
         // 7638); the body goes back on 0x5a63 either way.
-        if (c.offer.data.size() < kReTransactionSize || state_ != ConnectionState::InZone) return;
+        if (c.offer.data.size() < kReTransactionSize || !in_zone_before_exit()) return;
         AppPacket back = c.offer;
         ByteReader r(back.data);
         if (real_estate_.record(r.le<std::uint32_t>())) {
@@ -438,25 +438,25 @@ void GameConnection::answer_confirmation(bool yes) {
         // Send_OP_LootItem @0x6be810 (the loot window's dialog 100): the popup flag clears either way; a yes sends
         // the request kept with the question.
         loot_popup_pending_ = false;
-        if (yes && state_ == ConnectionState::InZone) send_loot_item(static_cast<std::int16_t>(c.data), c.data2 != 0);
+        if (yes && in_zone_before_exit()) send_loot_item(static_cast<std::int16_t>(c.data), c.data2 != 0);
         return;
     }
     if (c.id == kConfirmRaidInvite) return answer_raid_invite(yes); // CRaid::SendInviteResponse(yes)
     if (c.id == kConfirmFellowshipInvite) return answer_fellowship_invite(yes);
     if (c.id == kConfirmDecayCorpse) {
         // /decaycorpse's handler @0x479e30: a yes sends opcode 0x7d50 {corpse, player}.
-        if (yes && state_ == ConnectionState::InZone) send_zone(encode_decay_corpse(c.data, c.data2));
+        if (yes && in_zone_before_exit()) send_zone(encode_decay_corpse(c.data, c.data2));
         return;
     }
     if (c.id == kConfirmOfflineMode) {
         // ConfirmationDialog_HandleResponse 0x8f @0x52ea0b: a yes sends opcode 0x53d3 alone.
-        if (yes && state_ == ConnectionState::InZone) send_zone(AppPacket(kOpOfflineMode));
+        if (yes && in_zone_before_exit()) send_zone(AppPacket(kOpOfflineMode));
         return;
     }
     if (c.id == kConfirmVeteranReward) {
         // 0x7e (/veteranReward): yes: 3600 and opcode 0x7d89 (not in EQEmu's table); no: 3601. Colour 0xf.
         system(yes ? 3600 : 3601, {}, 0xf);
-        if (yes && state_ == ConnectionState::InZone) send_zone(encode_veteran_reward_claim());
+        if (yes && in_zone_before_exit()) send_zone(encode_veteran_reward_claim());
         return;
     }
     if (c.id == kConfirmNameResult) return;
@@ -469,20 +469,20 @@ void GameConnection::answer_confirmation(bool yes) {
         // ConfirmationDialog_HandleResponse @0x52d540, types 0x76..0x79 (@0x52db52): a yes sends the kept
         // OP_AugmentItem block unchanged (nothing is checked again); either answer then pops the pending reason and
         // takes IsItemPending back (0x4232f0, clamped at 0).
-        if (yes && state_ == ConnectionState::InZone) send_zone(c.offer);
+        if (yes && in_zone_before_exit()) send_zone(c.offer);
         spells_.pending = std::max(0, spells_.pending - 1);
         return;
     }
     if (c.id == kConfirmMoldCombine) {
         // ConfirmationDialog_HandleResponse's 0x86: a yes sends the kept OP_TradeSkillCombine (the request stays
         // pending until the server answers); a no takes the pending request back.
-        if (yes && state_ == ConnectionState::InZone) send_zone(c.offer);
+        if (yes && in_zone_before_exit()) send_zone(c.offer);
         else combine_pending_ = false;
         return;
     }
     if (c.id == kConfirmSharedTask || c.id == kConfirmTranslocate || c.id == kConfirmRezz) {
         // A server offer: the answer goes back about the packet that asked (net/notice_packets.h).
-        if (state_ != ConnectionState::InZone) return;
+        if (!in_zone_before_exit()) return;
         if (c.id == kConfirmTranslocate) send_zone(answer_translocate(c.offer, yes));
         else if (c.id == kConfirmRezz) {
             if (respawn_spawn_pending_ || (respawn_ && respawn_chosen_)) return;
@@ -515,7 +515,7 @@ void GameConnection::answer_confirmation(bool yes) {
         } else if (auto i = decode_shared_task_invite(c.offer)) send_zone(encode_shared_task_invite_response(i->invite_id, yes));
         return;
     }
-    if (!yes || state_ != ConnectionState::InZone) return;
+    if (!yes || !in_zone_before_exit()) return;
     if (c.id == kConfirmSurname) {
         Surname s;
         s.name = character_;
@@ -729,7 +729,7 @@ void GameConnection::bandolier_delete(int index) {
 }
 
 void GameConnection::bandolier_hold(int index, int slot, bool shift) {
-    if (index < 0 || slot < 0 || slot > 3 || state_ != ConnectionState::InZone) return;
+    if (index < 0 || slot < 0 || slot > 3 || !in_zone_before_exit()) return;
     send_zone(encode_bandolier_hold(static_cast<std::uint8_t>(index), static_cast<std::uint8_t>(slot), shift));
 }
 
@@ -896,7 +896,7 @@ bool GameConnection::read_book(const ItemSlot& slot) {
     // possessions asks the server for its text; the reply opens the note
     // window (book type 0) or the book window.
     const Item* it = inventory_.at(slot);
-    if (state_ != ConnectionState::InZone || !it || it->item_class != 2 || slot.type != kInvPossessions) return false;
+    if (!in_zone_before_exit() || !it || it->item_class != 2 || slot.type != kInvPossessions) return false;
     ReadBook r;
     r.window = 0xffffffff;
     r.slot = slot.slot;
@@ -924,7 +924,7 @@ void GameConnection::close_book() { book_.reset(); }
 
 void GameConnection::book_button() {
     // CBookWnd / CNoteWnd WndNotification: OP_BookButton {the book's slot, the target}, an item is pending.
-    if (!book_ || state_ != ConnectionState::InZone) return;
+    if (!book_ || !in_zone_before_exit()) return;
     send_zone(encode_book_button(book_->slot.slot, book_->slot.sub, -1, world_.target_id));
     book_->can_cast = book_->can_scribe = false; // both buttons are taken down
 }
@@ -937,7 +937,7 @@ void GameConnection::answer_large_dialog(int button) {
     // for a non-zero id.
     std::uint32_t kind = button == 2 ? 1u : button == 3 ? 2u : 0u;
     std::uint32_t id = button == 2 ? d.negative_id : button == 3 ? d.close_id : d.popup_id;
-    if (id != 0 && state_ == ConnectionState::InZone) send_zone(encode_popup_response(kind, id));
+    if (id != 0 && in_zone_before_exit()) send_zone(encode_popup_response(kind, id));
 }
 
 // ---------------------------------------------------------------- the spell book
@@ -988,7 +988,7 @@ const ProfileBeltItem* GameConnection::potion_belt_item(int slot) const {
 
 bool GameConnection::potion_belt_set(int slot) {
     const Item* held = inventory_.cursor();
-    if (!profile_ || !held || slot < 0 || slot >= kPotionBeltSlots || state_ != ConnectionState::InZone) return false;
+    if (!profile_ || !held || slot < 0 || slot >= kPotionBeltSlots || !in_zone_before_exit()) return false;
     if (slot >= kPotionBeltServerSlots) { // EQEmu's Handle_OP_PotionBelt keeps slots 0..3 and drops the rest
         chat(ChatEvent::Kind::System, "The server keeps only the first four potion belt slots.");
         return false;
@@ -1002,13 +1002,13 @@ bool GameConnection::potion_belt_set(int slot) {
 }
 
 void GameConnection::potion_belt_clear(int slot) {
-    if (!potion_belt_item(slot) || state_ != ConnectionState::InZone) return;
+    if (!potion_belt_item(slot) || !in_zone_before_exit()) return;
     profile_->potion_belt[static_cast<std::size_t>(slot)] = {};
     send_zone(encode_potion_belt(true, static_cast<std::uint32_t>(slot), 0));
 }
 
 void GameConnection::potion_belt_hold(int slot, bool shift) {
-    if (!potion_belt_item(slot) || state_ != ConnectionState::InZone) return;
+    if (!potion_belt_item(slot) || !in_zone_before_exit()) return;
     profile_->potion_belt[static_cast<std::size_t>(slot)] = {};
     send_zone(encode_potion_belt_hold(static_cast<std::uint32_t>(slot), shift));
 }
@@ -1064,11 +1064,11 @@ bool GameConnection::potion_belt_use(int slot) {
 
 void GameConnection::set_titles_open(bool open) {
     titles_.open = open;
-    if (open && state_ == ConnectionState::InZone) send_zone(encode_request_titles()); // the list is the server's
+    if (open && in_zone_before_exit()) send_zone(encode_request_titles()); // the list is the server's
 }
 
 void GameConnection::set_title(bool suffix, std::uint32_t title_id) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_set_title(suffix, title_id));
 }
 

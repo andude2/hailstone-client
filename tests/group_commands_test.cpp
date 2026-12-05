@@ -251,6 +251,36 @@ TEST_CASE("mock server: /dz, /task commands, the task window's shared task page 
     REQUIRE(rig.until([&] { return conn.group_role_sets().find("Raiders") == -1; }));
 }
 
+TEST_CASE("mock server: expedition commands and invitation answers work until camp sends Logout") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    conn.send_command("/dzlisttimers");
+    conn.dz_add_player("Friend");
+    DzInvite invite;
+    invite.inviter = "Leader";
+    invite.expedition = "Test Expedition";
+    server.zone.send_reliable(encode(invite));
+    REQUIRE(rig.until([&] { return conn.confirmation() && conn.confirmation()->id == kConfirmDzInvite; }));
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return !sent(server, Op::DzExpeditionInviteResponse).empty(); }));
+    CHECK(sent(server, Op::DzListTimers).size() == 1);
+    CHECK(field(sent(server, Op::DzAddPlayer).at(0), 8) == "Friend");
+
+    server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    conn.send_command("/dzlisttimers");
+    conn.dz_add_player("Too Late");
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return !sent(server, Op::RandomReq).empty(); }));
+    CHECK(sent(server, Op::DzListTimers).size() == 1);
+    CHECK(sent(server, Op::DzAddPlayer).size() == 1);
+}
+
 TEST_CASE("mock server: the group Disband button works until camp sends Logout") {
     Rig rig;
     auto& conn = rig.conn;
@@ -881,6 +911,8 @@ TEST_CASE("mock server: raid leadership (ranks, raid marks, delegation, the lead
     REQUIRE(rig.until([&] { return raid_commands().size() == before + 7; }));
     CHECK(raid_commands().back().action == 0x1e);
     CHECK(raid_commands().back().leader_name == "Member3");
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
     conn.raid_delegate_ability(4, "");
     conn.raid_delegate_ability(4, conn.raid().target);
     REQUIRE(rig.until([&] { return sent(server, Op::RaidDelegateAbility).size() == 2; }));

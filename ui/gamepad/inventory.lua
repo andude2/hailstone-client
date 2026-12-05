@@ -33,7 +33,7 @@ local destroyQ = {} -- the question before LB destroys the held item with Fast I
 local openBag = nil -- the bag slot (23..32) whose contents are shown
 local CURRENCY_LIST = "AltCurr_PointList"
 local currencies = {} -- W.list state
-local currencyFocused, appearanceFocused = false, false -- last frame's focus (for the hints)
+local currencyFocused, customizationFocused = false, false -- last frame's focus (for the hints)
 local APPEARANCE = "Change Appearance"
 local APPEARANCE_BUTTON = { align = 0 }
 
@@ -194,11 +194,11 @@ ui.window("Inventory", function()
   local held = API.inventory.Item(API.inventory.CursorSlot or 33)
   local holding = held ~= nil
   if not holding then destroyQ.confirm = nil end -- (the question is about the held item)
-  local appearanceAction = appearanceFocused and "Select"
   local hints = destroyQ.confirm and { { "a", "Select" }, { "b", "Cancel" } }
-      or holding and { { "a", appearanceAction or (currencyFocused and "Reclaim" or "Place") }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
+      or customizationFocused and { { "a", "Select" }, { "b", "Close" } }
+      or holding and { { "a", currencyFocused and "Reclaim" or "Place" }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
       or currencyFocused and { { "a", "Claim" }, { "x", "Reclaim all" }, { "b", "Close" } }
-      or { { "a", appearanceAction or "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
+      or { { "a", "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
   if W.begin("Inventory", { w = 1700, h = 980, title = "Inventory", hints = hints }) then
     if not W.confirm(destroyQ) then
       local x0, y0, x1, y1 = W.area()
@@ -211,11 +211,17 @@ ui.window("Inventory", function()
         T.draw(x0, sheetY + T.px(8), shroud, C.accent)
         sheetY = sheetY + T.px(33)
       end
-      ui.SetCursorPos(x0 - wx, sheetY + T.px(8) - wy)
-      local clicked, focused, _, ay0, ax1, ay1 = T.button("##facepick", APPEARANCE, leftW, T.px(51), APPEARANCE_BUTTON, pad)
-      appearanceFocused = focused
+      local actionY = sheetY + T.px(8) - wy
+      local dyeW, actionGap = T.px(90), T.px(8)
+      local appearanceW = leftW - dyeW - actionGap
+      ui.SetCursorPos(x0 - wx, actionY)
+      local faceClicked, faceFocused, _, ay0, ax1, ay1 = T.button("##facepick", APPEARANCE, appearanceW, T.px(51), APPEARANCE_BUTTON, pad)
       icons.Draw(APPEARANCE, ax1 - T.px(28), (ay0 + ay1) / 2, T.px(24), C.text)
-      if clicked then API.windows.ClickChild(INV, "IW_FacePick", "left") end
+      if faceClicked then API.windows.ClickChild(INV, "IW_FacePick", "left") end
+      ui.SameLine(0, actionGap)
+      local dyeClicked, dyeFocused = T.button("##IW_Tinting", "Dye", dyeW, T.px(51), nil, pad)
+      if dyeClicked then API.windows.ClickChild(INV, "IW_Tinting", "left") end
+      customizationFocused = faceFocused or dyeFocused
       sheetY = sheetY + T.px(58)
       if API.windows.ChildShown(INV, "ShroudProgressButton") == true then
         ui.SetCursorPos(x0 - wx, sheetY + T.px(8) - wy)

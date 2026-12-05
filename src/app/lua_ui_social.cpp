@@ -573,7 +573,7 @@ private:
     }
 
     void open_banner(UiHost& host) {
-        if (!host.conn || host.conn->state() != net::ConnectionState::InZone) return;
+        if (!host.conn || !host.conn->in_zone_before_exit()) return;
         banner_open_pending_ = false;
         load_banner_categories(host, true);
         host.conn->guild_banner_open();

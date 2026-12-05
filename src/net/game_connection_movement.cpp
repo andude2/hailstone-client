@@ -7,14 +7,14 @@
 namespace hailstone::net {
 
 void GameConnection::report_jump(std::int32_t endurance_cost) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_jump());
     std::int64_t left = static_cast<std::int64_t>(pstatus_.endurance) - endurance_cost;
     pstatus_.endurance = static_cast<std::uint32_t>(left < 0 ? 0 : left);
 }
 
 void GameConnection::report_env_damage(std::uint32_t damage, std::uint8_t type) {
-    if (state_ != ConnectionState::InZone || world_.player_id == 0 || damage == 0) return;
+    if (!in_zone_before_exit() || world_.player_id == 0 || damage == 0) return;
     send_zone(encode(EnvDamage{world_.player_id, damage, type}));
     pstatus_.hp -= damage;
     update_player_consciousness(true);
@@ -36,13 +36,13 @@ void GameConnection::report_env_damage(std::uint32_t damage, std::uint8_t type) 
 }
 
 void GameConnection::report_safe_fall() {
-    if (state_ == ConnectionState::InZone) send_zone(encode_safe_fall_success());
+    if (in_zone_before_exit()) send_zone(encode_safe_fall_success());
 }
 
 void GameConnection::set_running(bool running) {
     if (running == running_) return;
     running_ = running;
-    if (state_ == ConnectionState::InZone) send_zone(encode_set_run_mode(running));
+    if (in_zone_before_exit()) send_zone(encode_set_run_mode(running));
 }
 
 } // namespace hailstone::net

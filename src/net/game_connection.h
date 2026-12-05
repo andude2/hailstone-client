@@ -425,7 +425,7 @@ public:
     bool zone_reentry() const { return state_ == ConnectionState::EnteringWorld && zone_reentry_; }
     // In a zone, the camp's 30 s included (the player is still there): what the plugins see as in_zone.
     bool in_zone() const { return state_ == ConnectionState::InZone || state_ == ConnectionState::Camping; }
-    // Actions that remain available during the countdown stop when the zone exit starts.
+    // The camp countdown is still in the zone. Actions that can run while seated stop when logout starts.
     bool in_zone_before_exit() const { return in_zone() && zone_exit_ == ZoneExit::None; }
     const std::string& error() const { return error_; }
     // Where a finished camp goes (the camp kind at 0xdd2664: 0 character select, 1 the desktop, 2 the server list), once the
@@ -1005,6 +1005,8 @@ public:
         bool operator==(const ActorRef&) const = default;
     };
     std::uint64_t interaction_context() const;
+    // Tracks the current actors through the camp countdown and cancellation for active windows and visible Find.
+    std::uint64_t zone_action_context() const;
     std::optional<ActorRef> captureActorRef(std::uint32_t id) const;
     bool matches(const ActorRef& actor) const;
     void find_target(const std::string& name = {});
@@ -1197,8 +1199,15 @@ public:
     static constexpr std::uint32_t kAutoEatLevel = 3000; // this client's threshold (the original's is not decoded)
     bool consume(const ItemSlot& slot, bool automatic = false);
 
-    // ---- dyes (OP_Dye): sends the armour tints; the server answers with the wear changes.
-    void dye_armor(const std::array<std::uint32_t, 9>& tints);
+    // ---- dyes (OP_Dye): the values to change, in visible armor slot order.
+    using ArmorDye = std::array<std::optional<std::uint32_t>, game::kSlotFeet + 1>;
+    struct ArmorDyeSlot {
+        const Item* item;
+        std::uint32_t saved_rgb;
+    };
+    std::optional<ArmorDyeSlot> armor_dye_slot(std::size_t slot) const;
+    bool armor_dye_pending() const;
+    bool dye_armor(const ArmorDye& colors);
     // How many Vials of Prismatic Dye the possessions hold.
     std::uint32_t prismatic_dye_count() const;
 
@@ -3032,7 +3041,6 @@ public:
         game::TrackList list;
     };
     const Tracking& tracking() const { return tracking_; }
-    std::uint64_t tracking_context() const;
     bool tracking_admitted() const;
     // CTrackingWnd::AboutToShow: Activate (the list cleared, the controls), then OP_Track.
     void open_tracking(bool skill_admitted = false);
@@ -3084,7 +3092,7 @@ public:
     void trader_add();                            // Add (trader mode)
     void trader_remove();                         // Remove (trader mode)
     void trader_clear_price();                    // Clear
-    int trader_start();                           // Begin Trader: 1 sent, -1 not here (6743), -2 nothing priced (6754)
+    int trader_start();                           // Begin Trader: 1 queued, 0 send failed, -1 blocked, -2 nothing priced
     void trader_end();                            // End Trader
     void trader_list();                           // the listing (trader mode)
     // A right click on a trader: OP_TraderShop 28; on approval merchant() opens with trader set.
@@ -3122,6 +3130,7 @@ public:
     // (CollsnCallbackForFloor), or none. The trader stall check (0x4431a0) reads it.
     void set_touching_switch(std::optional<std::uint8_t> door) { touching_switch_ = door; }
     std::optional<std::uint8_t> touching_switch() const { return touching_switch_; }
+    void set_trader_stall_probe(std::function<bool()> probe) { trader_stall_probe_ = std::move(probe); }
     void set_profile_for_test(const PlayerProfile& p) {
         invalidate_character();
         profile_ = p;
@@ -3752,6 +3761,11 @@ private:
     std::string character_;
 
     std::optional<PlayerProfile> profile_;
+    struct PendingArmorDye {
+        ArmorDye colors;
+        std::int64_t expires_ms;
+    };
+    std::optional<PendingArmorDye> pending_armor_dye_;
     std::optional<NewZone> new_zone_;
     std::optional<TimeOfDay> time_;
     std::chrono::steady_clock::time_point time_received_{};
@@ -3995,7 +4009,7 @@ private:
         ConnectionState state = ConnectionState::Idle;
         bool dead = false;
     };
-    mutable InteractionContext interaction_, tracking_interaction_;
+    mutable InteractionContext interaction_, zone_action_interaction_;
     std::uint64_t context_for(InteractionContext& context, ConnectionState state) const;
     void invalidate_interaction_context();
     std::optional<ActorRef> capture_actor_ref(std::uint32_t id, std::uint64_t context) const;
@@ -4285,6 +4299,7 @@ private:
     game::BarterSearchState barter_search_;
     game::BarterWindowState barter_window_;
     std::optional<std::uint8_t> touching_switch_; // PlayerClient +0x2d4
+    std::function<bool()> trader_stall_probe_; // same-floor rug contact when geometry stopped the regular sweep
     Titles titles_;
     Leadership leadership_;
     GroupMentor group_mentor_;

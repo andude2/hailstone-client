@@ -331,3 +331,16 @@ TEST_CASE("mock server: the Shroud Bank notices read the game's strings in the o
     REQUIRE(rig.until([&] { return has("SHROUD COIN 3 platinum", 0xf); }));
     CHECK_FALSE(conn.shroud_bank());
 }
+
+TEST_CASE("mock server: a shroudkeeper offer during camp is refused and cancelled with the server") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    // The 0x2ec3 handler (IsOkToTransact refused) prints its refusal and sends OP_ShroudSelectCancel (0x79da).
+    rig.server.zone.send_reliable(shroud_offer(0));
+    REQUIRE(rig.until([&] { return sent_count(rig, Op::ShroudSelectCancel) == 1; }));
+    CHECK_FALSE(conn.shroud_selection_open());
+    CHECK(conn.state() == ConnectionState::Camping);
+}

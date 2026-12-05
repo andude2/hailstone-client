@@ -723,6 +723,7 @@ int ClientApp::run() {
         const int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
         const glm::mat4 plain_proj = camera_.projection(width, height, lit.far_plane);
         const glm::mat4 plain_vp = plain_proj * camera_.view();
+        const game::IsoReveal reveal = scene ? iso_reveal() : game::IsoReveal{};
         // The modern lighting's water with the camera in it (render::set_underwater), lit by the open sky's daylight.
         const bool under_water = in_game && modern && assets::is_water_type(camera_region_);
         if (under_water) haze_blend_.reset(); // out of the water the haze is there at once
@@ -795,13 +796,10 @@ int ClientApp::run() {
                 render::DynamicShadowLights moving_lights;
                 render::SceneLighting lighting = scene_lighting(scene_light, sky, &moving_lights);
                 // The isometric camera's cut through what stands in front of the player (game/iso_occlusion.h).
-                {
-                    const game::IsoReveal r = iso_reveal();
-                    lighting.reveal_origin = r.origin;
-                    lighting.reveal_axis = r.axis;
-                    lighting.reveal_shape = r.shape;
-                    lighting.reveal_roof = r.roof;
-                }
+                lighting.reveal_origin = reveal.origin;
+                lighting.reveal_axis = reveal.axis;
+                lighting.reveal_shape = reveal.shape;
+                lighting.reveal_roof = reveal.roof;
                 if (shadows) {
                     // The isometric camera's cascades start a little short of the player, not at the lens.
                     render::ShadowCamera shadow_view = camera_.shadow_camera(width, height);
@@ -1331,6 +1329,7 @@ int ClientApp::run() {
                 pick_camera_epoch_ = world_epoch_;
                 if (pick_camera_valid_) target_view_projection_ = plain_proj * camera_.view();
                 else target_view_projection_.reset();
+                target_iso_reveal_ = reveal;
             }
         }
         // Whatever the scene's branches did, the frame ends on the true camera (also when no picking ran above).

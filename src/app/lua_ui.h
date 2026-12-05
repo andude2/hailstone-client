@@ -26,6 +26,7 @@
 #include "app/bug_report.h"
 #include "app/server_management_view.h"
 #include "game/ability_book.h"
+#include "game/appearance.h"
 #include "game/char_select_camera.h"
 #include "game/hotbuttons.h"
 #include "game/pet_buttons.h"
@@ -237,9 +238,9 @@ struct UiHost {
     int lua_social_edit = -1;
     std::function<std::string(std::uint32_t skill)> skill_name;
     std::function<bool()> spell_book_open;
-    // The item previews' views (app/item_preview_view.h): this frame's image at a size (an ImTextureID, null when
-    // there is nothing to show), and its camera ("rotate", "pan", "zoom", "reset"). View 0 is the object preview
-    // window's, 1 the marketplace's.
+    // The preview views (app/item_preview_view.h): this frame's image at a size and its orbit camera.
+    // View 0 is the object preview, 1 the marketplace, and 2 the armor dye window.
+    static constexpr int kArmorDyePreviewView = 2;
     std::function<void*(int width, int height, int view)> item_preview_image;
     std::function<void(std::string_view what, float x, float y, int view)> item_preview_control;
     // The Actions window's open state and page (ActionsUi keeps them for the keys).
@@ -275,7 +276,21 @@ struct UiHost {
     std::int32_t air = -1, max_air = 0; // the air supply (PlayerMovement; -1 not yet counted) and its maximum
     // A search for the Advanced Inventory (/finditem <text>), until its window takes it (hs.TakeItemSearch).
     std::optional<std::string> item_search;
-        bool body_tint_open = false; // BodyTintWnd (the inventory's Tint button opens it; app/lua_ui_tint.cpp)
+    // BodyTintWnd's local draft. Edits are bound to the character and the item worn when a slot was painted.
+    struct ArmorDyeDraft {
+        struct Edit {
+            std::uint32_t rgb, item_id;
+            std::string item_serial;
+        };
+        const net::GameConnection* connection;
+        std::uint32_t zone_entry, player_id;
+        std::uint64_t player_incarnation;
+        std::array<std::optional<Edit>, game::kSlotFeet + 1> edits{};
+    };
+    std::optional<ArmorDyeDraft> armor_dye_draft;
+    bool armor_dye_shown();
+    // The local player's appearance with valid draft colors, while Armor Dye is open.
+    std::optional<game::Appearance> armor_dye_preview();
     // The player customization window (PlayerCustomizationWnd, app/lua_ui_customization.cpp): the character library
     // and the model the player is drawn with (the window tries features on it), and the window's camera: -1 while
     // it is closed, else CharSelect_PositionCameraForModel's zoom (100 the face, 0 the whole body).
@@ -339,16 +354,19 @@ struct UiHost {
     // CColorPickerWnd::Open(caller, colour): the colour to start from (0xRRGGBB) and the caller's notification 0x25
     // with the accepted colour (0xffRRGGBB). `serial` tells a new request from the shown one; `caller` lets a
     // closing caller take its request back.
+    enum class ColorPickMode { Rgb, DyeWheel };
     struct ColorPick {
         std::uint32_t rgb = 0;
         std::function<void(std::uint32_t argb)> done;
         int serial = 0;
         const void* caller = nullptr;
+        ColorPickMode mode = ColorPickMode::Rgb;
     };
     std::optional<ColorPick> color_pick;
     int color_pick_serial = 0;
-    void pick_color(std::uint32_t rgb, std::function<void(std::uint32_t argb)> done, const void* caller = nullptr) {
-        color_pick = ColorPick{rgb & 0xffffffu, std::move(done), ++color_pick_serial, caller};
+    void pick_color(std::uint32_t rgb, std::function<void(std::uint32_t argb)> done, const void* caller = nullptr,
+                    ColorPickMode mode = ColorPickMode::Rgb) {
+        color_pick = ColorPick{rgb & 0xffffffu, std::move(done), ++color_pick_serial, caller, mode};
     }
     // The key map and its capture (the options window's Keys page).
     ActionsUi* actions = nullptr;
@@ -391,6 +409,7 @@ struct UiHost {
         text_entry.reset();
         confirm.reset();
         color_pick.reset();
+        armor_dye_draft.reset();
     }
     // A menu row that opens the window's own menu (the stock "Window" submenu: CContextMenuManager's default menu,
     // which this client's window menu stands for): sidl.lua opens it for `window_menu` (hs.TakeWindowMenu).

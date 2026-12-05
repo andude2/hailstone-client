@@ -40,7 +40,7 @@
 5 src/core/shared_file_cache.cpp
 3 src/game/map_files.cpp
 1 src/mq/lua_hailstone.cpp
-22 src/mq/lua_mq.cpp
+12 src/mq/lua_mq.cpp
 3 src/nav/zone_nav.cpp
 2 src/net/game_connection_bank.cpp
 1 src/net/game_connection_items.cpp

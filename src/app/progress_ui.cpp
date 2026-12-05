@@ -20,8 +20,8 @@ ProgressUi::ProgressUi() {
 }
 
 void ProgressUi::draw(net::GameConnection& conn) {
-    if (conn.state() != net::ConnectionState::InZone) return;
-    if (!test_.empty()) drive_test(conn);
+    if (!conn.in_zone_before_exit()) return;
+    if (!test_.empty() && conn.state() == net::ConnectionState::InZone) drive_test(conn);
 
     if (const auto& t = conn.training(); t && !ui::lua::replaces("TrainWindow")) { // off while the Lua window runs
         bool open = true;

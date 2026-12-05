@@ -179,6 +179,12 @@ TEST_CASE("mock server: guild banner page selects kits, edits a draft, and saves
     for (std::uint32_t permission : {1u, 2u, 3u})
         rig.conn.receive_zone_packet_for_test(net::encode_guild_rank_permission(rank, permission, true, guild_id));
 
+    SUBCASE("while the camp countdown runs") {
+        rig.conn.camp();
+        REQUIRE(rig.conn.state() == net::ConnectionState::Camping);
+    }
+    SUBCASE("while standing") {}
+
     ScratchDir scratch("guild_banner_categories");
     std::filesystem::create_directories(scratch.path() / "Resources");
     std::ofstream(scratch.path() / "Resources" / "BannerCategories.txt") << "7^Fixture category\n";

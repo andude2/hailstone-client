@@ -80,13 +80,15 @@ public:
             return &members_;
         }
         if (id == "DZ_TimerList") {
+            // The columns in EQUI_DynamicZoneWnd.xml's order (Lockout Time, Expedition Name, Event Name): MQ scripts
+            // read them by number (Window[DynamicZoneWnd/DZ_TimerList].List[name,2], then .List[row,1]).
             timers_ = {};
             timers_.columns = 3;
-            timers_.labels = {"Expedition", "Event", "Time Left"};
-            timers_.widths = {200, 150, 100};
+            timers_.labels = {"Lockout Time", "Expedition Name", "Event Name"};
+            timers_.widths = {100, 200, 150};
             std::int64_t gone = (net::GameConnection::now_ms() - e.lockouts_at) / 1000;
             for (const auto& l : e.lockouts)
-                timers_.rows.push_back(ListRow{{l.expedition, l.event, dz_time_left(static_cast<std::int64_t>(l.seconds) - gone)}});
+                timers_.rows.push_back(ListRow{{dz_time_left(static_cast<std::int64_t>(l.seconds) - gone), l.expedition, l.event}});
             return &timers_;
         }
         return nullptr;

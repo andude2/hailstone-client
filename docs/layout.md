@@ -17,8 +17,10 @@ hailstone/
                              neither the server nor ui/loadingbackgrounds/ (below) has any
   fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
                              Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf
-                             (FontAwesome 4.7), each with its SIL Open Font License text; Roboto is also in the UI,
-                             name plate and chat tab font lists; replaced by an update
+                             (FontAwesome 4.7), each with its SIL Open Font License text, and
+                             MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
+                             (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
+                             lists; replaced by an update
   flora/                     shipped: Hailstone's flora rules for zones without flora of their own (docs/graphics.md
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced
@@ -43,7 +45,10 @@ hailstone/
                              screens); a character in the world has its own (below)
   plugins/                   compiled plugins: plugins/<name>.so, or plugins/<name>/ with the binary and its settings;
                              plugins/<name>/ui/<pack>/ holds its Lua windows for each UI pack (docs/plugins.md)
-  scripts/                   MacroQuest Lua scripts; scripts/config/ is mq.configDir (mq.pickle; config/<script>/ for a script without every capability)
+  scripts/                   MacroQuest Lua scripts (docs/plugins.md): lua/ the scripts (lua/<name>.lua, or
+                             lua/<name>/init.lua), the only place they run from; lua_modules/ the modules they share
+                             (require finds them, /lua run does not); config/<script>/ each script's mq.configDir,
+                             made as it starts
   cfg/                       MacroQuest's .cfg command files for every server (AutoExec.cfg, InGame.cfg, zoned.cfg ...;
                              an autoexec/ subfolder first; docs/autoexec.md)
   textures/<pack>/           texture packs; display.texture_folder names one (empty: textures/default/). A pack built
@@ -117,7 +122,7 @@ hailstone/
                              its source, version, accepted capabilities, key and files) and its copy
                              installed.bak.txt, its downloads, an
                              install's journal and the add-on index (index.txt); the add-ons themselves go in
-                             scripts/<name>/ and plugins/<name>/
+                             scripts/lua/<name>/ and plugins/<name>/
   update/                    the updater's downloads, the installed components' file lists, the files the last
                              update replaced (until the new version has started) and its journal (docs/updater.md);
                              feed-seen.txt, the newest release each update feed showed (docs/updater.md "A feed
@@ -842,7 +847,7 @@ macOS workflow's artifact (docs/updater.md "Making a release"), without the serv
 ## The first start
 
 Every start makes the data folder and these folders when missing (`platform::create_data_dirs()`): `ui/settings/`,
-`plugins/`, `scripts/config/`, `textures/default/`, `maps/`, `servers/`, `logs/`, `screenshots/`, `bug-reports/` and
+`plugins/`, `scripts/config/`, `scripts/lua/`, `scripts/lua_modules/`, `textures/default/`, `maps/`, `servers/`, `logs/`, `screenshots/`, `bug-reports/` and
 `cache/`, so the player can see where plugins, scripts, texture packs and maps go.
 
 Existing ones are left alone; one that cannot be made is logged and the start goes on. Each writer also makes its own

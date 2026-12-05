@@ -15,6 +15,7 @@
 
 #include "app/actions_ui.h"
 #include "app/fast_camp_option.h"
+#include "app/spawn_interaction.h"
 #include "assets/character.h"
 #include "core/config.h"
 #include "core/ini_file.h"
@@ -1528,6 +1529,54 @@ TEST_CASE("mock server: camping sits, sends OP_Camp and ends when the zone drops
     REQUIRE(conn.link_death());
     CHECK(conn.link_death()->in_game);
     CHECK(conn.link_death()->camp_kind == 0);
+}
+
+TEST_CASE("mock server: inventory and utility actions work during the camp countdown until logout") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    auto count = [&](Op op) { return MockEqServer::count(server.zone_log, op); };
+
+    const auto slot = ItemSlot::possessions(29);
+    Item item;
+    item.id = 6021;
+    item.name = "Camp test item";
+    item.slot = slot;
+    GameConnectionTestAccess::inventory(conn).put(slot, item);
+    REQUIRE(conn.inventory().at(slot));
+    game::Spawn npc;
+    npc.id = 6022;
+    npc.name = "camp_test_npc00";
+    npc.is_npc = true;
+    conn.world_for_test().spawns[npc.id] = npc;
+
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    CHECK(conn.sitting());
+    CHECK(app::right_click_spawn(conn, npc.id, true, true));
+    conn.consider(npc.id);
+    conn.set_titles_open(true);
+    CHECK(conn.use_item(slot));
+    REQUIRE(rig.until([&] {
+        return count(Op::Consider) == 1 && count(Op::RequestTitles) == 1 && count(Op::ItemVerifyRequest) == 1;
+    }));
+    CHECK(server.logouts == 0);
+    CHECK(conn.state() == ConnectionState::Camping);
+
+    server.drop_on_logout = false;
+    GameConnectionTestAccess::expire_camp(conn);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    REQUIRE_FALSE(conn.in_zone_before_exit());
+    conn.consider(conn.world().player_id);
+    conn.set_titles_open(true);
+    CHECK_FALSE(conn.use_item(slot));
+    conn.send_command("/say already logging out");
+    rig.run_for(40ms);
+    CHECK(count(Op::ChannelMessage) == 0);
+    CHECK(count(Op::Consider) == 1);
+    CHECK(count(Op::RequestTitles) == 1);
+    CHECK(count(Op::ItemVerifyRequest) == 1);
 }
 
 TEST_CASE("mock server: chat item and say links work during the camp countdown") {

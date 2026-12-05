@@ -1,11 +1,13 @@
 #include "game/bazaar.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <format>
 #include <limits>
 
 #include "core/msvc_atoi.h"
+#include "game/object_collision.h"
 #include "game/spells.h"
 
 namespace hailstone::game {
@@ -34,6 +36,19 @@ bool has_trader_instance_serial(std::string_view serial) {
     constexpr std::string_view characters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     return serial.size() <= 16 && serial.find_first_not_of('0') != std::string_view::npos &&
            serial.find_first_not_of(characters) == std::string_view::npos;
+}
+
+bool trader_stall_at_feet(std::uint8_t switch_type, const ObjectShape& shape, const glm::mat4& inverse,
+                         const glm::vec3& feet) {
+    if (!is_trader_stall(switch_type)) return false;
+    // The stationary floor sweep can stop first on an overlapping rug. Sample vertically at the feet's
+    // exact horizontal position, with only enough depth for the decorative overlays in the Bazaar.
+    // Stock Bazaar FRUGS302 placements under Bastion's mats were up to 0.099 units below the floor hit.
+    constexpr float kRugOverlayDepth = 0.125f;
+    constexpr float kContactRounding = 0.001f;
+    const auto hit = first_hit(shape, inverse, feet + glm::vec3(0, 0, kContactRounding),
+                               feet - glm::vec3(0, 0, kRugOverlayDepth));
+    return hit && std::isfinite(*hit);
 }
 
 std::string trader_price_key(const net::Item& item) {

@@ -31,7 +31,7 @@ bool adventure_notice_is(std::string_view text, std::string_view notice) {
 bool GameConnection::adventure_recruiter_available() const {
     const auto it = world_.spawns.find(adventure_.recruiter);
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || it == world_.spawns.end() || !me || !it->second.is_npc ||
+    if (!in_zone_before_exit() || it == world_.spawns.end() || !me || !it->second.is_npc ||
         it->second.is_corpse || it->second.class_id != kClassAdventureRecruiter)
         return false;
     const glm::vec3 at = motion_known_ ? position_ : me->position;
@@ -106,7 +106,7 @@ void GameConnection::adventure_request(std::uint32_t risk, std::uint32_t type) {
 }
 
 void GameConnection::adventure_answer(bool accept) {
-    if (state_ != ConnectionState::InZone || adventure_.offer.empty()) return;
+    if (!in_zone_before_exit() || adventure_.offer.empty()) return;
     if (accept && (adventure_.data.assigned || !adventure_recruiter_available())) return;
     adventure_.offer.clear();
     recruiter_state_ = 0; // Send_OP_LDoNButton (0x41fed0 / 0x41ff80 / 0x41fe10): AdventureMgr_SetState(0)
@@ -115,12 +115,12 @@ void GameConnection::adventure_answer(bool accept) {
 }
 
 bool GameConnection::adventure_leave_pending() const {
-    return adventure_.data.assigned && state_ == ConnectionState::InZone &&
+    return adventure_.data.assigned && in_zone_before_exit() &&
            session_now_ms() < adventure_leave_until_ms_;
 }
 
 bool GameConnection::adventure_leave_ready() const {
-    return adventure_.data.assigned && state_ == ConnectionState::InZone && !adventure_leave_pending();
+    return adventure_.data.assigned && in_zone_before_exit() && !adventure_leave_pending();
 }
 
 void GameConnection::adventure_leave() {
@@ -164,11 +164,11 @@ void GameConnection::set_adventure_leaderboard_open(bool open) {
 }
 
 bool GameConnection::adventure_stats_ready() const {
-    return state_ == ConnectionState::InZone && session_now_ms() >= adventure_.stats_next_ms;
+    return in_zone_before_exit() && session_now_ms() >= adventure_.stats_next_ms;
 }
 
 bool GameConnection::adventure_leaderboard_ready() const {
-    return state_ == ConnectionState::InZone && !adventure_.leaderboard_inflight &&
+    return in_zone_before_exit() && !adventure_.leaderboard_inflight &&
            !adventure_.leaderboard_queued && session_now_ms() >= adventure_.leaderboard_next_ms;
 }
 
@@ -185,7 +185,7 @@ void GameConnection::adventure_stats_request() {
 }
 
 void GameConnection::adventure_leaderboard_request(std::uint32_t order, std::uint32_t theme, std::uint32_t risk) {
-    if (state_ != ConnectionState::InZone || order > 1 || theme >= kAdventureThemes || risk > 2) return;
+    if (!in_zone_before_exit() || order > 1 || theme >= kAdventureThemes || risk > 2) return;
     const AdventureLeaderboardSelection selection{order, theme, risk};
     if (selection != adventure_.leaderboard_selection) adventure_.leaderboard.reset();
     adventure_.leaderboard_selection = selection;
@@ -199,7 +199,7 @@ void GameConnection::adventure_leaderboard_request(std::uint32_t order, std::uin
 }
 
 void GameConnection::adventure_frame() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto& a = adventure_;
     // Hailstone recovery: a missing or malformed reply must not lock Refresh forever. The wire has no request
     // id, so a reply delayed beyond this deadline cannot be distinguished from a later request's reply.

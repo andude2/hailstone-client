@@ -456,7 +456,7 @@ std::vector<game::AAReadiness> GameConnection::aa_readiness_bulk(std::span<const
 }
 
 bool GameConnection::aa_train(std::uint32_t rank_id, bool train_all) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (relay_control_action(DriveAction{.kind = DriveActionKind::AATrain,
                                          .argument = rank_id,
                                          .socket = train_all ? 1 : 0}))
@@ -492,7 +492,7 @@ void GameConnection::aa_train_button(std::uint32_t rank_id, bool train_all) {
     // CAAWnd::WndNotification @0x60aa80, Train: Send_OP_AAAction_TrainSelected at once with AANoConfirm (0xde0d04),
     // else ConfirmationDialog(0x64, 4041 / 4042 by whether the rank costs 1: the cost "%d" and its name, 20 s), not
     // for an unknown rank.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (client_option(game::ClientOption::AANoConfirm)) {
         aa_train(rank_id, train_all);
         return;
@@ -513,7 +513,7 @@ void GameConnection::aa_train_button(std::uint32_t rank_id, bool train_all) {
 }
 
 bool GameConnection::aa_activate(std::uint32_t group) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (relay_control_action(DriveAction{.kind = DriveActionKind::AAActivate, .argument = group})) return true;
     const game::AltAbility* a = alt_adv_.owned_rank(static_cast<std::int32_t>(group));
     if (!a) {
@@ -530,7 +530,7 @@ bool GameConnection::aa_activate(std::uint32_t group) {
 }
 
 void GameConnection::set_aa_percent(std::uint32_t percent) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     alt_adv_.percent = static_cast<std::uint8_t>(std::min<std::uint32_t>(percent, 100));
     if (relay_control_action(DriveAction{.kind = DriveActionKind::AASetPercent, .argument = alt_adv_.percent})) return;
     if (alt_adv_.percent == 0) send_zone(encode(AAAction{kAAExpOff, 0, 0, 0}));
@@ -630,7 +630,7 @@ bool GameConnection::open_trainer(std::uint32_t npc_id) {
 }
 
 bool GameConnection::train(std::size_t row) {
-    if (!training_ || row >= training_->rows.size() || state_ != ConnectionState::InZone) return false;
+    if (!training_ || row >= training_->rows.size() || !in_zone_before_exit()) return false;
     const game::TrainingRow& r = training_->rows[row];
     if (auto refusal = game::check_train(trainee(), r)) {
         if (refusal->id == 0) return false;
@@ -654,7 +654,7 @@ std::int32_t GameConnection::train_cost(std::size_t row) const {
 void GameConnection::close_trainer() {
     std::uint32_t npc = training_ ? training_->trainer_id : training_requested_;
     if (!npc) return;
-    if (state_ == ConnectionState::InZone) send_zone(encode_gm_end_training(npc, world_.player_id));
+    if (in_zone_before_exit()) send_zone(encode_gm_end_training(npc, world_.player_id));
     training_.reset();
     training_requested_ = 0;
 }
@@ -713,7 +713,7 @@ bool GameConnection::combine_checks(std::uint32_t type, const std::vector<const 
 }
 
 bool GameConnection::combine_container(std::int16_t bag_slot) {
-    if (state_ != ConnectionState::InZone || combine_pending_) return false;
+    if (!in_zone_before_exit() || combine_pending_) return false;
     const Item* bag = inventory_.at(ItemSlot::possessions(bag_slot));
     if (!bag || !bag->is_bag() || bag_slot > kSlotCursor) return false;
     std::vector<const Item*> contents;
@@ -803,7 +803,7 @@ void GameConnection::tradeskill_show_favorites() {
     // Send_OP_RecipesFavorite @0x77c6d0 (Show Favorites, and CTradeSkillWnd_SetContainer): the favourites read from the
     // UI ini the first time, the list emptied, {type, container id, the 500 places} sent even when all are 0, "Requesting
     // favorite recipes..." (0x10e), and the search and favourites buttons wait 5 s.
-    if (!tradeskill_.open || state_ != ConnectionState::InZone) return;
+    if (!tradeskill_.open || !in_zone_before_exit()) return;
     if (tradeskill_.batch) tradeskill_stop_batch("the recipe list changed");
     if (!recipe_favorites_loaded_) {
         auto v = ui_ini_get_ ? ui_ini_get_("TradeskillWnd", "Favorites") : std::nullopt;
@@ -825,7 +825,7 @@ void GameConnection::tradeskill_show_favorites() {
 void GameConnection::tradeskill_search(std::uint32_t min_trivial, std::uint32_t max_trivial, const std::string& text) {
     // Send_OP_RecipesSearch @0x77bb00: the list emptied, the request sent, "Requesting matching recipes..." (0x10e),
     // and the search and favourites buttons wait 5 s.
-    if (!tradeskill_.open || state_ != ConnectionState::InZone) return;
+    if (!tradeskill_.open || !in_zone_before_exit()) return;
     if (tradeskill_.batch) tradeskill_stop_batch("the recipe list changed");
     tradeskill_.recipes.clear();
     tradeskill_.selected = 0;
@@ -846,7 +846,7 @@ void GameConnection::tradeskill_select(std::uint32_t recipe_id) {
     if (tradeskill_.batch) tradeskill_stop_batch("another recipe was picked");
     tradeskill_.selected = recipe_id;
     tradeskill_.details.reset();
-    if (recipe_id && state_ == ConnectionState::InZone) send_zone(encode_recipe_details_request(recipe_id));
+    if (recipe_id && in_zone_before_exit()) send_zone(encode_recipe_details_request(recipe_id));
 }
 
 void GameConnection::tradeskill_favorite(std::uint32_t recipe_id, bool add) {
@@ -868,7 +868,7 @@ bool GameConnection::tradeskill_combine() {
     // nothing on the cursor, item or coin (12024); the container (the world container, else its possessions slot),
     // then the selected recipe: OP_RecipeAutoCombine, the request pending (reason 0x2d), and the combine button
     // waits 2.1 s.
-    if (!tradeskill_.open || !tradeskill_.selected || state_ != ConnectionState::InZone) return false;
+    if (!tradeskill_.open || !tradeskill_.selected || !in_zone_before_exit()) return false;
     if (!combine_gates(tradeskill_.object_type)) return false;
     bool cursor_coin = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
     if (inventory_.cursor() || cursor_coin) {
@@ -982,7 +982,7 @@ void GameConnection::update_tradeskill_batch() {
 // ---------------------------------------------------------------- tasks
 
 void GameConnection::accept_task(std::uint32_t task_id) {
-    if (!tasks_.offers || state_ != ConnectionState::InZone) return;
+    if (!tasks_.offers || !in_zone_before_exit()) return;
     const game::TaskOffers& o = *tasks_.offers;
     if (o.shared) {
         float multiplier = 1.0f;
@@ -996,20 +996,20 @@ void GameConnection::accept_task(std::uint32_t task_id) {
 }
 
 void GameConnection::decline_tasks() {
-    if (!tasks_.offers || state_ != ConnectionState::InZone) return;
+    if (!tasks_.offers || !in_zone_before_exit()) return;
     if (!tasks_.offers->shared) send_zone(encode_accept_task(tasks_.offers->type, 0, tasks_.offers->giver_id));
     tasks_.offers.reset();
 }
 
 void GameConnection::cancel_task(std::uint32_t type, std::uint32_t sequence) {
-    if (state_ != ConnectionState::InZone || !tasks_.find(type, sequence)) return;
+    if (!in_zone_before_exit() || !tasks_.find(type, sequence)) return;
     send_zone(encode_cancel_task(sequence, type));
 }
 
 void GameConnection::ask_abandon_task(std::uint32_t type, std::uint32_t sequence) {
     // CTaskWnd::WndNotification, TASK_AbandonButton: the selected row's entry (its title, "" without one) in the
     // type's question; ConfirmationDialog(CTaskWnd, 100, ..., 0xc, 10000, task id, 1).
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // Relayed whole on a drive mirror, as destroy_held's question is: the headless asks on its own connection
     // (with this selection, which its ConfirmAbandonTask checks) and the mirror answers its question.
     if (relay_control_action(DriveAction{.kind = DriveActionKind::AbandonTask, .argument = type, .dialog = sequence}))
@@ -1058,7 +1058,7 @@ void GameConnection::update_task_compass() {
 }
 
 void GameConnection::request_task_history(std::uint32_t index) {
-    if (state_ != ConnectionState::InZone || index >= tasks_.completed.size()) return;
+    if (!in_zone_before_exit() || index >= tasks_.completed.size()) return;
     send_zone(encode_task_history_request(index));
 }
 
@@ -1150,15 +1150,15 @@ bool GameConnection::progress_command(std::string_view h, const std::string& arg
 }
 
 void GameConnection::shared_task_add_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_add_player(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_add_player(name.substr(0, 63)));
 }
 
 void GameConnection::shared_task_remove_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_remove_player(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_remove_player(name.substr(0, 63)));
 }
 
 void GameConnection::shared_task_make_leader(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_make_leader(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_make_leader(name.substr(0, 63)));
 }
 
 bool GameConnection::shared_task_is_leader() const {

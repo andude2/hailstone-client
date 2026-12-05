@@ -1,5 +1,6 @@
 // ClientApp: Login, server and character select, and the connection each frame.
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -1352,6 +1353,15 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     ui_host_.character = nullptr; // (the player it pointed at went with it)
     conn_ = std::make_unique<net::GameConnection>(game_, copts);
     ui_host_.conn = conn_.get(); // the last connection is gone
+    conn_->set_trader_stall_probe([this] {
+        if (screen_ != Screen::InGame || !player_ready_ || !collision_ || !world_objects_ ||
+            conn_->eye_id() || local_body_movement_ || riding_id_ || movement_.standing_on()) return false;
+        const auto& body = movement_.controller().body;
+        const auto floor = movement_.floor_height();
+        return floor && body.fly_mode == game::mechanics::FlyMode::Ground && body.body_wet == 0 &&
+               body.velocity.z == 0.0f && std::abs(body.feet.z - *floor) <= 0.125f &&
+               world_objects_->trader_stall_at(body.feet);
+    });
     // The new connection's rules are its own: the last one's serial must not hide them, and character select's
     // scene is tried again.
     asset_rules_serial_ = 0;

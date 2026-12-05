@@ -50,7 +50,7 @@ public:
         const auto& f = c.fellowship();
         const auto* m = selected_member(host);
         const auto* kit = selected_kit(host);
-        const bool ready = c.state() == net::ConnectionState::InZone;
+        const bool ready = c.in_zone_before_exit();
         const bool active = f.active();
         const bool leader = f.is_leader(c.character_name());
         const auto* own = f.member(c.character_name());

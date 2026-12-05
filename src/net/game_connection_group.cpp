@@ -276,7 +276,7 @@ void GameConnection::auto_target_tick() {
     if (attackers.empty() && !target_lost) return;
 
     std::uint32_t target = 0;
-    if (auto_target_xtarget_ && world_.target_id == 0 && state_ == ConnectionState::InZone && !pstatus_.dead) {
+    if (auto_target_xtarget_ && world_.target_id == 0 && in_zone_before_exit() && !pstatus_.dead) {
         const auto attacker = std::find_if(attackers.rbegin(), attackers.rend(),
                                           [this](std::uint32_t id) { return can_auto_target_attacker(id); });
         if (attacker != attackers.rend()) {
@@ -898,7 +898,7 @@ void GameConnection::group_make_leader(const std::string& name) {
 // ---------------------------------------------------------------- pets
 
 void GameConnection::pet_command(std::uint32_t command, std::uint32_t target) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // CEverQuest::IssuePetCommand @0x5209b0: 30 targets the pet locally, 34 is "none".
     if (command == kPetNone) return;
     if (command == kPetTarget) {
@@ -991,7 +991,7 @@ std::vector<std::uint32_t> GameConnection::pet_window_extra_pets() const {
 }
 
 void GameConnection::focus_pet(std::uint32_t spawn_id) {
-    if (state_ != ConnectionState::InZone || spawn_id == 0) return;
+    if (!in_zone_before_exit() || spawn_id == 0) return;
     // NMS: targeting one of your pets makes it the focused pet
     // (Client::Handle_OP_TargetMouse → ConfigurePetWindow); the add-on's pet
     // gauges do just that (pet_window.cpp HandleClick).
@@ -1183,7 +1183,7 @@ void GameConnection::groupleader_command() {
 bool GameConnection::leadership_command(std::string_view h, const std::string& args) {
     if (h == "Cmd_grouproles") { grouproles_command(args); return true; }
     if (h == "Cmd_groupleader") { groupleader_command(); return true; }
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     // The leadership commands: Gates of Discord first (else 0x2264, colour 0xf).
     if (h == "Cmd_gmarknpc") { mark_npc_command(args, 0, 0x2265); return true; } // /gmarknpc and /marknpc
     if (h == "Cmd_rmarknpc") { mark_npc_command(args, 0x10, 0x2266); return true; }
@@ -1357,7 +1357,7 @@ void GameConnection::set_target_of_target_window(bool show) { window_toggle_ = s
 void GameConnection::activate_leadership_ability(int ability, std::int32_t parameter) {
     // Leadership_ActivateAbility @0x55f0f0 (CHotButtonWnd::DoHotButton's type 11 and the commands); its refusals print
     // in colour 0xd. Abilities 1, 3, 7..12, 15, 17, 22..27 (and any other) do nothing.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     const auto& buttons = game::leadership_hot_button_def(ability);
     if (parameter < 1 || parameter > buttons.count) return;
     auto target = world_.spawns.find(world_.target_id);
@@ -1635,7 +1635,7 @@ void GameConnection::handle_leadership_ability(Op op, const AppPacket& p) {
 // ---------------------------------------------------------------- leadership
 
 void GameConnection::set_leadership_exp(bool on) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_leadership_exp_toggle(on));
     leadership_.exp_on = on; // EQEmu sets it and only answers in chat
 }
@@ -1671,7 +1671,7 @@ void GameConnection::leadership_purchase_button(std::uint32_t ability) {
     // CLeadershipWnd::WndNotification @0x6b7bf0, Purchase: Send_OP_PurchaseLeadershipAA at once with
     // LeadershipNoConfirm (0xde0d0c), else ConfirmationDialog(0x64, the group or raid question by whether the next rank
     // costs 1 (Leadership_GetNextRankCost, Leadership_IsGroupAbility): the cost "%d" and the name, 20 s).
-    if (state_ != ConnectionState::InZone || ability >= leadership_.ranks.size()) return;
+    if (!in_zone_before_exit() || ability >= leadership_.ranks.size()) return;
     if (!game::leadership_next_cost(static_cast<int>(ability), leadership_.ranks[ability])) return;
     if (client_option(game::ClientOption::LeadershipNoConfirm)) {
         buy_leadership(ability);
@@ -1706,7 +1706,7 @@ bool GameConnection::send_group_mentor(const std::string& name, std::int32_t per
 }
 
 void GameConnection::buy_leadership(std::uint32_t ability) {
-    if (state_ != ConnectionState::InZone || ability >= leadership_.ranks.size()) return;
+    if (!in_zone_before_exit() || ability >= leadership_.ranks.size()) return;
     if (!game::leadership_next_cost(static_cast<int>(ability), leadership_.ranks[ability])) return;
     // The server checks the points and the rank (EQEmu Handle_OP_PurchaseLeadershipAA) and answers with the rank.
     send_zone(encode_purchase_leadership(ability));

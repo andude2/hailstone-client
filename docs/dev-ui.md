@@ -458,7 +458,7 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   - A tell window flashes once when another player's tell comes in (`hs.ChatWindows`' `tellsIn`).
   - A window reads only the lines since its version (`hs.ChatText(slot, version, names, stamps, true)`), and everything again (`reset`) when its lines changed otherwise. Line wrap and height are cached until the width or font change. A word wider than the output (a long name or a run with no space) is broken where the row ends, at a character's start, as ImGui's own wrapped text breaks it.
 
-- **InventoryWindow**: the worn grid, numbers by EQType, carried slots, coins. The **Change Appearance** icon beside the character header opens the appearance editor. Resizable (Hailstone's): the page grows with the window, and the Compare table's Item column takes the extra width. Testing: `test.inv.page=character|stats|bandolier|currency`.
+- **InventoryWindow**: the worn grid, numbers by EQType, carried slots, coins. The **Change Appearance** icon beside the character header opens the appearance editor. **Dye** opens the Armor Dye window. Resizable (Hailstone's): the page grows with the window, and the Compare table's Item column takes the extra width. Testing: `test.inv.page=character|stats|bandolier|currency`.
   - An item or coin dropped between the worn slots goes to `IW_CharacterView`: CInventoryWnd::HandleLButtonUp's auto-equip (eqstr 5290 when it stays), or the coin back to the purse.
   - Stats page: every attribute and resist as total, base, heroic and cap, item bonuses, and `hs.CharacterStats`'s regeneration, unbuffed pools and defense (`app/lua_ui_stats.cpp`).
   - Bandolier page (Hailstone's: the stock window has none), drawn from `lib/bandolier.lua` over the hidden BandolierWnd.
@@ -561,7 +561,7 @@ Helper: `lib/dialogs_kit.lua`.
 - **NoteWindow** and **BookWindow**: paper-toned pages, side by side or stacked.
 - **AlarmWnd**, **BreathWindow** (a frame; the air bar pulses in its last quarter), **RespawnWnd**.
 - **ColorPickerWnd**: preview, hex, red / green / blue, presets.
-- **BodyTintWnd**: current and dye per slot, reagents needed and held.
+- **BodyTintWnd** opens with **Dye** in Inventory in both shipped UI packs. Choose a brush color and apply it to an equipped slot's **Dye** swatch. The preview renders the local character's equipped armor with the draft colors. Drag the model to turn it, or use the right stick in Gamepad. **Reset** and closing the window discard unsaved edits. **Save Dye** sends the selected changes to the server and requires one vial per changed slot. A slot counts as saved when its wear change comes back, or when the server's empty OP_Dye reply arrives (EQEmu sends it only after every slot was dyed, and can drop a wear change it thinks unchanged).
 - **BugReportWindow**, **ClaimWnd**.
 
 #### Progress windows
@@ -948,6 +948,8 @@ claim the dialog for that frame.
 #### `lua_ui_tint.cpp`
 
 BodyTintWnd and ColorPickerWnd. CColorPickerWnd serves any caller (`UiHost::pick_color(rgb, done)`, notification 0x25): the tint brush, map toolbar colours, label window, Options' Colors page.
+The Modern and Gamepad armor dye brush adds a hue wheel to the picker. It changes the same RGB values as the
+sliders, and Accept uses the selected color as the brush.
 
 #### `lua_ui_itemdisplay.cpp`
 

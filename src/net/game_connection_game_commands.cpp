@@ -277,7 +277,7 @@ void GameConnection::hidecorpses_command(const std::string& args) {
 }
 
 void GameConnection::send_hide_corpse_setting(game::HideCorpseMode previous) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     using Mode = game::HideCorpseMode;
     const Mode mode = hide_corpse_mode();
     const bool hid_players = previous == Mode::All || previous == Mode::AllButGroup;
@@ -367,7 +367,7 @@ void GameConnection::set_player_features(const game::FacialFeatures& f) {
 void GameConnection::accept_face_change() {
     // CPlayerCustomizationWnd::WndNotification @0x715f30, Accept in game: the profile takes the actor's features
     // (PcBase_SetBeard .. SetRightEye, the heritage, tattoo and details), OP_FaceChange carries them, then 12028.
-    if (state_ != ConnectionState::InZone || !world_.player()) return;
+    if (!in_zone_before_exit() || !world_.player()) return;
     const game::FacialFeatures f = player_features();
     if (profile_) {
         profile_->beard = f.beard;
@@ -404,14 +404,14 @@ void GameConnection::target_group_buff_command(const std::string& args) {
     // characters) or "on" (12947, 2) is written as TargetGroupBuff "0" / "1" ([Defaults], here the character's
     // options.ini) and sent as OP_TGB {u32 0 / 1}; then, and for any other argument, OP_TGB {u32 2} asks the server for
     // the state (EQEmu answers TGB_ON / TGB_OFF when its Character:EnableTGB rule is on). No line of its own.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     std::uint32_t setting = 2;
     if (same_first(args, strings_.format(12946, {}), 3)) setting = 0;
     else if (same_first(args, strings_.format(12947, {}), 2)) setting = 1;
     auto tgb = [&](std::uint32_t v) {
         ByteWriter w;
         w.le(v);
-        send_zone(make_packet(Op::TGB, std::move(w)));
+        send_zone(make_packet(Op::TGB, std::move(w)), true, [this] { return in_zone_before_exit(); });
     };
     if (setting != 2) {
         int old_value = client_options_.get(game::ClientOption::TargetGroupBuff);
@@ -439,7 +439,7 @@ void GameConnection::spellscribe_command(const std::string& args) {
     // not used.
     (void)args;
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || !me || spell_scribe_allowed_ == 0) return;
+    if (!in_zone_before_exit() || !me || spell_scribe_allowed_ == 0) return;
     const game::Spawn* other = me;
     if (auto t = world_.spawns.find(world_.target_id); world_.target_id != 0 && t != world_.spawns.end())
         other = &t->second;
@@ -453,6 +453,7 @@ void GameConnection::offlinemode_command() {
     // (+0x3d4) 771. The time is kept (0xddf8ac; the link death within 15 s exits the client), and with
     // Options/OfflineModeConfirm the question 0x8f (13345, Yes / No, 60 s), else opcode 0x53d3 alone (not in
     // EQEmu's RoF2 table: EQEmu drops it).
+    if (!in_zone_before_exit()) return;
     send_save(0x25);
     const game::Spawn* me = world_.player();
     const bool gm = me && me->gm;
@@ -470,7 +471,7 @@ void GameConnection::offlinemode_command() {
         ask(std::move(c));
         return;
     }
-    if (state_ == ConnectionState::InZone) send_zone(AppPacket(kOpOfflineMode));
+    send_zone(AppPacket(kOpOfflineMode), true, [this] { return in_zone_before_exit(); });
 }
 
 } // namespace hailstone::net

@@ -267,7 +267,9 @@ public:
         if (!host.conn || button != "left") return false;
         auto& c = *host.conn;
         if (id == "IW_Destroy") c.destroy_held(); // CInventoryWnd::DestroyHeld (Fast Item Destroy)
-        else if (id == "IW_Tinting") host.body_tint_open = !host.body_tint_open;
+        else if (id == "IW_Tinting") {
+            if (!c.shrouded() && host.show_window) host.show_window("BodyTintWnd");
+        }
         else if (id == "IW_FacePick") { // CInventoryWnd::WndNotification: CPlayerCustomizationWnd's Activate
             if (host.show_window) host.show_window("PlayerCustomizationWnd");
         }

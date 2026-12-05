@@ -862,7 +862,9 @@ On the merchant's Parcels page (0x698290, `GameConnection::parcel_coin_button`) 
 0x6909a0) and the merchant's item and row are cleared (0x6f2120); any later SelectSlot clears the outline. The
 original puts the answer on the cursor for its SendMoneyWnd. Hailstone (a deliberate difference: no SendMoneyWnd)
 makes it the money picked for sending (`set_parcel_money`, `hs.Parcels()`' sixth value); the coin stays in the
-inventory until Send money (inventory -> trade, then OP_ShopSendParcel), so none is lost or counted twice.
+inventory until Send money (inventory -> trade, then OP_ShopSendParcel). The purse drops as each coin move is
+queued, just as for a bank or trade move. The parcel reply ends the wait, and a refund from the server replaces the
+purse with the returned balance.
 
 ## Marketplace: the shelf after an open
 
@@ -1247,6 +1249,15 @@ Marking an offered item Keep ends the active trader or buyer session; an unprice
 `hs.SetItemsKept` validates a batch, then saves it and bumps the Keep revision once.
 
 ## Bazaar Trader price updates
+
+Begin Trader reports a blocked start in game chat as well as the stock Trader window, so the reason is
+visible when an add-on invokes it with the stock window hidden. A start stays pending only after the
+request has been queued to the zone server. The server still decides whether the listings can go live.
+
+Hailstone: if a decorative surface wins the normal movement floor sweep, Begin Trader can also find a
+visible Trader switch's solid geometry at the grounded player's exact horizontal position. The probe
+reaches 0.125 units below the feet and checks only the two Trader switch types. It leaves the movement
+contact unchanged.
 
 Hailstone: the exact Trader list selection saves prices by serial. Begin Trader sends each priced copy with
 its saved amount. On stock EQEmu, adding a missing serial during Trader mode can list all satchel copies of
@@ -1654,7 +1665,17 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
   including those from an expedition or shared task, and leaving a raid also work. These actions send through the
   current zone until logout and leave the countdown running. On servers that offer exact group and pet vitals,
   their snapshots stay available and refresh through the countdown.
-- At the end the position history goes (when not riding), then OP_Logout.
+- During the countdown the spell book can open, swap, scribe, memorize and forget spells, and load spell sets.
+  Buff controls and personal and guild tribute remain usable, including benefit changes and donations at an already
+  open tribute master. The normal zone frames also keep running. Inventory, open service windows, pet commands,
+  visible Find routes, and the journal and social windows still apply their usual posture, range, and permission checks.
+- The original camp timer is checked by `IsOkToTransact` (@0x51c970), `LootCorpse` (@0x536720), and the
+  poison routines (@0x5202d0, @0x45e185). A new trade, the NPC service right-click path, the Trader window's
+  opening check, an incoming shroudkeeper selection window, and a non-item spell cast still use the transaction
+  rule. A refused shroudkeeper selection window is also cancelled with the server (OP_ShroudSelectCancel, as
+  the 0x2ec3 handler does). An already-open trade can be completed or cancelled.
+- At the end the position history goes (when not riding), then OP_Logout. The client stops new zone actions when
+  logout starts. An unfinished spell memorize does not delay logout.
 - A zone change ends a camp silently. Checked: EnterZone -> ResetClientStateForZone(1) @0x5319f0 clears 0xddf8a0 and
   0xdd2664.
 - The window's close button in game is a /camp desktop (HandleWindowCloseRequest).
@@ -2437,7 +2458,8 @@ Eligible targets are still ordered by distance within the 500-unit range.
   stand, to a point at the spawn's middle, its eyes or its lower body; one clear point is enough. Without the zone's
   collision every NPC counts as seen. Change from the original: the original tests from the player's eye point
   (0x5c5860 through CDisplay 0x490f60); Hailstone tests from the camera that drew the scene (the eyes when no scene
-  has been drawn), so it offers what is visible on screen. In a third-person view it can pick an NPC the camera sees
+  has been drawn), so it offers what is visible on screen. The isometric view skips each sight hit that its cutaway
+  hides, using the same half-cut threshold as mouse picking. In a third-person view it can pick an NPC the camera sees
   but the character does not, and the server may then refuse spells for line of sight. Hailstone option **Tab Target Through Walls
   and Doors** (`tab_target_through_walls`, Options > Display; Gamepad Options > Interface "Target through walls and
   doors") turns the test off. It is stored as hailstone.ini `target.line_of_sight` (true, the test on, by default),

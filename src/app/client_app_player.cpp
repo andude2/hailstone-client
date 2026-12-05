@@ -30,7 +30,7 @@ void ClientApp::update_mouse_look() {
         window_.set_mouse_captured(false);
         return;
     }
-    if (conn_->state() == net::ConnectionState::InZone && conn_->interface_locked()) {
+    if (conn_->in_zone() && conn_->interface_locked()) {
         if (automation_) automation_->world_placement_cancel();
         plate_gesture_.clear();
         mouse_look_.cancel();
@@ -69,7 +69,7 @@ void ClientApp::update_mouse_look() {
         return;
     }
     // __ProcessMouseEvents: dead or knocked out, mouse look ends and only the windows get the mouse.
-    const bool down = conn_->state() == net::ConnectionState::InZone && conn_->player_down();
+    const bool down = conn_->in_zone() && conn_->player_down();
     if (down) {
         plate_gesture_.clear();
         mouse_look_.cancel();

@@ -96,7 +96,7 @@ GameConnection::SlotRightClick GameConnection::right_click_item(const ItemSlot& 
 
 GameConnection::SlotRightClick GameConnection::right_click_item_original(const ItemSlot& slot, KeyFlags keys,
                                                                          std::uint8_t class_id) {
-    if (state_ != ConnectionState::InZone || !profile_) return SlotRightClick::None;
+    if (!in_zone_before_exit() || !profile_) return SlotRightClick::None;
     // Nothing while a request is pending (PendingRequestLog_SendReport(0x4a)).
     if (spells_.pending > 0) {
         log::debug("item right click refused: {} request(s) pending", spells_.pending);
@@ -161,7 +161,7 @@ GameConnection::SlotRightClick GameConnection::right_click_item_original(const I
 
 bool GameConnection::use_item(const ItemSlot& slot) {
     // HandleRButtonUp's common-item path, as Cmd_useitem and PcZoneClient_UsePotionBeltSlot run it too.
-    if (state_ != ConnectionState::InZone || !profile_) return false;
+    if (!in_zone_before_exit() || !profile_) return false;
     const Item* item = inventory_.at(slot);
     if (!item || item->item_class != 0) return false;
     // An item with a click spell that cannot be cast sitting: stand up (the auto-stand option 0xde0d5b), else
@@ -503,7 +503,7 @@ Item* GameConnection::valid_cast_item() {
 // ---------------------------------------------------------------- the item preview
 
 void GameConnection::preview_item(const Item* item) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     item_preview_.open = true; // vtable +0xd8 (1, 1, 1)
     if (!item) { // 0x6ff980(0, 1): the view and its buttons hidden, the label shown
         item_preview_.show = false;
@@ -516,7 +516,7 @@ void GameConnection::preview_item(const Item* item) {
 }
 
 void GameConnection::preview_item_id(std::uint32_t item_id) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (item_id == 0) {
         preview_item(nullptr);
         return;

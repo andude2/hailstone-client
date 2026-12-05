@@ -23,6 +23,7 @@
 #include "assets/zone_flora.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "game/bazaar.h"
 #include "game/coords.h"
 #include "net/game_connection.h"
 
@@ -681,12 +682,15 @@ void WorldObjects::set_brightness(float b) { renderer_->set_brightness(b); }
 void WorldObjects::set_time(double seconds) { renderer_->set_time(seconds); }
 void WorldObjects::set_lighting(const render::SceneLighting& lighting) { renderer_->set_lighting(lighting); }
 
-bool WorldObjects::line_of_sight(const glm::vec3& a, const glm::vec3& b) const {
+bool WorldObjects::line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                                 const std::function<bool(const glm::vec3&)>& ignore_hit) const {
     for (const auto& [id, p] : doors_)
-        if (p.model && p.solid && p.visible && game::blocks(p.collision_shape(), p.transform, p.inverse, p.scale, a, b))
+        if (p.model && p.solid && p.visible &&
+            game::blocks(p.collision_shape(), p.transform, p.inverse, p.scale, a, b, ignore_hit))
             return false; // the line-segment filter (0x100080a0) skips invisible actors
     for (const auto& [id, p] : placed_)
-        if (p.model && p.solid && game::blocks(p.model->shape, p.transform, p.inverse, p.scale, a, b)) return false;
+        if (p.model && p.solid && game::blocks(p.model->shape, p.transform, p.inverse, p.scale, a, b, ignore_hit))
+            return false;
     return true;
 }
 
@@ -765,6 +769,13 @@ void WorldObjects::sweep_floor_switches(game::SphereSweep& sweep, std::vector<Do
         if (p.model && p.floor_switch &&
             game::sweep_sphere(p.collision_shape(), p.transform, p.inverse, p.scale, sweep) && hits)
             hits->push_back({id, p.type, sweep.t});
+}
+
+bool WorldObjects::trader_stall_at(const glm::vec3& feet) const {
+    for (const auto& [id, p] : doors_)
+        if (p.model && p.visible && p.floor_switch &&
+            game::trader_stall_at_feet(p.type, p.collision_shape(), p.inverse, feet)) return true;
+    return false;
 }
 
 void WorldObjects::touch_overlap(game::SphereSweep& sweep, std::vector<DoorHit>& hits) const {

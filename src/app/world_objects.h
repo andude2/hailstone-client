@@ -96,7 +96,8 @@ public:
 
     // Collision with doors and objects (closed doors block, open ones block
     // where they swung to); the same queries as game::CollisionMesh.
-    bool line_of_sight(const glm::vec3& a, const glm::vec3& b) const;
+    bool line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                       const std::function<bool(const glm::vec3&)>& ignore_hit = {}) const;
     std::optional<float> floor_below(const glm::vec3& p, float step_up) const;
     // Drawn doors and placed scenery, including passable parts, at their current transform. Never dropped items,
     // placement ghosts, missiles or creature actors. This does not affect movement collision.
@@ -130,6 +131,7 @@ public:
                       const std::vector<std::uint8_t>* pass = nullptr) const;
     // The floor test's sweep against the doors FloorActorFilter lets through: floor switches only.
     void sweep_floor_switches(game::SphereSweep& sweep, std::vector<DoorHit>* hits = nullptr) const;
+    bool trader_stall_at(const glm::vec3& feet) const;
     // 0x509a00's overlap: a still sphere against the switches that act on touch (invisible ones too) (0x510210).
     void touch_overlap(game::SphereSweep& sweep, std::vector<DoorHit>& hits) const;
 

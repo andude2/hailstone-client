@@ -158,7 +158,7 @@ void GameConnection::marketplace_build() {
 void GameConnection::set_marketplace_open(bool open) {
     auto& m = marketplace_;
     auto& w = m.window;
-    if (open == m.open || state_ != ConnectionState::InZone) return;
+    if (open == m.open || !in_zone_before_exit()) return;
     if (!open) {
         // AboutToHide @0x6d89a0: the list emptied, the details cleared, the preview off. Nothing is sent.
         m.open = false;
@@ -205,7 +205,7 @@ void GameConnection::marketplace_send_preview() {
         ++m.preview.serial;
         return;
     }
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_marketplace_preview_request(id));
     m.preview_pending = true;
 }
@@ -419,7 +419,7 @@ void GameConnection::marketplace_frame(std::int64_t now) {
         m.open = false;
         m.preview.open = false;
     }
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (!m.built) marketplace_build();
     if (!m.open) return;
     if (monster_shrouded()) {

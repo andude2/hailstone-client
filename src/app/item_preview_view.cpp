@@ -265,16 +265,22 @@ void ItemPreviewView::framed_bounds(const assets::CharacterModel& model, const a
 
 void ItemPreviewView::set_subject(std::shared_ptr<const assets::CharacterModel> model,
                                   std::shared_ptr<const assets::CharacterMesh> mesh, float scale, float z_offset,
-                                  bool stand_in) {
+                                  bool stand_in, SubjectUpdate update) {
+    const bool dye = update == SubjectUpdate::ArmorDye;
+    const bool reframe = !dye || model != model_ || scale != scale_ || z_offset != z_offset_ || stand_in != stand_in_;
+    if (model && !mesh) mesh = std::make_shared<assets::CharacterMesh>(model->default_mesh());
+    if (dye_subject_ && mesh_ && mesh_ != mesh) actors_->forget_preview_mesh(*mesh_);
     model_ = std::move(model);
     stand_in_ = stand_in;
+    dye_subject_ = dye;
     mesh_ = std::move(mesh);
-    if (model_ && !mesh_) mesh_ = std::make_shared<assets::CharacterMesh>(model_->default_mesh());
     scale_ = scale;
     z_offset_ = z_offset;
-    time_ = 0.0f;
     emitters_->clear();
-    reset_camera();
+    if (reframe) {
+        time_ = 0.0f;
+        reset_camera();
+    }
 }
 
 bool ItemPreviewView::set_item_subject(std::uint32_t number) {
@@ -322,6 +328,8 @@ bool ItemPreviewView::set_item_subject(std::uint32_t number) {
 }
 
 void ItemPreviewView::clear_subject() {
+    if (dye_subject_ && mesh_) actors_->forget_preview_mesh(*mesh_);
+    dye_subject_ = false;
     model_.reset();
     mesh_.reset();
     emitters_->clear();

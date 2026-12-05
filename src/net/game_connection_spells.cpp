@@ -220,7 +220,7 @@ void GameConnection::update_spells_at(std::int64_t now) {
     passage_of_time(now);
     // Memorizing: CSpellBookWnd::GetSpellMemTicksLeft runs when the book's memorise gauge (EQType 9) is drawn,
     // once a frame while the book is shown (game/mechanics/spell_gems.h).
-    if (spell_book_open_) {
+    if (spell_book_open_ && in_zone_before_exit()) {
         set_mem_frame(); // CSpellBookWnd::OnProcessFrame: a spell set's next gem
         memorize_tick(now);
     }
@@ -228,7 +228,7 @@ void GameConnection::update_spells_at(std::int64_t now) {
     update_usable_gems();
     // Scribing: 92 ticks, 3 per frame at most every 2 ms (GetSpellScribeTicksLeft @0x75e620, the book's EQType 10
     // gauge).
-    if (auto& sc = spells_.scribing; sc && !sc->sent && spell_book_open_) {
+    if (auto& sc = spells_.scribing; sc && !sc->sent && spell_book_open_ && in_zone_before_exit()) {
         if (game::scribe_countdown(*sc, spells_.scribe_last_tick, static_cast<std::uint32_t>(now))) {
             MemorizeSpell req;
             req.slot = static_cast<std::uint32_t>(sc->book_slot);
@@ -558,7 +558,7 @@ private:
 
 void GameConnection::block_buff(bool pet, std::int32_t spell) {
     auto& list = blocked_buffs_[pet ? 1 : 0];
-    if (state_ != ConnectionState::InZone || spell <= 0 || std::find(list.begin(), list.end(), spell) != list.end()) return;
+    if (!in_zone_before_exit() || spell <= 0 || std::find(list.begin(), list.end(), spell) != list.end()) return;
     if (list.size() >= static_cast<std::size_t>(kBlockedBuffSlots)) return;
     BlockedBuffs b;
     b.spells = {spell};
@@ -567,7 +567,7 @@ void GameConnection::block_buff(bool pet, std::int32_t spell) {
 }
 
 void GameConnection::unblock_buff(bool pet, std::int32_t spell) {
-    if (state_ != ConnectionState::InZone || spell <= 0) return;
+    if (!in_zone_before_exit() || spell <= 0) return;
     BlockedBuffs b;
     b.spells = {spell};
     b.pet = pet;
@@ -632,7 +632,7 @@ void GameConnection::remove_newly_blocked(bool pet, std::int32_t spell_id) {
         }
         return;
     }
-    if (pets_.focused == 0) return;
+    if (!in_zone_before_exit() || pets_.focused == 0) return;
     for (const auto& [slot, buff] : pet_buffs_) {
         if (buff.empty() || !same(buff.spell)) continue;
         // Only a beneficial effect, as remove_buff (the server refuses the others).
@@ -654,7 +654,7 @@ void GameConnection::resend_blocked_buffs() {
 
 void GameConnection::memorize_tick(std::int64_t now) {
     auto& m = spells_.memorizing;
-    if (!m || state_ != ConnectionState::InZone) return;
+    if (!m || !in_zone_before_exit()) return;
     namespace gems = game::mechanics::gems;
     gems::MemorizeBook book{m->gem, static_cast<std::int32_t>(m->spell), m->ticks_left};
     gems::MemorizeWorld w;
@@ -1037,7 +1037,7 @@ game::NameInvisibility GameConnection::name_invisibility(const game::Spawn& s, b
 }
 
 void GameConnection::make_me_visible(bool appearance) {
-    if (state_ != ConnectionState::InZone || !invisible()) return;
+    if (!in_zone_before_exit() || !invisible()) return;
     invis_state_ = 0;
     if (auto player = world_.spawns.find(world_.player_id); player != world_.spawns.end()) player->second.invis_rank = 0;
     for (std::int32_t spa : {0xc, 0x1c, 0x1d, 0x13a, 0x13b, 0x13c, 0x5e})
@@ -1065,7 +1065,7 @@ void GameConnection::make_me_visible(bool appearance) {
 }
 
 void GameConnection::stop_cast() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // Cmd_stopcast @0x4e8970: non-bards ask the server and wait for its OP_ManaChange.
     if (!spells_.casting.casting() && spells_.pending == 0) return;
     // EQEmu can stop an already repeating song without acknowledging the request.
@@ -1074,7 +1074,7 @@ void GameConnection::stop_cast() {
 }
 
 void GameConnection::memorize(int book_slot, int gem) {
-    if (state_ != ConnectionState::InZone || book_slot < 0 || book_slot >= game::kSpellBookSize || gem < 0 ||
+    if (!in_zone_before_exit() || book_slot < 0 || book_slot >= game::kSpellBookSize || gem < 0 ||
         gem >= usable_gems())
         return;
     // The book's click handler (@0x75e790) only works sitting (or mounted).
@@ -1097,7 +1097,7 @@ void GameConnection::memorize(int book_slot, int gem) {
 bool GameConnection::can_start_memming(int book_slot) {
     // Nothing pending, hands empty (CCursorAttachment::RemoveAttachment refuses only while an item or money is
     // held), no memorize or scribe under way.
-    if (state_ != ConnectionState::InZone || book_slot < 0 || book_slot >= game::kSpellBookSize || spells_.pending > 0 ||
+    if (!in_zone_before_exit() || book_slot < 0 || book_slot >= game::kSpellBookSize || spells_.pending > 0 ||
         inventory_.cursor() || spells_.memorizing || spells_.scribing)
         return false;
     const std::uint32_t id = spells_.book[static_cast<std::size_t>(book_slot)];
@@ -1119,7 +1119,7 @@ std::uint32_t GameConnection::cursor_scroll_spell() const {
 }
 
 void GameConnection::scribe_cursor(int book_slot) {
-    if (state_ != ConnectionState::InZone || !sitting_or_mounted() || spells_.scribing || spells_.pending > 0) return;
+    if (!in_zone_before_exit() || !sitting_or_mounted() || spells_.scribing || spells_.pending > 0) return;
     const Item* item = inventory_.cursor();
     std::uint32_t id = cursor_scroll_spell();
     const game::SpellData* spell = id ? spell_table_->get(id) : nullptr;
@@ -1147,7 +1147,7 @@ void GameConnection::scribe_cursor(int book_slot) {
 }
 
 void GameConnection::forget_gem(int gem) {
-    if (state_ != ConnectionState::InZone || gem < 0 || gem >= game::kSpellGems) return;
+    if (!in_zone_before_exit() || gem < 0 || gem >= game::kSpellGems) return;
     const std::uint32_t id = spells_.gems[static_cast<std::size_t>(gem)].spell;
     if (id == game::kNoSpell) return;
     if (spells_.memorizing && spells_.memorizing->gem == gem) spells_.memorizing.reset();
@@ -1161,7 +1161,7 @@ void GameConnection::forget_gem(int gem) {
 }
 
 void GameConnection::remove_buff(int slot) {
-    if (state_ != ConnectionState::InZone || slot < 0 || slot >= game::kBuffSlots) return;
+    if (!in_zone_before_exit() || slot < 0 || slot >= game::kBuffSlots) return;
     const auto& b = spells_.buffs[static_cast<std::size_t>(slot)];
     if (b.empty()) return;
     // Detrimental effects cannot be clicked off (the server refuses them too).
@@ -1171,7 +1171,7 @@ void GameConnection::remove_buff(int slot) {
 
 bool GameConnection::remove_pet_buff(std::uint32_t slot) {
     const auto pet = pets_.focused;
-    if (state_ != ConnectionState::InZone || !pet || !world_.spawns.contains(pet)) return false;
+    if (!in_zone_before_exit() || !pet || !world_.spawns.contains(pet)) return false;
     const auto it = std::find_if(pet_buffs_.begin(), pet_buffs_.end(), [slot](const auto& entry) {
         return entry.first == slot;
     });

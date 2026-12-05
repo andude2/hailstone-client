@@ -1,8 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -14,6 +16,7 @@
 #include "assets/pfs.h"
 #include "assets/zone.h"
 #include "game_files.h"
+#include "game/bazaar.h"
 #include "game/collision.h"
 #include "game/doors.h"
 #include "game/targeting.h"
@@ -407,6 +410,31 @@ TEST_CASE("heading helpers follow __FixHeading and __HeadingDiff") {
     CHECK(game::heading_diff(10.0f, 500.0f) == 22.0f);
     CHECK(game::heading_diff(0.0f, 128.0f) == 128.0f);
     CHECK(game::heading_diff(300.0f, 0.0f) == 212.0f);
+}
+
+TEST_CASE("Bazaar Trader stalls use the transformed rug footprint at the player's foot level") {
+    const std::array<glm::vec3, 6> triangles{
+        glm::vec3{-2, -3, 0}, glm::vec3{-2, 3, 0}, glm::vec3{2, 3, 0},
+        glm::vec3{-2, -3, 0}, glm::vec3{2, 3, 0}, glm::vec3{2, -3, 0},
+    };
+    const auto shape = game::ObjectShape::from_hull(triangles);
+    game::Door rug;
+    rug.x = -20.25f;
+    rug.y = -70.75f;
+    rug.z = 0.77f;
+    rug.heading = 128.0f;
+    rug.scale_factor = 900;
+    const auto pose = game::door_transform(rug);
+    const auto inverse = glm::inverse(pose);
+    const glm::vec3 inside = pose * glm::vec4(1.5f, 2.5f, 0.0f, 1.0f);
+    const glm::vec3 outside = pose * glm::vec4(2.02f, 0.0f, 0.0f, 1.0f);
+    CHECK(game::trader_stall_at_feet(153, shape, inverse, inside));
+    CHECK(game::trader_stall_at_feet(155, shape, inverse, inside + glm::vec3(0, 0, 0.098467f)));
+    CHECK_FALSE(game::trader_stall_at_feet(154, shape, inverse, inside));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, outside));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, inside + glm::vec3(0, 0, 0.126f)));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, inside - glm::vec3(0, 0, 0.002f)));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, {inside.x, inside.y, std::numeric_limits<float>::quiet_NaN()}));
 }
 
 TEST_CASE("a spawned door starts as EQSwitch::ResetSwitchState puts it") {

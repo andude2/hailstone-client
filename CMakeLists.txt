@@ -164,6 +164,9 @@ add_library(hailstone_engine STATIC
   src/mq/lua_mq_web.cpp
   src/mq/lua_hailstone.cpp
   src/mq/lua_mq_actors.cpp
+  src/mq/lua_mq_sqlite.cpp
+  src/mq/lua_mq_lfs.cpp
+  src/mq/lua_mq_links.cpp
   src/mq/actor_value.cpp
   src/plugin/native_plugins.cpp
   src/plugin/native_nameplates.cpp
@@ -812,6 +815,16 @@ if(NOT MSVC)
   target_compile_definitions(hailstone_lua PRIVATE $<$<PLATFORM_ID:Linux>:LUA_USE_LINUX> $<$<PLATFORM_ID:Darwin>:LUA_USE_MACOSX>)
 endif()
 target_link_libraries(hailstone_engine PUBLIC hailstone_lua hailstone_web_protocol)
+# lsqlite3 0.9.6 (third_party/lsqlite3, MIT; changed for the scripts' sandbox, see the top of lsqlite3.c), the
+# MQ-style scripts' require('lsqlite3') (src/mq/lua_mq_sqlite.cpp) over SQLite (cmake/Dependencies.cmake): compiled
+# as C, like Lua.
+add_library(hailstone_lsqlite3 STATIC third_party/lsqlite3/lsqlite3.c)
+target_include_directories(hailstone_lsqlite3 PUBLIC third_party/lsqlite3)
+target_compile_definitions(hailstone_lsqlite3 PRIVATE LSQLITE_VERSION="0.9.6")
+target_link_libraries(hailstone_lsqlite3 PUBLIC hailstone_lua hailstone_sqlite)
+set_target_properties(hailstone_lsqlite3 PROPERTIES LINKER_LANGUAGE C)
+target_compile_options(hailstone_lsqlite3 PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
+target_link_libraries(hailstone_engine PUBLIC hailstone_lsqlite3)
 # The actors' mesh (platform/zmq_pubsub.h): libzmq when HAILSTONE_ACTORS_ZMQ is on (cmake/Dependencies.cmake).
 if(HAILSTONE_ACTORS_ZMQ)
   target_link_libraries(hailstone_engine PRIVATE libzmq-static)

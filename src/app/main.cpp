@@ -16,6 +16,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "app/addon_install.h"
 #include "app/client_app.h"
 #include "app/display_flags.h"
 #include "app/frame_bench.h"
@@ -23,6 +24,7 @@
 #include "app/terrain_cache.h"
 #include "app/update_install.h"
 #include "app/updater.h"
+#include "mq/lua_mq.h"
 #include "core/build_info.h"
 #include "app/model_viewer.h"
 #include "app/spell_bolts.h"
@@ -907,6 +909,16 @@ int main(int argc, char** argv) {
         rename_old_window_ids_in(platform::imgui_ini());
         // The folders a player drops plugins, scripts, textures and maps into exist from the first start.
         for (const auto& dir : platform::create_data_dirs()) log::warn("could not create {}", dir.string());
+        // Scripts from before scripts/lua/ (add-ons installed into scripts/<name>/, the player's own) move into it before
+        // the add-on manager or a script reads them, while no other Hailstone installs add-ons. One missed here (the
+        // lock was busy) moves when it is run (mq::ScriptEnv::old_script_dirs).
+        if (!viewer)
+            if (const auto addons_lock = app::lock_addons(platform::data_dir())) {
+                mq::move_old_scripts(platform::scripts_dir());
+                std::error_code ec;
+                const std::filesystem::path shipped = platform::install_dir() / "scripts";
+                if (!std::filesystem::equivalent(shipped, platform::scripts_dir(), ec)) mq::move_old_scripts(shipped);
+            }
         if (opts.game_dir.empty() && viewer) {
             // The viewers have no picker: without --game-dir or EQ_GAME_DIR they read the asset folder the client's
             // picker saved (hailstone.ini assets.path). The client itself chooses in ClientApp (the picker).

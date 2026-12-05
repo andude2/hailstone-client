@@ -1055,7 +1055,7 @@ void GameConnection::update() {
                 handle_zone(*p);
         }
         // CTaskWnd::OnProcessFrame: the task compass mark looked for again once marked (0x76ff70).
-        if (task_compass_dirty_ && state_ == ConnectionState::InZone) update_task_compass();
+        if (task_compass_dirty_ && in_zone_before_exit()) update_task_compass();
         if (zone_session_ && zone_exit_ != ZoneExit::None && zone_session_->state() != SessionState::Disconnected &&
             Clock::now() >= zone_exit_deadline_) {
             if (zone_exit_ == ZoneExit::CampLogout) {
@@ -1114,7 +1114,7 @@ void GameConnection::update() {
     }
     path_tick();
     save_tick();
-    if (state_ == ConnectionState::Camping && camp_started_ != Clock::time_point{} &&
+    if (state_ == ConnectionState::Camping && camp_started_ != Clock::time_point{} && !zone_change_pending_ &&
         (Clock::now() - camp_started_ >= std::chrono::seconds(30) ||
          (fast_camp_ && !camp_client_fast_camp_blocked_ && !client_fast_camp_blocked()))) {
         // DoPassageOfTime ("I have completed camping"): OP_Logout, then up to 3 s for the zone to drop the link.
@@ -1123,9 +1123,9 @@ void GameConnection::update() {
         camp_started_ = {};
         // The local player is the controlled one (not riding): Send_OP_FloatListThing(1) first.
         if (world_.controlled_id == 0 || world_.controlled_id == world_.player_id) send_position_history(true);
-        send_zone(make_empty(Op::Logout));
         zone_exit_ = ZoneExit::CampLogout;
         zone_exit_deadline_ = Clock::now() + kLogoutDropWait;
+        send_zone(make_empty(Op::Logout));
     }
 
     if (zone_change_pending_ && zone_change_retry_at_ != Clock::time_point{} && Clock::now() >= zone_change_retry_at_) {
@@ -1149,12 +1149,13 @@ void GameConnection::update() {
                                       tracking_.next_track, tracking_.auto_update);
         if (f.send_track || (retired_request_finished && tracking_.open)) send_track();
     }
-    if (state_ == ConnectionState::InZone) {
+    if (in_zone_before_exit()) {
+        // The zone is still live during camp. Spell and window frames stop once OP_Logout goes out.
         // No movement reports while a zone change waits for its answer: the original blocks in
         // RequestZoneChangeStatusBlocking @0x52cee0 (from MoveToZone @0x541710) and its main loop does not run, so a
         // retry still finds the crossing position (send_zone_line_position) as the last report.
         if (!zone_change_pending_) send_position(false, position_);
-        update_afk();
+        if (state_ == ConnectionState::InZone) update_afk();
         update_spells();
         update_npc_interactions();
         update_loot();
@@ -1162,6 +1163,8 @@ void GameConnection::update() {
         update_inspect();
         update_doors();
         process_cursor_queue();
+    }
+    if (state_ == ConnectionState::InZone) {
         update_item_job();
         update_crew_trade(now_ms());
         update_tradeskill_batch();
@@ -1477,6 +1480,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         new_zone_.reset();
         spells_.zone_suspends_buffs = false;
         profile_.reset();
+        pending_armor_dye_.reset();
         drunkenness_ = 0;
         invis_state_ = 0;
         zone_points_.clear();
@@ -1937,7 +1941,7 @@ void GameConnection::set_alarm(std::int64_t ms) { alarm_due_ms_ = ms > 0 ? now_m
 
 void GameConnection::send_bug_report(std::uint32_t category, std::uint32_t flags, const std::string& text) {
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || !me || text.empty()) return;
+    if (!in_zone_before_exit() || !me || text.empty()) return;
     BugReport b;
     b.category = category;
     b.reporter = character_;
@@ -1960,20 +1964,20 @@ void GameConnection::send_bug_report(std::uint32_t category, std::uint32_t flags
 }
 
 void GameConnection::lfguild_post_player(const LFGuildPlayer& v) {
-    if (state_ == ConnectionState::InZone) send_zone(encode(v)); // the server answers with the entry
+    if (in_zone_before_exit()) send_zone(encode(v)); // the server answers with the entry
 }
 
 void GameConnection::lfguild_post_guild(const LFGuildGuild& v) {
-    if (state_ == ConnectionState::InZone && guild_.in_guild()) send_zone(encode(v));
+    if (in_zone_before_exit() && guild_.in_guild()) send_zone(encode(v));
 }
 
 void GameConnection::lfguild_search_players(std::uint32_t from_level, std::uint32_t to_level, std::uint32_t min_aa,
                                             std::uint32_t time_zone, std::uint32_t classes) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_lfguild_search_players(from_level, to_level, min_aa, time_zone, classes));
+    if (in_zone_before_exit()) send_zone(encode_lfguild_search_players(from_level, to_level, min_aa, time_zone, classes));
 }
 
 void GameConnection::lfguild_search_guilds(std::uint32_t level, std::uint32_t aa, std::uint32_t time_zone, std::uint32_t class_) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_lfguild_search_guilds(level, aa, time_zone, class_));
+    if (in_zone_before_exit()) send_zone(encode_lfguild_search_guilds(level, aa, time_zone, class_));
 }
 
 void GameConnection::set_pvp_leaderboard_open(bool open) {
@@ -1982,7 +1986,7 @@ void GameConnection::set_pvp_leaderboard_open(bool open) {
 }
 
 void GameConnection::pvp_leaderboard_request(std::uint32_t sort) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_pvp_leaderboard_request(sort));
+    if (in_zone_before_exit()) send_zone(encode_pvp_leaderboard_request(sort));
 }
 
 void GameConnection::set_claims_open(bool open) {
@@ -1991,21 +1995,57 @@ void GameConnection::set_claims_open(bool open) {
 }
 
 void GameConnection::claims_refresh() {
-    if (state_ == ConnectionState::InZone) send_zone(encode_vet_claim(kVetClaimList));
+    if (in_zone_before_exit()) send_zone(encode_vet_claim(kVetClaimList));
 }
 
 void GameConnection::claim_reward(std::uint32_t claim_id) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_vet_claim(claim_id));
+    if (in_zone_before_exit()) send_zone(encode_vet_claim(claim_id));
 }
 
-void GameConnection::dye_armor(const std::array<std::uint32_t, 9>& tints) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_dye(tints));
+std::optional<GameConnection::ArmorDyeSlot> GameConnection::armor_dye_slot(std::size_t slot) const {
+    // The material slot for both bracers is saved through the first wrist slot.
+    constexpr std::array<std::int16_t, game::kSlotFeet + 1> inventory_slots{
+        kSlotHead, kSlotChest, kSlotArms, kSlotWrist1, kSlotHands, kSlotLegs, kSlotFeet};
+    if (slot >= inventory_slots.size() || !profile_ || slot >= profile_->equipment_tint.size())
+        return std::nullopt;
+    const auto* item = inventory_.at(ItemSlot::possessions(inventory_slots[slot]));
+    if (!item) return std::nullopt;
+    return ArmorDyeSlot{item, profile_->equipment_tint[slot] & 0xffffffu};
+}
+
+bool GameConnection::armor_dye_pending() const {
+    return pending_armor_dye_ && session_now_ms() < pending_armor_dye_->expires_ms;
+}
+
+bool GameConnection::dye_armor(const ArmorDye& colors) {
+    if (!in_zone_before_exit() || !profile_ || profile_->equipment_tint.size() < colors.size() ||
+        armor_dye_pending()) return false;
+
+    // The request includes every saved tint. Visible tints can include the colors of the worn items themselves.
+    std::array<std::uint32_t, 9> tints{};
+    std::copy_n(profile_->equipment_tint.begin(), std::min(tints.size(), profile_->equipment_tint.size()), tints.begin());
+    ArmorDye changes;
+    std::uint32_t needed = 0;
+    for (std::size_t slot = 0; slot < colors.size(); ++slot) {
+        if (!colors[slot]) continue;
+        const auto worn = armor_dye_slot(slot);
+        if (!worn || *colors[slot] == worn->saved_rgb) continue;
+        tints[slot] = 0xff000000u | *colors[slot];
+        changes[slot] = tints[slot];
+        ++needed;
+    }
+    if (needed == 0 || needed > prismatic_dye_count() || !send_zone(encode_dye(tints))) return false;
+
+    // A refusal can end the request without a reply. Already accepted slots still get their wear changes.
+    constexpr std::int64_t kDyeReplyWaitMs = 5000;
+    pending_armor_dye_ = PendingArmorDye{changes, session_now_ms() + kDyeReplyWaitMs};
+    return true;
 }
 
 std::uint32_t GameConnection::prismatic_dye_count() const {
     std::uint32_t n = 0;
     for (const auto& [key, item] : inventory_.items()) {
-        if (key.first != kInvPossessions) continue;
+        if (key.first != kInvPossessions || key.second < kSlotGeneral1 || key.second > kSlotGeneral10) continue;
         if (item.id == kPrismaticDye) n += item.stackable() ? item.stack_count : 1;
         for (const auto& b : item.contents)
             if (b.item.id == kPrismaticDye) n += b.item.stackable() ? b.item.stack_count : 1;
@@ -2015,11 +2055,11 @@ std::uint32_t GameConnection::prismatic_dye_count() const {
 
 void GameConnection::remove_aura(std::uint32_t spawn_id) {
     // EQEmu removes the aura and echoes the packet, which takes it off the list.
-    if (state_ == ConnectionState::InZone) send_zone(encode(AuraUpdate{kAuraRemove, 0, spawn_id, 0, {}}));
+    if (in_zone_before_exit()) send_zone(encode(AuraUpdate{kAuraRemove, 0, spawn_id, 0, {}}));
 }
 
 void GameConnection::aggro_lock_toggle() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     std::uint32_t lock = aggro_.lock_id ? 0 : world_.target_id;
     if (!lock && !aggro_.lock_id) return;
     send_zone(encode_aggro_lock(lock)); // the server answers with OP_AggroMeterTargetInfo
@@ -2257,6 +2297,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     if (handle_guild_banner(op, p)) return;
     switch (op) {
     case Op::PlayerProfile:
+        pending_armor_dye_.reset();
         profile_ = decode_player_profile(p);
         if (profile_) drunkenness_ = static_cast<std::int32_t>(std::min(profile_->intoxication, 200u));
         if (profile_) {
@@ -2550,6 +2591,26 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (it != world_.spawns.end())
                 game::apply_wear_change(it->second.appearance, w->slot, w->armor.material, w->armor.hero_forge_model,
                                         w->tint, w->armor.unknown1, w->armor.elite_material, w->armor.material2);
+            // A matching self wear change confirms this slot even if the server later refuses another slot.
+            if (w->spawn_id == world_.player_id && pending_armor_dye_ && profile_ &&
+                w->slot < pending_armor_dye_->colors.size() && w->slot < profile_->equipment_tint.size() &&
+                pending_armor_dye_->colors[w->slot] == w->tint) {
+                profile_->equipment_tint[w->slot] = w->tint;
+                pending_armor_dye_->colors[w->slot].reset();
+                if (std::ranges::none_of(pending_armor_dye_->colors, [](const auto& color) { return color.has_value(); }))
+                    pending_armor_dye_.reset();
+            }
+        }
+        break;
+    case Op::Dye:
+        // The empty OP_Dye reply. EQEmu's Client::DyeArmor sends it only after every changed slot was dyed (it returns
+        // without it when the vials run out), and its wear changes can be dropped as unchanged
+        // (Mob::SendWearChange's dedup key folds the colour to (rgb * 17) & 0xff), so this confirms what is left.
+        if (pending_armor_dye_ && profile_) {
+            for (std::size_t slot = 0; slot < pending_armor_dye_->colors.size(); ++slot)
+                if (const auto color = pending_armor_dye_->colors[slot]; color && slot < profile_->equipment_tint.size())
+                    profile_->equipment_tint[slot] = *color;
+            pending_armor_dye_.reset();
         }
         break;
     case Op::Illusion:
@@ -3425,7 +3486,7 @@ void GameConnection::send_position(bool force, glm::vec3 position, bool reliable
 }
 
 void GameConnection::acquire_eye_control() {
-    if (state_ != ConnectionState::InZone || pstatus_.dead || own_effect_with(67) < 0) return;
+    if (!in_zone_before_exit() || pstatus_.dead || own_effect_with(67) < 0) return;
     if (!game::take_eye_control(world_, game::find_eye_summon(world_))) return;
     // SetViewActor @0x48f030 acknowledges the remote view with its ID (0 restores the local view). Stock EQEmu
     // ignores this message, but it is still part of the original client's view transition.
@@ -3522,7 +3583,7 @@ void GameConnection::start_zone_change(const ZoneChange& request) {
 }
 
 bool GameConnection::request_zone_change(std::uint16_t zone_id, std::uint16_t instance_id, const glm::vec3& target) {
-    if (state_ != ConnectionState::InZone || zone_change_pending_ || !zone_session_) return false;
+    if (!in_zone_before_exit() || zone_change_pending_ || !zone_session_) return false;
     // The server picks the zone point nearest to the last reported position,
     // so report where we are first (DoTeleportB sends OP_ClientUpdate first).
     send_zone_line_position(position_);
@@ -3549,6 +3610,7 @@ void GameConnection::simulate_link_loss() {
 
 void GameConnection::disconnect() {
     close_server_management();
+    pending_armor_dye_.reset();
     group_vitals_offered_ = false;
     clear_group_vitals();
     close_evolving_transfer();
@@ -3605,7 +3667,7 @@ void GameConnection::set_target(std::uint32_t spawn_id) {
 }
 
 bool GameConnection::request_target_of_target() {
-    if (state_ != ConnectionState::InZone || !world_.target_id || !target_of_target_ ||
+    if (!in_zone_before_exit() || !world_.target_id || !target_of_target_ ||
         !world_.spawns.contains(target_of_target_)) return false;
     // RoF2's path: CGaugeWnd's left-button-up @0x66f920 (the target-of-target gauge, EQType 27) calls
     // Send_OP_TargetCommand_00761690, whose case 0x1b (@0x761827) asks the server whether this spawn can be targeted.
@@ -3644,7 +3706,7 @@ void GameConnection::set_auto_attack(bool on) {
     }
     auto_attack_ = on;
     if (!on) attack_held_for_xtarget_ = false;
-    if (on == sent_auto_attack_ || state_ != ConnectionState::InZone) return;
+    if (on == sent_auto_attack_ || !in_zone_before_exit()) return;
     // DoPassageOfTime sends both whenever __Attack differs from the last sent value.
     send_zone(encode_auto_attack(false, on));
     send_zone(encode_auto_attack(true, on));
@@ -3662,7 +3724,7 @@ void GameConnection::set_auto_fire(bool on) {
     if (attack_locked_) auto_attack_ = auto_fire_ = false; // 0xddf70c clears both flags (+0x83f92 as a word)
     if (changed) system(auto_fire_ ? 278 : 279, {}, 0xd); // Auto fire on. / Auto fire off.
     // DoPassageOfTime sends OP_AutoFire (and the attack pair) when the flags differ from the last sent copies.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (auto_fire_ != sent_auto_fire_) {
         send_zone(encode_auto_fire(auto_fire_));
         sent_auto_fire_ = auto_fire_;
@@ -3672,7 +3734,7 @@ void GameConnection::set_auto_fire(bool on) {
 
 void GameConnection::autofire_command() {
     // cmd_autofire @0x4fb9b0.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (!world_.target_id) {
         system(12697, {}, 0x12f); // You must first click on the being you wish to attack!
         return;
@@ -3714,7 +3776,7 @@ bool GameConnection::allowed_to_attack(std::uint32_t target, std::int32_t spell)
 }
 
 bool GameConnection::toggle_auto_attack() {
-    if (state_ != ConnectionState::InZone || pstatus_.dead) return false;
+    if (!in_zone_before_exit() || pstatus_.dead) return false;
     auto say = [&](std::uint32_t id) { chat(ChatEvent::Kind::System, strings_.format(id, {})); };
     // __ExecuteCmd case 10 (AUTOPRIM).
     if (pstatus_.stand_state == 100) {
@@ -3734,7 +3796,7 @@ bool GameConnection::toggle_auto_attack() {
 void GameConnection::attack_command(const std::string& args) {
     // Cmd_attack @0x4e8c70: "off" stops, "on" or a toggle while not attacking
     // starts (not on ourselves), a toggle while attacking stops. No message.
-    if (state_ != ConnectionState::InZone || pstatus_.dead) return;
+    if (!in_zone_before_exit() || pstatus_.dead) return;
     // With auto fire on, both stop.
     if (auto_fire_) {
         set_auto_attack(false);
@@ -3758,7 +3820,7 @@ void GameConnection::consider() {
 }
 
 void GameConnection::consider(std::uint32_t spawn_id) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto it = world_.spawns.find(spawn_id);
     // Cmd_consider @0x4df830 prints its lines with dsp_chat_2 (colour 0x111, the default). With no target it is
     // 13063 "Consider whom?"; 12240 "Consider who?" is the reply handler's (CEverQuest::Consider @0x5239a0).

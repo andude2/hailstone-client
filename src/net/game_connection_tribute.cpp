@@ -146,6 +146,7 @@ std::int64_t GameConnection::Tribute::time_left(std::int64_t now) const {
 }
 
 bool GameConnection::open_tribute_master(std::uint32_t npc_id) {
+    // RightClickedOnPlayer's admission check @0x51c970 refuses to open a new NPC window while camping.
     if (state_ != ConnectionState::InZone || pstatus_.dead) return false;
     auto it = world_.spawns.find(npc_id);
     const game::Spawn* me = world_.player();
@@ -167,19 +168,20 @@ bool GameConnection::open_tribute_master(std::uint32_t npc_id) {
 }
 
 void GameConnection::tribute_describe(std::uint32_t tribute_id) {
-    if (state_ != ConnectionState::InZone || tribute_id == kTributeNone || tribute_.descriptions.contains(tribute_id)) return;
+    if (!in_zone_before_exit() || tribute_id == kTributeNone || tribute_.descriptions.contains(tribute_id)) return;
     send_zone(encode_select_tribute(world_.player_id, tribute_id));
 }
 
 void GameConnection::tribute_change(const TributeSettings& settings) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     TributeSettings s = settings;
     s.master_id = tribute_.master_id;
     send_zone(encode(s));
 }
 
 void GameConnection::tribute_toggle(bool on) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_tribute_toggle(on));
+    // CTributeBenefitWnd @0x784bc2 (personal) and @0x784d55 (guild) send while the camp timer runs.
+    if (in_zone_before_exit()) send_zone(encode_tribute_toggle(on));
 }
 
 std::optional<std::uint64_t> GameConnection::tribute_cursor_value(bool guild) const {
@@ -194,7 +196,7 @@ std::optional<std::uint64_t> GameConnection::tribute_cursor_value(bool guild) co
 
 bool GameConnection::tribute_donate_cursor() {
     const Item* held = inventory_.cursor();
-    if (state_ != ConnectionState::InZone || !tribute_.master_id || !held) return false;
+    if (!in_zone_before_exit() || !tribute_.master_id || !held) return false;
     if (refuse_kept(held, "donate")) return false;
     if (!begin_tribute_donation(false, *held, tribute_.master_id)) return false;
     TributeItem t;
@@ -206,7 +208,7 @@ bool GameConnection::tribute_donate_cursor() {
 }
 
 bool GameConnection::tribute_donate_platinum(std::uint32_t platinum) {
-    if (state_ != ConnectionState::InZone || !tribute_.master_id || platinum == 0) return false;
+    if (!in_zone_before_exit() || !tribute_.master_id || platinum == 0) return false;
     TributeMoney t;
     t.platinum = platinum;
     t.master_id = tribute_.master_id;
@@ -230,12 +232,12 @@ std::int64_t GameConnection::GuildTribute::time_left(std::int64_t now) const {
 }
 
 void GameConnection::guild_tribute_describe(std::uint32_t tribute_id, std::uint32_t tier) {
-    if (state_ != ConnectionState::InZone || tribute_id == kTributeNone || guild_tribute_.descriptions.contains(tribute_id)) return;
+    if (!in_zone_before_exit() || tribute_id == kTributeNone || guild_tribute_.descriptions.contains(tribute_id)) return;
     send_zone(encode_guild_select_tribute(tribute_id, tier));
 }
 
 bool GameConnection::can_change_guild_tribute() const {
-    return state_ == ConnectionState::InZone && guild_.in_guild() &&
+    return in_zone_before_exit() && guild_.in_guild() &&
            (!guild_tribute_.active_known || !guild_tribute_.active.guild_id ||
             guild_tribute_.active.guild_id == guild_.guild_id) &&
            has_guild_permission(game::kGuildPermTributeBenefits);
@@ -254,25 +256,25 @@ void GameConnection::guild_tribute_toggle(bool on) {
 }
 
 void GameConnection::guild_tribute_opt(bool in) {
-    if (state_ == ConnectionState::InZone && guild_.in_guild()) send_zone(encode_guild_tribute_opt(guild_.guild_id, in, character_));
+    if (in_zone_before_exit() && guild_.in_guild()) send_zone(encode_guild_tribute_opt(guild_.guild_id, in, character_));
 }
 
 void GameConnection::guild_tribute_opt_out(const std::string& member) {
     // WndNotification on TributeOptOutButton: Send_OP_GuildOptInOut(the selected member's name, 0).
-    if (state_ == ConnectionState::InZone && guild_.in_guild() && !member.empty() &&
+    if (in_zone_before_exit() && guild_.in_guild() && !member.empty() &&
         (iequals(member, character_) || has_guild_permission(game::kGuildPermTributeOthers)))
         send_zone(encode_guild_tribute_opt(guild_.guild_id, false, member));
 }
 
 void GameConnection::guild_trophy_opt_out(const std::string& member) {
     // TrophyTributeOptOutButton: Send_OP_GuildTrophyOptInOut(name, 0); EQEmu does not know the opcode.
-    if (state_ == ConnectionState::InZone && guild_.in_guild() && !member.empty())
+    if (in_zone_before_exit() && guild_.in_guild() && !member.empty())
         send_zone(encode_guild_trophy_opt(guild_.guild_id, false, member));
 }
 
 bool GameConnection::guild_tribute_donate_cursor() {
     const Item* held = inventory_.cursor();
-    if (state_ != ConnectionState::InZone || !guild_tribute_.master_id || !held) return false;
+    if (!in_zone_before_exit() || !guild_tribute_.master_id || !held) return false;
     if (refuse_kept(held, "donate")) return false;
     if (!begin_tribute_donation(true, *held, guild_tribute_.master_id)) return false;
     send_zone(encode_guild_donate_item(ItemSlot::possessions(kSlotCursor), donation_count(*held),
@@ -281,7 +283,7 @@ bool GameConnection::guild_tribute_donate_cursor() {
 }
 
 bool GameConnection::guild_tribute_donate_platinum(std::uint32_t platinum) {
-    if (state_ != ConnectionState::InZone || !guild_tribute_.master_id || platinum == 0) return false;
+    if (!in_zone_before_exit() || !guild_tribute_.master_id || platinum == 0) return false;
     // Send_OP_GuildTributeDonatePlat @0x483e80 sends only while carried platinum (PcProfile+0x33b8) covers the
     // amount, then sets CTributeMasterWnd+0x2d8, which greys Donate (UpdateDonateButton @0x785f40) until the reply
     // (@0x483cd0) clears it; guild_platinum_pending() is that flag, and the window greys its button by it.

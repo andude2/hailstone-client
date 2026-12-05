@@ -238,6 +238,15 @@ void ActorRenderer::retire_model(GpuModel& g) {
     });
 }
 
+void ActorRenderer::forget_preview_mesh(const assets::CharacterMesh& mesh) {
+    if (scene_) return;
+    if (auto it = models_.find(&mesh); it != models_.end()) {
+        retire_model(it->second);
+        models_.erase(it);
+        stats_.models = models_.size();
+    }
+}
+
 ActorRenderer::Kept::~Kept() {
     if (!vk || (models.empty() && textures.empty())) return;
     vk->wait_idle();

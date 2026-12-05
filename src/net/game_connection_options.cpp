@@ -259,7 +259,7 @@ void GameConnection::netstats_command() {
     // Cmd_netstats @0x4e6a70: the game connection's statistics (UdpConnection::GetStats): the stat request round
     // trips (net/session.h; the master ping is the last one here, docs/unknowns.md), the reliable channel's round
     // trip, and the delivered shares from the counts of the server's last stat reply (1 before one came).
-    auto stats = state_ == ConnectionState::InZone ? zone_session_stats() : world_session_stats();
+    auto stats = in_zone() ? zone_session_stats() : world_session_stats();
     game::NetStats n;
     if (stats) {
         n.master = stats->ping_last;

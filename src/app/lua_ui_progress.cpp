@@ -1451,7 +1451,7 @@ public:
                                                        set.tributes[static_cast<std::size_t>(active_sel_)] != net::kTributeNone;
         // UpdateDonateButton @0x785f40: greyed while a donation waits for its reply (+0x2d8; the guild platinum one).
         else if (id == "TMW_DonateButton")
-            out.enabled = !(g && host.conn->guild_platinum_pending()) &&
+            out.enabled = host.conn->in_zone_before_exit() && !(g && host.conn->guild_platinum_pending()) &&
                           (host.conn->inventory().cursor() != nullptr || platinum_ > 0);
         else if (id == "TMW_SelectedItem") {
             const net::Item* held = host.conn->inventory().cursor();
@@ -1579,7 +1579,7 @@ public:
 private:
     static bool guild(UiHost& host) { return host.conn && host.conn->guild_tribute().master_id != 0; }
     static bool can_edit(UiHost& host) {
-        return host.conn && (!guild(host) || host.conn->can_change_guild_tribute());
+        return host.conn && host.conn->in_zone_before_exit() && (!guild(host) || host.conn->can_change_guild_tribute());
     }
     static int slots(UiHost& host) { return guild(host) ? net::kGuildTributeSlots : net::kTributeSlots; }
     static const std::map<std::uint32_t, net::TributeAbility>& abilities(UiHost& host) {
@@ -1659,14 +1659,16 @@ public:
         if (!host.conn) return;
         const auto& t = host.conn->tribute();
         const auto& g = host.conn->guild_tribute();
-        bool in_guild = host.conn->guild().in_guild();
-        if (id == "ActivateButton") out.text = t.settings.active ? "Deactivate" : "Activate";
-        else if (id == "Description") out.text = stml_escape(tribute_description(t.descriptions, described_));
+        const bool can_act = host.conn->in_zone_before_exit();
+        if (id == "ActivateButton") {
+            out.text = t.settings.active ? "Deactivate" : "Activate";
+            out.enabled = can_act;
+        } else if (id == "Description") out.text = stml_escape(tribute_description(t.descriptions, described_));
         else if (id == "GuildDescription") out.text = stml_escape(tribute_description(g.descriptions, guild_described_));
         else if (id == "GuildStatusLabel") out.text = g.opted_in.value_or(false) ? "Yes" : "No";
         else if (id == "OptOutButton") {
             out.text = g.opted_in.value_or(false) ? "Opt Out" : "Opt In";
-            out.enabled = in_guild;
+            out.enabled = can_act && host.conn->guild().in_guild();
         } else if (id == "GuildActivateButton") {
             out.text = g.active.enabled ? "Deactivate" : "Activate";
             out.enabled = host.conn->can_change_guild_tribute();

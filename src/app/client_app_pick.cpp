@@ -18,7 +18,7 @@ SpawnPickSource ClientApp::spawn_pick_source(std::uint32_t id, const game::Spawn
 
 bool ClientApp::plate_input_blocked(bool ignore_right_button) const {
     return !ui_.visible() || !window_.focused() || !conn_ || screen_ != Screen::InGame || !player_ready_ || zone_settling() ||
-           conn_->state() != net::ConnectionState::InZone || conn_->interface_locked() || conn_->player_down() ||
+           !conn_->in_zone_before_exit() || conn_->interface_locked() || conn_->player_down() ||
            conn_->player_status().stand_state == net::kStandFreeze || conn_->placement().active() ||
            conn_->inventory().cursor() || conn_->held_coin() || ui_host_.cursor_button || ui_host_.cursor_spell ||
            ui_.wants_mouse() || mouse_look_.active || (!ignore_right_button && window_.input().right_button) ||

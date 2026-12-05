@@ -215,7 +215,7 @@ void GameConnection::send_command(const std::string& typed) {
             return;
         if (relay_control_action(DriveAction{.kind = DriveActionKind::Command, .text = line})) return;
     }
-    if (!zone_session_ || line.empty()) return;
+    if (!zone_session_ || line.empty() || (state_ == ConnectionState::Camping && !in_zone_before_exit())) return;
     // InterpretCmd @0x51fce0: with the interface locked (/safelock) only /safelock gets through.
     if (interface_locked() && !game::locked_line_allowed(line, fmt_eq(strings_, 14193))) return system(game::kStrInterfaceLocked);
     // A command's Restriction asks for me->IsGm(): the player spawn's GM flag (PlayerBase +0x25c, vtable +0xdc),
@@ -1201,7 +1201,7 @@ void GameConnection::change_chat_filter(int filter, std::int32_t value) {
 void GameConnection::send_server_filter() {
     // Send_OP_SetServerFilter (SetServerFilter_Struct, RoF2: 35 x u32): eqclient.ini [Defaults] ServerFilter (0 or 1,
     // else 0), then each filter's setting as eqclient.ini keeps it (EQEmu's FilterGuildChat is 1, FilterNone 0).
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     IniFile ini;
     if (auto path = game_.find("eqclient.ini")) ini.load(*path);
     int server_filter = ini.get_int("Defaults", "ServerFilter", 0);
@@ -1860,7 +1860,7 @@ void GameConnection::set_raid_target(const std::string& name) {
 
 void GameConnection::raid_delegate_ability(std::uint32_t ability, const std::string& member) {
     // Send_OP_RaidDelegateAbility @0x55e5b0: no member prints 0x222c (colour 0xd).
-    if (state_ != ConnectionState::InZone || (ability != 3 && ability != 4)) return;
+    if (!in_zone_before_exit() || (ability != 3 && ability != 4)) return;
     if (interface_locked()) return system(game::kStrInterfaceLocked, {}, game::kLockedColor);
     if (member.empty()) return system(0x222c, {}, 0xd);
     // A window or hot button may have been enabled before leadership, ranks or membership changed.
@@ -2221,7 +2221,7 @@ void GameConnection::transfer_chat_server(GameConnection& from, GameConnection& 
 }
 
 void GameConnection::update_chat_server() {
-    if (chat_server_info_ && state_ == ConnectionState::InZone) {
+    if (chat_server_info_ && in_zone_before_exit()) {
         // CEverQuest::ChatServerConnect @0x5135b0 keeps a connection to the same server and name.
         ChatServerInfo info = *chat_server_info_;
         // The dev stack may name a host this machine cannot reach (a

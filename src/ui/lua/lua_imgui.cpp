@@ -169,7 +169,7 @@ struct Floor {
 	ImDrawList* clipList = nullptr;
 	ImDrawList* trackedClipList = nullptr;
 	std::size_t begun = 0, tabItems = 0, popupRecords = 0;
-	int tables = 0, tabs = 0, combos = 0, wraps = 0, clips = 0;
+	int tables = 0, tabs = 0, combos = 0, wraps = 0, itemWidths = 0, clips = 0;
 	int trackedClipFrame = -1, trackedClipDepth = 0, foregroundFrame = -1;
 	float fontScale = 1;
 	bool preserveParent = false;
@@ -785,8 +785,9 @@ int ProgressBar(lua_State *L) {
 	return 0;
 }
 int CollapsingHeader(lua_State *L) { return Ret(L, ImGui::CollapsingHeader(S(L, 1), I(L, 2))); }
-int TreeNode(lua_State *L) { return Ret(L, ImGui::TreeNode(S(L, 1))); }
-int TreeNodeEx(lua_State *L) { return Ret(L, ImGui::TreeNodeEx(S(L, 1), I(L, 2, 0))); }
+// open = ui.TreeNode(label [, flags])   -- flags ui.TreeNodeFlags (DefaultOpen, SpanFullWidth, ...)
+int TreeNode(lua_State *L) { return Ret(L, ImGui::TreeNodeEx(S(L, 1), I(L, 2, 0))); }
+// ui.SetNextItemOpen(open [, cond]) -- cond ui.Cond, a single one (Always when absent or not one)
 int SetNextItemOpen(lua_State *L) {
 	int cond = I(L, 2, ImGuiCond_Always);
 	if (cond <= 0 || (cond & (cond - 1)) != 0 || cond > ImGuiCond_Appearing) cond = ImGuiCond_Always;
@@ -862,6 +863,15 @@ int PopID(lua_State *) {
 	return 0;
 }
 int SetNextItemWidth(lua_State *L) { ImGui::SetNextItemWidth(F(L, 1)); return 0; }
+// ui.PushItemWidth(w) ... ui.PopItemWidth(): the width of the items between (> 0 pixels, < 0 from the right edge).
+// A pop below what the code drawing into a window found there is ignored, and what it left is popped after it.
+int PushItemWidth(lua_State *L) { ImGui::PushItemWidth(F(L, 1)); return 0; }
+int PopItemWidth(lua_State *) {
+	if (GImGui->CurrentWindow && GImGui->CurrentWindow->DC.ItemWidthStack.Size > (FloorWindow() ? g_floors.back().itemWidths : 0)) {
+		ImGui::PopItemWidth();
+	}
+	return 0;
+}
 // w, h = ui.GetContentRegionAvail()
 int GetContentRegionAvail(lua_State *L) {
 	ImVec2 v = ImGui::GetContentRegionAvail();
@@ -1065,8 +1075,10 @@ int TableSetupColumn(lua_State *L) {
 	const int flags = I(L, 2) & ~ImGuiTableColumnFlags_StatusMask_;
 	const float width = F(L, 3);
 	ImGuiTable *table = GImGui->CurrentTable;
+	// (4th argument: the column's user id, which ui.TableSortSpecs gives back.)
+	const auto user_id = static_cast<ImGuiID>(I(L, 4, 0));
 	if (TableLayoutOpen() && table->DeclColumnsCount < table->ColumnsCount) {
-		ImGui::TableSetupColumn(label, flags, width);
+		ImGui::TableSetupColumn(label, flags, width, user_id);
 	}
 	return 0;
 }
@@ -1112,6 +1124,42 @@ int TableGetSortSpecs(lua_State *L) {
 	lua_pushboolean(L, specs->Specs[0].SortDirection != ImGuiSortDirection_Descending);
 	return 2;
 }
+// dirty, specs = ui.TableSortSpecs()   -- after the headers of a Sortable table: whether the sort changed since it was
+// last marked clean, and each sorted column {ColumnIndex (0-based), ColumnUserID, SortOrder, SortDirection
+// (ui.SortDirection)}; nothing outside a table. Unlike TableGetSortSpecs it leaves the change flag as it is
+// (ui.TableSetSortSpecsDirty clears it), as MQ's ImGuiTableSortSpecs does.
+int TableSortSpecs(lua_State *L) {
+	if (!GImGui->CurrentTable) {
+		return 0;
+	}
+	ImGuiTableSortSpecs *specs = ImGui::TableGetSortSpecs();
+	if (!specs) {
+		return 0;
+	}
+	lua_pushboolean(L, specs->SpecsDirty);
+	lua_createtable(L, specs->SpecsCount, 0);
+	for (int i = 0; i < specs->SpecsCount; ++i) {
+		const ImGuiTableColumnSortSpecs &spec = specs->Specs[i];
+		lua_createtable(L, 0, 4);
+		lua_pushinteger(L, spec.ColumnIndex);
+		lua_setfield(L, -2, "ColumnIndex");
+		lua_pushinteger(L, static_cast<lua_Integer>(spec.ColumnUserID));
+		lua_setfield(L, -2, "ColumnUserID");
+		lua_pushinteger(L, spec.SortOrder);
+		lua_setfield(L, -2, "SortOrder");
+		lua_pushinteger(L, spec.SortDirection);
+		lua_setfield(L, -2, "SortDirection");
+		lua_rawseti(L, -2, i + 1);
+	}
+	return 2;
+}
+// ui.TableSetSortSpecsDirty(dirty)   -- marks the current table's sort as handled (false) or changed (true).
+int TableSetSortSpecsDirty(lua_State *L) {
+	if (GImGui->CurrentTable) {
+		if (ImGuiTableSortSpecs *specs = ImGui::TableGetSortSpecs()) specs->SpecsDirty = B(L, 1);
+	}
+	return 0;
+}
 
 // --- tabs ---
 int BeginTabBar(lua_State *L) { return Ret(L, ImGui::BeginTabBar(S(L, 1), I(L, 2))); }
@@ -1149,6 +1197,20 @@ int EndTooltip(lua_State *) {
 int SetTooltip(lua_State *L) { ImGui::SetTooltip("%s", S(L, 1)); return 0; }
 int OpenPopup(lua_State *L) { ImGui::OpenPopup(S(L, 1)); return 0; }
 int BeginPopup(lua_State *L) { return Ret(L, RememberPopup(ImGui::BeginPopup(S(L, 1)), PopupKind::Popup)); }
+// visible[, open] = ui.BeginPopupModal(name [, open [, flags]]) ... ui.EndPopup()   -- a modal popup (opened with
+// ui.OpenPopup): it dims and blocks the other windows. With `open` it has a close button, and gives back whether it
+// is still open.
+int BeginPopupModal(lua_State *L) {
+	const int flags = I(L, 3, 0);
+	if (lua_isnoneornil(L, 2)) {
+		return Ret(L, RememberPopup(ImGui::BeginPopupModal(S(L, 1), nullptr, flags), PopupKind::Popup));
+	}
+	bool open = B(L, 2);
+	const bool visible = RememberPopup(ImGui::BeginPopupModal(S(L, 1), &open, flags), PopupKind::Popup);
+	lua_pushboolean(L, visible);
+	lua_pushboolean(L, open);
+	return 2;
+}
 int BeginPopupContextItem(lua_State *L) { return Ret(L, RememberPopup(ImGui::BeginPopupContextItem(lua_isnoneornil(L, 1) ? nullptr : S(L, 1)), PopupKind::Popup)); }
 // open = ui.BeginPopupContextWindow([id])   -- right-click on the window where no item (button, slot) is
 int BeginPopupContextWindow(lua_State *L) {
@@ -1430,6 +1492,16 @@ int GetItemRect(lua_State *L) {
 	return 4;
 }
 int GetStyleAlpha(lua_State *L) { lua_pushnumber(L, ImGui::GetStyle().Alpha); return 1; }
+// r, g, b, a = ui.GetStyleColor(col)   -- a style colour (ui.Col) as it is now, pushes included; nothing for no colour.
+int GetStyleColor(lua_State *L) {
+	const int idx = I(L, 1);
+	if (idx < 0 || idx >= ImGuiCol_COUNT) {
+		return 0;
+	}
+	const ImVec4 &c = ImGui::GetStyle().Colors[idx];
+	lua_pushnumber(L, c.x); lua_pushnumber(L, c.y); lua_pushnumber(L, c.z); lua_pushnumber(L, c.w);
+	return 4;
+}
 // ui.DrawRect(x0, y0, x1, y1, r, g, b, a [, rounding [, thickness]])  ui.DrawRectFilled(... same, no thickness)
 // ui.Foreground(on)   -- the Draw* functions draw above every window (ImGui's foreground list) until turned off;
 // reset each frame
@@ -1574,6 +1646,7 @@ std::size_t windows_begun(bool preserve_parent) {
 		floor.combos = GImGui->BeginComboDepth;
 		if (floor.window) {
 			floor.wraps = floor.window->DC.TextWrapPosStack.Size;
+			floor.itemWidths = floor.window->DC.ItemWidthStack.Size;
 			floor.clipList = floor.window->DrawList;
 			floor.clips = floor.clipList->_ClipRectStack.Size;
 		}
@@ -1602,6 +1675,7 @@ void end_script_windows(std::size_t depth) {
 		const Floor& floor = g_floors.back();
 		if (floor.clipList) while (floor.clipList->_ClipRectStack.Size > floor.clips) floor.clipList->PopClipRect();
 		if (floor.window) while (floor.window->DC.TextWrapPosStack.Size > floor.wraps) ImGui::PopTextWrapPos();
+		if (floor.window) while (floor.window->DC.ItemWidthStack.Size > floor.itemWidths) ImGui::PopItemWidth();
 		if (g_tabItems.size() > floor.tabItems) g_tabItems.resize(floor.tabItems);
 		if (g_popups.size() > floor.popupRecords) g_popups.resize(floor.popupRecords);
 		if (GImGui->BeginComboDepth > floor.combos) GImGui->BeginComboDepth = floor.combos;
@@ -1735,7 +1809,7 @@ void register_ui_api(lua_State *L) {
 		{"ColorButton", ColorButton}, {"ColorPicker3", ColorPicker3}, {"ColorEdit3", ColorEdit3},
 		{"InputText", InputText}, {"InputTextWithHint", InputTextWithHint}, {"InputTextMultiline", InputTextMultiline}, {"InputInt", InputInt}, {"CodeEditor", CodeEditor}, {"SetClipboardText", SetClipboardText}, {"GetClipboardText", GetClipboardText}, {"SetKeyboardFocusHere", SetKeyboardFocusHere}, {"SetNavCursorVisible", SetNavCursorVisible}, {"BeginCombo", BeginCombo}, {"EndCombo", EndCombo},
 		{"SetItemDefaultFocus", SetItemDefaultFocus}, {"IsItemDeactivatedAfterEdit", IsItemDeactivatedAfterEdit}, {"ProgressBar", ProgressBar}, {"CollapsingHeader", CollapsingHeader},
-		{"TreeNode", TreeNode}, {"TreeNodeEx", TreeNodeEx}, {"SetNextItemOpen", SetNextItemOpen}, {"TreePop", TreePop},
+		{"TreeNode", TreeNode}, {"SetNextItemOpen", SetNextItemOpen}, {"TreePop", TreePop}, {"PushItemWidth", PushItemWidth}, {"PopItemWidth", PopItemWidth},
 		{"Image", Image}, {"ImageButton", ImageButton},
 		{"SameLine", SameLine}, {"PushTextWrapPos", PushTextWrapPos}, {"PopTextWrapPos", PopTextWrapPos}, {"NewLine", NewLine}, {"Separator", Separator}, {"Spacing", Spacing},
 		{"Dummy", Dummy}, {"Indent", Indent}, {"Unindent", Unindent}, {"BeginGroup", BeginGroup},
@@ -1747,9 +1821,10 @@ void register_ui_api(lua_State *L) {
 		{"BeginTable", BeginTable}, {"EndTable", EndTable}, {"TableNextRow", TableNextRow},
 		{"TableNextColumn", TableNextColumn}, {"TableSetColumnIndex", TableSetColumnIndex}, {"TableSetBgColor", TableSetBgColor}, {"TableGetHoveredColumn", TableGetHoveredColumn}, {"BeginDisabled", BeginDisabled}, {"EndDisabled", EndDisabled}, {"TableSetupColumn", TableSetupColumn}, {"TableHeadersRow", TableHeadersRow}, {"TableHeadersRowClicked", TableHeadersRowClicked},
 		{"TableSetupScrollFreeze", TableSetupScrollFreeze}, {"TableGetSortSpecs", TableGetSortSpecs},
+		{"TableSortSpecs", TableSortSpecs}, {"TableSetSortSpecsDirty", TableSetSortSpecsDirty},
 		{"BeginTabBar", BeginTabBar}, {"EndTabBar", EndTabBar}, {"BeginTabItem", BeginTabItem}, {"EndTabItem", EndTabItem},
 		{"BeginTooltip", BeginTooltip}, {"EndTooltip", EndTooltip}, {"SetTooltip", SetTooltip},
-		{"OpenPopup", OpenPopup}, {"BeginPopup", BeginPopup}, {"BeginPopupContextItem", BeginPopupContextItem},
+		{"OpenPopup", OpenPopup}, {"BeginPopup", BeginPopup}, {"BeginPopupModal", BeginPopupModal}, {"BeginPopupContextItem", BeginPopupContextItem},
 		{"BeginPopupContextWindow", BeginPopupContextWindow}, {"EndPopup", EndPopup}, {"BeginMenu", BeginMenu}, {"EndMenu", EndMenu}, {"CloseCurrentPopup", CloseCurrentPopup}, {"MenuItem", MenuItem}, {"SetNextWindowFocus", SetNextWindowFocus}, {"SetNextItemAllowOverlap", SetNextItemAllowOverlap},
 		{"IsItemHovered", IsItemHovered}, {"IsItemClicked", IsItemClicked}, {"IsItemActive", IsItemActive}, {"IsItemDisabled", IsItemDisabled}, {"IsWindowHovered", IsWindowHovered},
 		{"IsMouseDoubleClicked", IsMouseDoubleClicked}, {"IsMouseClicked", IsMouseClicked}, {"IsMouseReleased", IsMouseReleased}, {"IsMouseDown", IsMouseDown}, {"IsMouseDragging", IsMouseDragging}, {"IsMouseHoveringRect", IsMouseHoveringRect}, {"GetTime", GetTime}, {"GetFrameCount", GetFrameCount}, {"GetItemID", GetItemID}, {"IsKeyDown", IsKeyDown}, {"IsKeyPressed", IsKeyPressed}, {"CaptureKeyboard", CaptureKeyboard}, {"GetIO", GetIO},
@@ -1758,7 +1833,7 @@ void register_ui_api(lua_State *L) {
 		{"AcceptDragDropPayload", AcceptDragDropPayload}, {"EndDragDropTarget", EndDragDropTarget},
 		{"PushStyleColor", PushStyleColor}, {"PopStyleColor", PopStyleColor}, {"PushStyleVar", PushStyleVar},
 		{"PushStyleColors", PushStyleColors}, {"PushStyleVars", PushStyleVars},
-		{"PopStyleVar", PopStyleVar}, {"GetItemRect", GetItemRect}, {"GetStyleAlpha", GetStyleAlpha}, {"DrawRect", DrawRect}, {"DrawRectGradient", DrawRectGradient},
+		{"PopStyleVar", PopStyleVar}, {"GetItemRect", GetItemRect}, {"GetStyleAlpha", GetStyleAlpha}, {"GetStyleColor", GetStyleColor}, {"DrawRect", DrawRect}, {"DrawRectGradient", DrawRectGradient},
 		{"DrawLine", DrawLine}, {"DrawCircleFilled", DrawCircleFilled}, {"DrawCircle", DrawCircle},
 		{"DrawTriangleFilled", DrawTriangleFilled},
 		{"DrawRectFilled", DrawRectFilled}, {"DrawText", DrawText}, {"DrawImage", DrawImage}, {"GetCursorScreenPos", GetCursorScreenPos},

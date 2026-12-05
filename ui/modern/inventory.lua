@@ -63,6 +63,7 @@ local bodyW, bodyH = W, BODY_H
 
 local page = "character" -- character, stats, bandolier, currency
 local FACE_PICK = { tooltip = "Change Appearance" }
+local DYE = { tooltip = "Dye equipped armor" }
 -- the game's tab box pages (it fills some only while shown); the Bandolier page is Hailstone's, the game's Character
 -- page stays up behind it
 local GAME_PAGE = { character = 0, stats = 1, bandolier = 0, currency = 4 }
@@ -564,7 +565,8 @@ local function body(x, y, w, h, s)
   local bx = x + w - bw
   local faceSize = 28 * s
   local faceX, faceY = bx - faceSize - 12 * s, y + 8 * s
-  local nameW = faceX - x - 8 * s
+  local dyeX = faceX - 52 * s
+  local nameW = dyeX - x - 8 * s
   local name = label(1)
   local last = label(73)
   if last ~= "" then name = name .. " " .. last end
@@ -575,6 +577,9 @@ local function body(x, y, w, h, s)
   local shroud = API.windows.Text(WINDOW, "ShroudModeLabel") or ""
   if shroud ~= "" then sub = sub .. "  ·  " .. shroud end
   T.Text(x, y + th + 2 * s, T.Fit(sub, nameW, T.font.small), C.muted, T.font.small)
+  if T.Button("##IW_Tinting", dyeX, faceY, faceX - 6 * s, faceY + faceSize, s, "Dye", DYE) then
+    API.windows.ClickChild(WINDOW, "IW_Tinting", "left")
+  end
   if T.Button("##IW_FacePick", faceX, faceY, faceX + faceSize, faceY + faceSize, s, nil, FACE_PICK) then
     API.windows.ClickChild(WINDOW, "IW_FacePick", "left")
   end

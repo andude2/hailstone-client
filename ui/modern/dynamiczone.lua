@@ -89,7 +89,8 @@ local function drawWindow(x, y, w, h, s)
     W.List(WINDOW, "DZ_TimerList", 0, 0, {
       sortable = true,
       filter = needle ~= "" and function(_, texts)
-        return ((texts[1] or "") .. " " .. (texts[2] or "")):lower():find(needle, 1, true) ~= nil
+        -- the expedition's and the event's names (the first column is the time left)
+        return ((texts[2] or "") .. " " .. (texts[3] or "")):lower():find(needle, 1, true) ~= nil
       end or nil,
       filterKey = needle,
     })

@@ -830,6 +830,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Bazaar.** `player`
   - A failed purchase is recognised by EQEmu's echo (trader id and already-sold 0xffffffff). Not tried live.
   - The trader stall check uses the movement's `pTouchingSwitch` (the floor switch under the player, `game/mechanics/touching_switch.h`).
+    When a static floor or decorative mat stops that sweep first, Begin Trader also checks the live stall model's
+    solid surface directly under the grounded player's feet. This fallback accepts only the two Trader switch types
+    and a surface within 0.125 units below the feet. Bastion's overlapping Bazaar mats measured up to 0.099 units
+    above the stall rug in the asset probe. Nearby platforms measured more than a unit higher.
   - The NMS server's `bazaar` porch stalls (open types 153 and 155) lie outside the zone's geometry; only its FRUGS302
     rugs (type 155) inside the hall work. Elsewhere Begin Trader refuses (6743), as the original would.
   - Hide Traders and Hide Buyers hide spawns from drawing, names, mouse picks and the PC / NPC target keys (0x5c58c0's
@@ -1377,6 +1381,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## UI
 
+- **The Expedition window's lockout time text.** `player` (DynamicZoneWnd's DZ_TimerList, first column).
+  - Now: `1d 1h 0m`, `1h 0m`, `5m 10s` or `Expired` (app/lua_ui_adventure.cpp `dz_time_left`). Scripts read it as
+    text (lazbis: `${Window[DynamicZoneWnd/DZ_TimerList].List[row,1]}`).
+  - Settle: the original's format for that column (the DynamicZoneWnd's timer list fill).
 - **Character INI duplicates and trailing spaces in `/import`.** `trace` (docs/layout.md "Character settings
   import").
   - Now: a key written twice in a section takes its last value (as Hailstone's `IniFile` does), and a social command
@@ -1608,6 +1616,12 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   (AltAdvManager::GetAAById with the player's level), which is not decoded. Now: the player's owned rank when they have
   one (the rank they cast), else the first rank the AA table holds. Settle: GetAAById's use of the level argument.
 
+- **`lfs.currentdir()` and lfs's file times** `player` (docs/plugins.md "Databases and files").
+  - Unknown: what MacroQuest's `lfs.currentdir()` answers in a script (the process's working folder, which is not
+    checked), and whether scripts rely on `access` and `change` differing from `modification`.
+  - Now: `currentdir` is `mq.luaDir` (nothing else could be read from it); `access` and `change` are the modification
+    time, as `std::filesystem` keeps only that.
+  - Settle: `print(lfs.currentdir())` in a MacroQuest script, and the scripts that read the times.
 - **The first zone-in's `.cfg` files against `InGame.cfg`.** `player` (docs/autoexec.md) At a world entry Hailstone
   runs `InGame`, `<server>_<character>` and `<Class>` before the first zone's `<zone>.cfg` and `zoned.cfg`. MacroQuest
   loads the first set when its game state turns to "in game" and the second at the end of a zone-in, only while in

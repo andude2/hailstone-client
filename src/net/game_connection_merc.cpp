@@ -76,7 +76,7 @@ struct GameConnection::MercLink : game::MercHooks {
 };
 
 void GameConnection::with_merc(const std::function<void(game::MercManager&, game::MercHooks&)>& fn) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     MercLink link(*this);
     fn(merc_, link);
 }

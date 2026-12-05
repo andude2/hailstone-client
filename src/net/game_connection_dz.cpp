@@ -39,36 +39,36 @@ std::vector<glm::vec3> GameConnection::compass_points() const {
 }
 
 void GameConnection::dz_add_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_add_player(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_add_player(name));
 }
 
 void GameConnection::dz_remove_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_remove_player(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_remove_player(name));
 }
 
 void GameConnection::dz_make_leader(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_make_leader(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_make_leader(name));
 }
 
 void GameConnection::dz_swap_player(const std::string& add, const std::string& remove) {
-    if (state_ == ConnectionState::InZone && !add.empty() && !remove.empty()) send_zone(encode_dz_swap_player(add, remove));
+    if (in_zone_before_exit() && !add.empty() && !remove.empty()) send_zone(encode_dz_swap_player(add, remove));
 }
 
 void GameConnection::dz_quit() {
-    if (state_ == ConnectionState::InZone && expedition_.info.assigned) send_zone(encode_dz_quit());
+    if (in_zone_before_exit() && expedition_.info.assigned) send_zone(encode_dz_quit());
 }
 
 void GameConnection::dz_list_timers() {
-    if (state_ == ConnectionState::InZone) send_zone(encode_dz_list_timers());
+    if (in_zone_before_exit()) send_zone(encode_dz_list_timers());
 }
 
 void GameConnection::dz_player_list() {
-    if (state_ == ConnectionState::InZone && expedition_.info.assigned) send_zone(encode_dz_player_list());
+    if (in_zone_before_exit() && expedition_.info.assigned) send_zone(encode_dz_player_list());
 }
 
 void GameConnection::dz_choose_zone(int index) {
     auto& c = expedition_.choices;
-    if (index >= 0 && index < static_cast<int>(c.size()) && state_ == ConnectionState::InZone)
+    if (index >= 0 && index < static_cast<int>(c.size()) && in_zone_before_exit())
         send_zone(encode_dz_choose_zone_reply(c[static_cast<std::size_t>(index)]));
     c.clear();
 }
@@ -77,7 +77,7 @@ void GameConnection::answer_dz_invite(bool accept) {
     if (!expedition_.invite) return;
     DzInvite inv = std::move(*expedition_.invite);
     expedition_.invite.reset();
-    if (state_ == ConnectionState::InZone) send_zone(encode_dz_invite_response(inv, accept));
+    if (in_zone_before_exit()) send_zone(encode_dz_invite_response(inv, accept));
 }
 
 void GameConnection::handle_dz(Op op, const AppPacket& p) {
@@ -96,6 +96,7 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
         }
         break;
     case Op::DzExpeditionInvite:
+        if (zone_exit_ != ZoneExit::None) break;
         if (auto v = decode_dz_invite(p)) {
             if (e.invite) send_zone(encode_dz_invite_response(*e.invite, false)); // a newer one replaces it
             std::string text = v->inviter + " invites you to join the expedition " + v->expedition; // this client's line
@@ -153,7 +154,7 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
 // ---------------------------------------------------------------- commands
 
 bool GameConnection::dz_command(std::string_view h, const std::string& args) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     std::string_view rest = args;
     if (h == "Cmd_dzhelp") {
         // Cmd_dzhelp @0x4ec890: seven help lines.

@@ -174,7 +174,7 @@ void GameConnection::answer_name_change(const Confirmation& c, bool yes) {
     // ConfirmationDialog_HandleResponse 0x7c / 0x8c / 0x8d: the window's request pending (0x6fb130(1)), then
     // {new name[64], the character's name[64], i32 0} as OP_GMNameChange, OP_ChangePetName or 0x36db; the
     // character's rename also prints 5973.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     int kind = c.id == kConfirmNameChange ? kNameCharacter : c.id == kConfirmPetNameChange ? kNamePet : kNameMerc;
     name_change_[static_cast<std::size_t>(kind)].pending = true;
     ByteWriter w;

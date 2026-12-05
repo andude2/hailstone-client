@@ -152,6 +152,41 @@ std::vector<net::AppPacket> requests(const test::Rig& rig, net::Op op) {
 
 } // namespace
 
+TEST_CASE("adventure: an open recruiter and the adventure stats stay usable while camping") {
+    auto ext = std::make_shared<Solo>();
+    ext->on = true;
+    auto options = test::quick_options();
+    options.plugins = ext;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    mock_recruiter(rig);
+    rig.conn.camp();
+    REQUIRE(rig.conn.state() == net::ConnectionState::Camping);
+    CHECK_FALSE(rig.conn.open_adventure_recruiter(77)); // starting an NPC interaction is blocked
+    CHECK(rig.conn.adventure_request_ready());
+    rig.conn.adventure_request(2, 3);
+    rig.conn.set_adventure_stats_open(true);
+    rig.conn.set_adventure_leaderboard_open(true);
+    REQUIRE(rig.until([&] {
+        return requests(rig, net::Op::AdventureRequest).size() == 1 &&
+               requests(rig, net::Op::AdventureStatsRequest).size() == 1 &&
+               requests(rig, net::Op::AdventureLeaderboardRequest).size() == 1;
+    }));
+    rig.server.zone.send_reliable(adventure_text(net::Op::AdventureDetails, "Locate the scout."));
+    REQUIRE(rig.until([&] { return !rig.conn.adventure().offer.empty(); }));
+    rig.conn.adventure_answer(true);
+    REQUIRE(rig.until([&] { return requests(rig, net::Op::LDoNButton).size() == 1; }));
+    net::AdventureData active;
+    active.assigned = true;
+    active.text = "Timed objective";
+    active.time_left = 600;
+    rig.server.zone.send_reliable(net::encode(active));
+    REQUIRE(rig.until([&] { return rig.conn.adventure_leave_ready(); }));
+    rig.conn.adventure_leave();
+    REQUIRE(rig.until([&] { return requests(rig, net::Op::LeaveAdventure).size() == 1; }));
+    CHECK(rig.server.logouts == 0);
+}
+
 TEST_CASE("adventure: mock server receives requests and one-byte accept and decline") {
     test::ScratchDir files("adventure_wire_flow");
     auto ext = std::make_shared<Solo>();

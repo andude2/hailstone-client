@@ -1559,11 +1559,12 @@ int ItemPreview(lua_State* L) {
 }
 
 // texture = hs.ItemPreviewImage(w, h [, view])   -- the preview's 3D view for this frame at w x h pixels (draw it
-// with ui.DrawImage / ui.Image, u and v 0..1), nil while there is nothing to show; view "marketplace" is the
-// marketplace window's preview, anything else the object preview window's
+// with ui.DrawImage / ui.Image, u and v 0..1), nil while there is nothing to show. Use "marketplace" for the
+// marketplace preview, "armor_dye" for the draft on the local character, or omit the view for the object preview.
 int preview_view(lua_State* L, int arg) {
-    const char* v = luaL_optstring(L, arg, "");
-    return std::string_view(v) == "marketplace" ? 1 : 0;
+    const std::string_view view = luaL_optstring(L, arg, "");
+    if (view == "armor_dye") return UiHost::kArmorDyePreviewView;
+    return view == "marketplace" ? 1 : 0;
 }
 
 int ItemPreviewImage(lua_State* L) {

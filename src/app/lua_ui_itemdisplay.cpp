@@ -358,7 +358,7 @@ public:
         if (id == "Hailstone_EvolvingFinalResult") {
             const auto* it = item(host);
             out.shown = it && game::evolving_final_result(*it).has_value();
-            out.enabled = host.conn && host.conn->state() == net::ConnectionState::InZone && *out.shown;
+            out.enabled = host.conn && host.conn->in_zone_before_exit() && *out.shown;
             out.text = host.conn->strings().format(6194, {});
             return;
         }
