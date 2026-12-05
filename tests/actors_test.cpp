@@ -684,9 +684,69 @@ TEST_CASE("Crew actors: codecs roundtrip and reject truncated or oversized frame
     CHECK(decoded_items[0].stats[2].value == doctest::Approx(0.75));
     CHECK_FALSE(app::decode_crew_inventory_payload(std::span<const std::byte>(i_bytes).first(i_bytes.size() - 1), ch,
                                                    srv, prof, rev, decoded_items));
+
+    app::CrewStatus status;
+    status.valid = true;
+    status.zone_id = 202;
+    status.zone_instance = 3;
+    status.zone = "Plane of Knowledge";
+    status.class_id = 2;
+    status.level = 65;
+    status.hp = 123456;
+    status.max_hp = 200000;
+    status.mana = 4000;
+    status.max_mana = 9000;
+    status.endurance = 80;
+    status.max_endurance = 100;
+    status.x = 1.5f;
+    status.y = -20.25f;
+    status.z = 3.0f;
+    status.sitting = true;
+    status.in_combat = true;
+    status.nav_active = true;
+    status.casting_spell = 200;
+    status.casting_name = "Minor Healing";
+    status.target_name = "a rat";
+    status.nav_goal = "the bank";
+    status.pet_id = 77;
+    status.pet_name = "Goner";
+    status.pet_hp_pct = 42;
+
+    const auto s_bytes = app::encode_crew_status_payload("Alpha", "Project", "proj", 9, status);
+    app::CrewStatus decoded_status;
+    REQUIRE(app::decode_crew_status_payload(s_bytes, ch, srv, prof, rev, decoded_status));
+    CHECK(rev == 9);
+    CHECK(decoded_status == status);
+    CHECK_FALSE(app::decode_crew_status_payload(std::span<const std::byte>(s_bytes).first(s_bytes.size() - 1), ch, srv,
+                                                prof, rev, decoded_status));
+
+    app::CrewBuff buff;
+    buff.slot = 3;
+    buff.spell = 3001;
+    buff.tics = -1;
+    buff.hits = 5;
+    buff.detrimental = true;
+    buff.name = "Test Mesmerize";
+    buff.caster = "Beta";
+    app::CrewBuff pet_buff;
+    pet_buff.slot = 0;
+    pet_buff.spell = 11;
+    pet_buff.tics = 270;
+    pet_buff.name = "Holy Armor";
+
+    const auto b_bytes = app::encode_crew_buffs_payload("Alpha", "Project", "proj", 6, {buff}, {pet_buff});
+    std::vector<app::CrewBuff> decoded_buffs, decoded_pet_buffs;
+    REQUIRE(app::decode_crew_buffs_payload(b_bytes, ch, srv, prof, rev, decoded_buffs, decoded_pet_buffs));
+    CHECK(rev == 6);
+    REQUIRE(decoded_buffs.size() == 1);
+    CHECK(decoded_buffs[0] == buff);
+    REQUIRE(decoded_pet_buffs.size() == 1);
+    CHECK(decoded_pet_buffs[0] == pet_buff);
+    CHECK_FALSE(app::decode_crew_buffs_payload(std::span<const std::byte>(b_bytes).first(b_bytes.size() - 1), ch, srv,
+                                               prof, rev, decoded_buffs, decoded_pet_buffs));
 }
 
-TEST_CASE("Crew actors: syncs tasks and inventory between clients, recovers late joiners, and routes trades") {
+TEST_CASE("Crew actors: syncs tasks, inventory, status and buffs between clients, recovers late joiners, and routes trades") {
     Hub hub;
     Loop *la = nullptr, *lb = nullptr, *lc = nullptr;
     auto ba = bus_on(hub, &la, "Alpha");
@@ -751,6 +811,13 @@ TEST_CASE("Crew actors: syncs tasks and inventory between clients, recovers late
         }
     };
 
+    {
+        auto& beta_buff = Access::spells(*wb.conn).buffs[1];
+        beta_buff.spell = 3001; // Test Mesmerize: detrimental in the test spell table
+        beta_buff.tics = 8;
+        beta_buff.caster_name = "an enchanter";
+    }
+
     pump(t0);
     auto a_tasks = crew_a.tasks_for("Alpha", "Project", "proj");
     REQUIRE(a_tasks.size() == 1);
@@ -762,6 +829,35 @@ TEST_CASE("Crew actors: syncs tasks and inventory between clients, recovers late
     REQUIRE(a_inv.size() == 1);
     CHECK(std::any_of(a_inv[0].rows.begin(), a_inv[0].rows.end(),
                       [](const app::CrewInventoryItem& row) { return row.name == "Beta Blade"; }));
+
+    // The peer table's status and buffs arrive the same way (the test world's own vitals and buffs).
+    auto a_status = crew_a.status_for("Alpha", "Project", "proj");
+    REQUIRE(a_status.size() == 1);
+    CHECK(a_status[0].name == "Beta");
+    REQUIRE(a_status[0].status.valid);
+    CHECK(a_status[0].status.hp == 750);
+    CHECK(a_status[0].status.max_hp == 1000);
+    CHECK(a_status[0].status.mana == 300);
+    CHECK(a_status[0].status.level == 50);
+    CHECK_FALSE(a_status[0].status.target_name.empty());
+
+    auto a_buffs = crew_a.buffs_for("Alpha", "Project", "proj");
+    REQUIRE(a_buffs.size() == 1);
+    REQUIRE(a_buffs[0].buffs.size() == 3);
+    CHECK(a_buffs[0].buffs[0].name == "Holy Armor");
+    CHECK_FALSE(a_buffs[0].buffs[0].detrimental);
+    CHECK(a_buffs[0].buffs[1].name == "Test Mesmerize");
+    CHECK(a_buffs[0].buffs[1].detrimental);
+    CHECK(a_buffs[0].buffs[1].caster == "an enchanter");
+    CHECK(a_buffs[0].buffs[2].slot == 3);
+
+    // A vitals change follows on the throttled rebuild, without any task or inventory revision moving.
+    Access::status(*wb.conn).hp = 250;
+    pump(t0 + std::chrono::seconds(1));
+    auto a_status2 = crew_a.status_for("Alpha", "Project", "proj");
+    REQUIRE(a_status2.size() == 1);
+    CHECK(a_status2[0].status.hp == 250);
+    CHECK(a_status2[0].revision > a_status[0].revision);
 
     // Parked swap view: viewing "Beta" on Alpha's host includes Alpha as a crew peer while filtering out Beta.
     auto parked_tasks = crew_a.tasks_for("Beta", "Project", "proj");

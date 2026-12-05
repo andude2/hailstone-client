@@ -1,8 +1,9 @@
 #pragma once
 
-// Native crew task, inventory, and trade-request coordination over net::actors::Bus (docs/plugins.md "Actors").
-// Both hailstone and hailstone_headless run this inside app::Automation whenever actors.network is enabled, so
-// connected clients on this machine share live journals and worn/carried inventories without extra plugins or scripts.
+// Native crew task, inventory, status/buffs and trade-request coordination over net::actors::Bus
+// (docs/plugins.md "Actors"). Both hailstone and hailstone_headless run this inside app::Automation whenever
+// actors.network is enabled, so connected clients on this machine share live journals, worn/carried
+// inventories and the Crew window's peer status and buffs without extra plugins or scripts.
 
 #include <chrono>
 #include <cstdint>
@@ -113,6 +114,66 @@ struct CrewInventoryPeer {
     std::vector<CrewInventoryItem> rows;
 };
 
+// One occupied buff/song slot as the Crew window's buff matrix shows it. `tics` is the publisher's own
+// BuffSlot count (6 s a tic, negative for a permanent buff); the name and detrimental flag are resolved
+// against the publisher's spell table so a viewer needs no spell of its own loaded.
+struct CrewBuff {
+    std::uint16_t slot = 0; // game::kLongBuffSlots..+kShortBuffSlots-1 are songs, the last slot the discipline
+    std::uint32_t spell = 0;
+    std::int32_t tics = 0;
+    std::uint32_t hits = 0; // counters left (BuffSlot::num_hits)
+    bool detrimental = false;
+    std::string name;
+    std::string caster;
+    bool operator==(const CrewBuff&) const = default;
+};
+
+// A character's live status as the Crew window's peer table shows it: vitals, where it is, what it is
+// doing; only the owning client knows most of it (the server does not broadcast it to other clients).
+struct CrewStatus {
+    bool valid = false; // false: no snapshot from this peer yet
+    std::uint16_t zone_id = 0;
+    std::uint16_t zone_instance = 0;
+    std::string zone;
+    std::uint8_t class_id = 0;
+    std::uint8_t level = 0;
+    std::int64_t hp = 0, max_hp = 0; // GameConnection::own_hp (item HP included)
+    std::uint32_t mana = 0, max_mana = 0;
+    std::uint32_t endurance = 0, max_endurance = 0;
+    float x = 0, y = 0, z = 0; // the player spawn's position, for the viewer's distance in the same zone
+    bool dead = false;
+    bool sitting = false;
+    bool invisible = false;
+    bool in_combat = false;
+    bool auto_attack = false;
+    bool moving = false;
+    bool nav_active = false;
+    bool nav_stuck = false;
+    std::uint32_t casting_spell = 0; // 0: not casting
+    std::string casting_name;
+    std::string target_name;
+    std::string nav_goal;
+    std::uint32_t pet_id = 0;
+    std::string pet_name;
+    std::int32_t pet_hp_pct = -1; // -1: no pet, or its HP is not known
+    bool operator==(const CrewStatus&) const = default;
+};
+
+struct CrewStatusPeer {
+    std::string key;  // lowercase character name
+    std::string name; // display character name
+    std::uint32_t revision = 0; // 0 (and status.valid false) when live on the mesh without a snapshot yet
+    CrewStatus status;
+};
+
+struct CrewBuffPeer {
+    std::string key;  // lowercase character name
+    std::string name; // display character name
+    std::uint32_t revision = 0; // 0 when peer is live on the mesh without a snapshot yet
+    std::vector<CrewBuff> buffs;     // the character's own buffs and songs
+    std::vector<CrewBuff> pet_buffs; // its focused pet's
+};
+
 // Binary wire codecs for the "hs:crew" actor mailbox (bounds-checked with core::ByteReader).
 std::vector<std::byte> encode_crew_tasks_payload(std::string_view character, std::string_view server,
                                                  std::string_view server_profile, std::uint32_t revision,
@@ -126,6 +187,20 @@ std::vector<std::byte> encode_crew_inventory_payload(std::string_view character,
 bool decode_crew_inventory_payload(std::span<const std::byte> data, std::string& character, std::string& server,
                                    std::string& server_profile, std::uint32_t& revision,
                                    std::vector<CrewInventoryItem>& rows);
+
+std::vector<std::byte> encode_crew_status_payload(std::string_view character, std::string_view server,
+                                                  std::string_view server_profile, std::uint32_t revision,
+                                                  const CrewStatus& status);
+bool decode_crew_status_payload(std::span<const std::byte> data, std::string& character, std::string& server,
+                                std::string& server_profile, std::uint32_t& revision, CrewStatus& status);
+
+std::vector<std::byte> encode_crew_buffs_payload(std::string_view character, std::string_view server,
+                                                 std::string_view server_profile, std::uint32_t revision,
+                                                 const std::vector<CrewBuff>& buffs,
+                                                 const std::vector<CrewBuff>& pet_buffs);
+bool decode_crew_buffs_payload(std::span<const std::byte> data, std::string& character, std::string& server,
+                               std::string& server_profile, std::uint32_t& revision, std::vector<CrewBuff>& buffs,
+                               std::vector<CrewBuff>& pet_buffs);
 
 class CrewActors {
 public:
@@ -150,6 +225,8 @@ public:
     bool supported() const;
     std::uint32_t tasks_revision() const { return ui_tasks_rev_; }
     std::uint32_t inventory_revision() const { return ui_inventory_rev_; }
+    std::uint32_t status_revision() const { return ui_status_rev_; }
+    std::uint32_t buffs_revision() const { return ui_buffs_rev_; }
 
     // Crew snapshots visible to the currently viewed character (filtering out `self_character` and matching server).
     // Note: when viewing a headless character while another character is parked on this host, the parked character
@@ -158,6 +235,10 @@ public:
                                         std::string_view server_profile) const;
     std::vector<CrewInventoryPeer> inventory_for(std::string_view self_character, std::string_view server,
                                                  std::string_view server_profile) const;
+    std::vector<CrewStatusPeer> status_for(std::string_view self_character, std::string_view server,
+                                           std::string_view server_profile) const;
+    std::vector<CrewBuffPeer> buffs_for(std::string_view self_character, std::string_view server,
+                                        std::string_view server_profile) const;
 
     // Asks `owner` (locally if `owner` matches the Automation connection, else via the mesh) to trade `(slot, sub)`
     // with `item_id` to `target`.
@@ -174,8 +255,14 @@ private:
         std::uint64_t raw_inv_rev = 0;
         std::uint32_t tasks_rev = 0;
         std::uint32_t inv_rev = 0;
+        std::uint32_t status_rev = 0;
+        std::uint32_t buffs_rev = 0;
         std::vector<CrewTask> tasks;
         std::vector<CrewInventoryItem> inventory;
+        CrewStatus status;
+        std::vector<CrewBuff> buffs;
+        std::vector<CrewBuff> pet_buffs;
+        std::chrono::steady_clock::time_point last_hud_snapshot{}; // status/buffs rebuild throttle
     };
 
     struct PeerState {
@@ -186,12 +273,19 @@ private:
         std::string server_profile;
         std::uint32_t announced_tasks_rev = 0;
         std::uint32_t announced_inv_rev = 0;
+        std::uint32_t announced_status_rev = 0;
+        std::uint32_t announced_buffs_rev = 0;
         std::uint32_t have_tasks_rev = 0;
         std::uint32_t have_inv_rev = 0;
+        std::uint32_t have_status_rev = 0;
+        std::uint32_t have_buffs_rev = 0;
         std::chrono::steady_clock::time_point last_digest_sent{};
         std::chrono::steady_clock::time_point last_request_sent{};
         std::vector<CrewTask> tasks;
         std::vector<CrewInventoryItem> inventory;
+        CrewStatus status;
+        std::vector<CrewBuff> buffs;
+        std::vector<CrewBuff> pet_buffs;
     };
 
     struct PendingTrade {
@@ -212,6 +306,8 @@ private:
     void send_digest(const std::string& target_uuid);
     void send_tasks_snapshot(const std::string& target_uuid) const;
     void send_inventory_snapshot(const std::string& target_uuid) const;
+    void send_status_snapshot(const std::string& target_uuid) const;
+    void send_buffs_snapshot(const std::string& target_uuid) const;
     void send_request(const std::string& target_uuid, std::uint8_t want_flags) const;
     void send_trade_result(const std::string& target_uuid, std::string_view owner, std::string_view text) const;
     void start_local_trade(net::GameConnection* conn, int slot, int sub, std::uint32_t item_id,
@@ -232,6 +328,8 @@ private:
     std::chrono::steady_clock::time_point last_digest_broadcast_{};
     std::uint32_t ui_tasks_rev_ = 1;
     std::uint32_t ui_inventory_rev_ = 1;
+    std::uint32_t ui_status_rev_ = 1;
+    std::uint32_t ui_buffs_rev_ = 1;
     PendingTrade trade_;
 };
 

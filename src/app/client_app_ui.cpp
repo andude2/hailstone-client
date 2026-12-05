@@ -1,6 +1,10 @@
 // ClientApp: The in-game UI frame (draw_ui).
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
+#include <format>
 
 #include "app/client_app_internal.h"
 #include "app/lua_ui_windows.h"
@@ -16,6 +20,49 @@ void append_action_messages(ActionsUi& actions, ui::ChatView& chat) {
     for (auto& [text, color] : actions.take_messages())
         chat.add(color == 0xd ? ui::ChatChannel::Error : ui::ChatChannel::System, text, 0, color);
 }
+
+// The Crew window's peer table helpers. The layout follows the crew heartbeat peer tables players are
+// used to (Name / HP / Mana / Dist, click a name to focus that character): the native table keeps that
+// shape and widens it with endurance, zone and the buff count the actors mesh now publishes.
+
+bool crew_ci_equals(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+               return std::tolower(x) == std::tolower(y);
+           });
+}
+
+std::string crew_lower(std::string_view s) {
+    std::string out(s);
+    for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+// A percent for a peer-table cell, or -1 when the character has no such pool (no maximum known).
+int crew_pct(std::int64_t cur, std::int64_t max) {
+    if (max <= 0) return -1;
+    return static_cast<int>(std::clamp<std::int64_t>(cur * 100 / max, 0, 100));
+}
+
+void crew_pct_text(int pct) {
+    if (pct < 0) {
+        ImGui::TextUnformatted("-");
+        return;
+    }
+    const ImVec4 color = pct > 50 ? ImVec4(0.35f, 0.85f, 0.35f, 1.0f)
+                         : pct > 25 ? ImVec4(0.95f, 0.80f, 0.25f, 1.0f)
+                                    : ImVec4(0.95f, 0.30f, 0.25f, 1.0f);
+    ImGui::TextColored(color, "%d%%", pct);
+}
+
+// A buff's remaining time from the publisher's tics (6 s each, negative permanent), as h:mm:ss / m:ss.
+std::string crew_buff_left(std::int32_t tics) {
+    if (tics < 0) return "Permanent";
+    const std::int64_t secs = static_cast<std::int64_t>(tics) * 6;
+    if (secs >= 3600) return std::format("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60);
+    return std::format("{}:{:02}", secs / 60, secs % 60);
+}
+
+bool crew_buff_expiring(std::int32_t tics) { return tics >= 0 && tics * 6 < 300; }
 
 } // namespace
 
@@ -489,57 +536,292 @@ void ClientApp::spawn_control_window(std::size_t entry) {
 void ClientApp::draw_crew_window() {
     if (!crew_window_open_) return;
     if (Clock::now() - crew_entries_at_ > std::chrono::seconds(2)) refresh_crew_entries();
-    ImGui::SetNextWindowSize(ImVec2(420.0f, 240.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Crew", &crew_window_open_)) {
         ImGui::End();
         return;
     }
+    // Clicks are remembered and acted on after the table (and window) end: taking a character rebuilds
+    // the connection this draw is still reading.
+    std::string focus_name;
+    bool release_clicked = false;
+    int action_entry = -1; // a crew_entries_ index whose Control/View/Interact button was clicked
+    bool action_interact = false;
+    int spawn_entry = -1;
+
     if (viewing_observe_ || viewing_control_) {
         ImGui::Text("%s %s", viewing_control_ ? "Controlling" : interacting_observe_ ? "Interacting with" : "Observing",
                     conn_ ? conn_->character_name().c_str() : "");
         ImGui::SameLine();
-        if (ImGui::Button("Release")) {
-            if (viewing_control_ && drive_mode_) {
-                release_drive_lease();
-                quit_ = true;
-            } else {
-                release_observe();
-            }
-        }
+        if (ImGui::Button("Release")) release_clicked = true;
         ImGui::Separator();
     }
-    if (crew_entries_.empty()) {
+
+    // The peer table's rows, from the native crew mesh (hs:crew): every connected graphical and
+    // headless client on this server publishes its status and buffs there (crew_actors.h). "" as the
+    // self name keeps this host's own (possibly parked) character in the list, as in the box swap.
+    std::vector<CrewStatusPeer> status_peers;
+    std::vector<CrewBuffPeer> buff_peers;
+    if (automation_ && automation_->crew().supported()) {
+        const std::string& server = parked_conn_ ? parked_server_name_ : char_view_.server_name;
+        const std::string profile =
+            parked_conn_ && !parked_files_profile_.empty() ? parked_files_profile_ : files_profile_;
+        status_peers = automation_->crew().status_for("", server, profile);
+        buff_peers = automation_->crew().buffs_for("", server, profile);
+    }
+
+    struct CrewRow {
+        std::string key;
+        std::string name;
+        int status_idx = -1;
+        int buffs_idx = -1;
+        int drive_idx = -1; // crew_entries_ index: a headless this window can take, -1 none
+    };
+    std::vector<CrewRow> rows;
+    auto row_for = [&](std::string_view name) -> CrewRow& {
+        const std::string key = crew_lower(name);
+        for (CrewRow& row : rows)
+            if (row.key == key) return row;
+        rows.push_back(CrewRow{key, std::string(name)});
+        return rows.back();
+    };
+    for (std::size_t i = 0; i < status_peers.size(); ++i)
+        row_for(status_peers[i].name).status_idx = static_cast<int>(i);
+    for (std::size_t i = 0; i < buff_peers.size(); ++i) row_for(buff_peers[i].name).buffs_idx = static_cast<int>(i);
+    for (std::size_t i = 0; i < crew_entries_.size(); ++i) {
+        if (crew_entries_[i].character.empty()) continue;
+        row_for(crew_entries_[i].character).drive_idx = static_cast<int>(i);
+    }
+    std::sort(rows.begin(), rows.end(), [](const CrewRow& a, const CrewRow& b) {
+        return crew_lower(a.name) < crew_lower(b.name);
+    });
+
+    // This window's own place, for the Dist column of peers in the same zone and instance.
+    const CrewStatus* expanded_status = nullptr;
+    const CrewBuffPeer* expanded_buffs = nullptr;
+    std::string expanded_name;
+    const bool have_place = conn_ && conn_->in_zone() && conn_->world().player() != nullptr;
+    const glm::vec3 my_pos = have_place ? conn_->world().player()->position : glm::vec3{};
+
+    if (rows.empty()) {
         const std::string where = "No headless characters in " + (platform::data_dir() / "run").string();
         ImGui::TextUnformatted(where.c_str());
         ImGui::TextUnformatted("Start one with --drive-observe or --drive-control and --drive-file <folder>/drive-<name>.txt,");
         ImGui::TextUnformatted("or restart a downed crew member with /crew launch <name>.");
     } else {
-        for (std::size_t i = 0; i < crew_entries_.size(); ++i) {
-            const auto& entry = crew_entries_[i];
-            ImGui::Text("%s", entry.character.empty() ? "?" : entry.character.c_str());
-            ImGui::SameLine();
-            if (entry.profile.empty()) ImGui::TextUnformatted("(no profile)");
-            else ImGui::Text("(%s)", entry.profile.c_str());
-            ImGui::SameLine();
-            if (entry.control) {
-                if (ImGui::Button(("Control##" + std::to_string(i)).c_str())) switch_to_control(crew_entry_paths_[i]);
-                ImGui::SameLine();
-                if (ImGui::Button(("New window##" + std::to_string(i)).c_str())) spawn_control_window(i);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Control it in its own window; this window's character keeps playing");
-            } else {
-                if (ImGui::Button(("View##" + std::to_string(i)).c_str())) switch_to_observe(crew_entry_paths_[i]);
-                if (entry.interactive) {
-                    ImGui::SameLine();
-                    if (ImGui::Button(("Interact##" + std::to_string(i)).c_str()))
-                        switch_to_observe(crew_entry_paths_[i], true);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f, 2.0f));
+        const bool table = ImGui::BeginTable("##CrewPeers", 8,
+                                             ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                                                 ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp);
+        if (table) {
+            ImGui::TableSetupColumn("Name");
+            ImGui::TableSetupColumn("HP");
+            ImGui::TableSetupColumn("Mana");
+            ImGui::TableSetupColumn("End");
+            ImGui::TableSetupColumn("Dist");
+            ImGui::TableSetupColumn("Zone");
+            ImGui::TableSetupColumn("Buffs");
+            ImGui::TableSetupColumn("");
+            ImGui::TableHeadersRow();
+            for (const CrewRow& row : rows) {
+                const CrewStatus* st = row.status_idx >= 0 ? &status_peers[static_cast<std::size_t>(row.status_idx)].status : nullptr;
+                const CrewBuffPeer* bp = row.buffs_idx >= 0 ? &buff_peers[static_cast<std::size_t>(row.buffs_idx)] : nullptr;
+                const DriveObserveFile* drive =
+                    row.drive_idx >= 0 ? &crew_entries_[static_cast<std::size_t>(row.drive_idx)] : nullptr;
+                if (crew_expanded_key_ == row.key) {
+                    expanded_status = st;
+                    expanded_buffs = bp;
+                    expanded_name = row.name;
                 }
+                const bool is_current = conn_ && crew_ci_equals(row.name, conn_->character_name());
+                const bool is_parked = parked_conn_ && crew_ci_equals(row.name, parked_conn_->character_name());
+                const bool have_status = st != nullptr && st->valid;
+                const bool same_zone = have_status && have_place && st->zone_id == conn_->zone_id() &&
+                                       st->zone_instance == conn_->zone_instance();
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                // The name is the focus control: an invisible button over the drawn name queues the same
+                // /crew <name> a typed line takes (crew_command); the parked character's row releases.
+                const std::string shown =
+                    have_status && st->invisible ? "(" + row.name + ")" : row.name;
+                const bool focusable = is_parked || (drive != nullptr && !is_current);
+                const ImU32 name_color = have_status && st->dead  ? IM_COL32(240, 90, 80, 255)
+                                         : have_status && !same_zone && !is_current ? IM_COL32(115, 133, 148, 255)
+                                                                                    : IM_COL32(217, 232, 240, 255);
+                const ImVec2 name_pos = ImGui::GetCursorScreenPos();
+                ImGui::GetWindowDrawList()->AddText(name_pos, name_color, shown.c_str());
+                const float name_w = std::max(1.0f, ImGui::CalcTextSize(shown.c_str()).x);
+                if (focusable) {
+                    if (ImGui::InvisibleButton(("##CrewFocus" + row.key).c_str(),
+                                               ImVec2(name_w, ImGui::GetTextLineHeight()))) {
+                        if (is_parked) release_clicked = true;
+                        else focus_name = row.name;
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        const std::string cls = have_status ? game::class_short_name(st->class_id) : "";
+                        const std::string zone = have_status ? st->zone : "";
+                        const std::string what =
+                            is_parked ? "release back to" : drive && drive->control ? "take control of" : "view";
+                        ImGui::SetTooltip("Click to %s %s%s%s%s%s", what.c_str(), row.name.c_str(),
+                                          cls.empty() ? "" : " | ", cls.c_str(), zone.empty() ? "" : " | ",
+                                          zone.c_str());
+                    }
+                } else {
+                    ImGui::Dummy(ImVec2(name_w, ImGui::GetTextLineHeight()));
+                }
+                ImGui::TableNextColumn();
+                if (!have_status) ImGui::TextUnformatted("--");
+                else if (st->dead) ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f), "DEAD");
+                else crew_pct_text(crew_pct(st->hp, st->max_hp));
+                ImGui::TableNextColumn();
+                if (!have_status) ImGui::TextUnformatted("--");
+                else crew_pct_text(crew_pct(st->mana, st->max_mana));
+                ImGui::TableNextColumn();
+                if (!have_status) ImGui::TextUnformatted("--");
+                else crew_pct_text(crew_pct(st->endurance, st->max_endurance));
+                ImGui::TableNextColumn();
+                if (is_current || !same_zone) ImGui::TextDisabled("--");
+                else ImGui::Text("%.0f", static_cast<double>(glm::distance(my_pos, glm::vec3(st->x, st->y, st->z))));
+                ImGui::TableNextColumn();
+                if (have_status) ImGui::TextUnformatted(st->zone.c_str());
+                else if (drive != nullptr)
+                    ImGui::TextUnformatted(drive->profile.empty() ? "(no profile)" : drive->profile.c_str());
+                else ImGui::TextUnformatted("--");
+                ImGui::TableNextColumn();
+                if (bp == nullptr) {
+                    ImGui::TextDisabled("--");
+                } else {
+                    std::size_t detrimental = 0;
+                    for (const CrewBuff& b : bp->buffs) detrimental += b.detrimental ? 1u : 0u;
+                    const bool expanded = crew_expanded_key_ == row.key;
+                    if (ImGui::SmallButton(std::format("{} {}##CrewBuffs{}", expanded ? "-" : "+", bp->buffs.size(),
+                                                     row.key)
+                                               .c_str()))
+                        crew_expanded_key_ = expanded ? std::string() : row.key;
+                    if (ImGui::IsItemHovered()) {
+                        std::string tip;
+                        for (const CrewBuff& b : bp->buffs)
+                            tip += std::format("{}{} - {}\n", b.detrimental ? "! " : "", b.name, crew_buff_left(b.tics));
+                        if (tip.empty()) tip = "No buffs";
+                        else tip.pop_back();
+                        ImGui::SetTooltip("%s", tip.c_str());
+                    }
+                    if (detrimental > 0) {
+                        ImGui::SameLine();
+                        ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f), "(%zu detr.)", detrimental);
+                    }
+                }
+                ImGui::TableNextColumn();
+                if (drive != nullptr && row.drive_idx >= 0) {
+                    const std::string suffix = "##Crew" + std::to_string(row.drive_idx);
+                    if (drive->control) {
+                        if (ImGui::SmallButton(("Control" + suffix).c_str())) action_entry = row.drive_idx;
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton(("New window" + suffix).c_str())) spawn_entry = row.drive_idx;
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Control it in its own window; this window's character keeps playing");
+                    } else {
+                        if (ImGui::SmallButton(("View" + suffix).c_str())) {
+                            action_entry = row.drive_idx;
+                            action_interact = false;
+                        }
+                        if (drive->interactive) {
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton(("Interact" + suffix).c_str())) {
+                                action_entry = row.drive_idx;
+                                action_interact = true;
+                            }
+                        }
+                    }
+                }
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+
+        // The expanded character's buff matrix under the peer table, with the rest of its status the
+        // peer row has no room for. Detrimentals read red, a buff under five minutes reads yellow.
+        if (!expanded_name.empty() && expanded_buffs != nullptr) {
+            ImGui::Separator();
+            ImGui::Text("%s: Buffs", expanded_name.c_str());
+            if (expanded_status != nullptr && expanded_status->valid) {
+                const CrewStatus& st = *expanded_status;
+                if (st.casting_spell != 0) ImGui::Text("Casting %s", st.casting_name.c_str());
+                if (!st.target_name.empty()) ImGui::Text("Target: %s", st.target_name.c_str());
+                if (st.nav_stuck) ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f), "Navigation stuck");
+                else if (st.nav_active)
+                    ImGui::Text("Walking to %s", st.nav_goal.empty() ? "its goal" : st.nav_goal.c_str());
+                if (st.pet_id != 0)
+                    ImGui::Text("Pet: %s%s", st.pet_name.c_str(),
+                                st.pet_hp_pct >= 0 ? std::format(" ({}% hp)", st.pet_hp_pct).c_str() : "");
+                if (st.sitting) ImGui::TextUnformatted("Sitting");
+                if (st.in_combat) ImGui::TextUnformatted("In combat");
+            }
+            auto buff_table = [](const char* id, const std::vector<CrewBuff>& buffs) {
+                if (buffs.empty()) return;
+                if (!ImGui::BeginTable(id, 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) return;
+                ImGui::TableSetupColumn("Buff");
+                ImGui::TableSetupColumn("Left");
+                ImGui::TableSetupColumn("Caster");
+                ImGui::TableSetupColumn("Hits");
+                ImGui::TableHeadersRow();
+                for (const CrewBuff& b : buffs) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    const bool song = b.slot >= game::kLongBuffSlots &&
+                                      b.slot < game::kLongBuffSlots + game::kShortBuffSlots;
+                    const bool discipline = b.slot >= game::kLongBuffSlots + game::kShortBuffSlots;
+                    if (b.detrimental) ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f), "%s", b.name.c_str());
+                    else ImGui::TextUnformatted(b.name.c_str());
+                    if (song) {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(song)");
+                    } else if (discipline) {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(disc.)");
+                    }
+                    ImGui::TableNextColumn();
+                    if (crew_buff_expiring(b.tics))
+                        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.25f, 1.0f), "%s", crew_buff_left(b.tics).c_str());
+                    else ImGui::TextUnformatted(crew_buff_left(b.tics).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(b.caster.c_str());
+                    ImGui::TableNextColumn();
+                    if (b.hits > 0) ImGui::Text("%u", b.hits);
+                    else ImGui::TextUnformatted("-");
+                }
+                ImGui::EndTable();
+            };
+            if (expanded_buffs->buffs.empty() && expanded_buffs->pet_buffs.empty())
+                ImGui::TextUnformatted("No buffs");
+            buff_table("##CrewBuffRows", expanded_buffs->buffs);
+            if (!expanded_buffs->pet_buffs.empty()) {
+                ImGui::TextUnformatted("Pet buffs");
+                buff_table("##CrewPetBuffRows", expanded_buffs->pet_buffs);
             }
         }
         ImGui::Separator();
         ImGui::TextUnformatted("A member that's down comes back with /crew launch <name>.");
     }
     ImGui::End();
+
+    if (release_clicked) {
+        if (viewing_control_ && drive_mode_) {
+            release_drive_lease();
+            quit_ = true;
+        } else if (viewing_observe_ || viewing_control_) {
+            release_observe();
+        }
+    } else if (!focus_name.empty()) {
+        crew_command(focus_name);
+    } else if (action_entry >= 0) {
+        const std::size_t i = static_cast<std::size_t>(action_entry);
+        if (i < crew_entries_.size() && i < crew_entry_paths_.size()) {
+            if (crew_entries_[i].control) switch_to_control(crew_entry_paths_[i]);
+            else switch_to_observe(crew_entry_paths_[i], action_interact);
+        }
+    }
+    if (spawn_entry >= 0) spawn_control_window(static_cast<std::size_t>(spawn_entry));
 }
 
 } // namespace hailstone::app::client_internal

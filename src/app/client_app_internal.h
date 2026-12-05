@@ -1903,6 +1903,7 @@ private:
     bool drive_human_sent_active_ = false;
     void apply_drive_resnapshot(const net::DriveSnapshot& snapshot);
     bool crew_window_open_ = false;
+    std::string crew_expanded_key_; // the peer-table row whose buffs the Crew window lists ("" none)
     Clock::time_point crew_entries_at_{};
     std::vector<DriveObserveFile> crew_entries_;
     std::vector<std::filesystem::path> crew_entry_paths_;

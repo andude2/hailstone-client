@@ -212,9 +212,21 @@ The file holds the local endpoint and a token, the character, the profile and
 the game folder; it is created owner-only and must not exist yet. The headless
 keeps playing, and the token admits one viewer at a time.
 
-In A's window, type `/crew`. The Crew window lists the `drive-*.txt` files in
-`<data dir>/run` with their character names; **View** switches the window to
-that character. The buttons are commands too: `/crew <name>` takes that
+In A's window, type `/crew`. The Crew window is a peer table: one row for
+every connected graphical and headless character on this server (the native
+crew mesh, `actors.network`, publishes each character's zone, vitals,
+position, casting/target/nav status and buffs; a row whose client has sent
+no snapshot yet shows `--`), with **HP**, **Mana**, **End**, **Dist** (this
+window's distance to it, same zone and instance only; another zone reads
+grey), **Zone** and **Buffs** columns. An invisible character's name is in
+parentheses. Clicking a headless row's name focuses it — the same
+`/crew <name>` the buttons run — and clicking the parked character's row
+releases back. The **Buffs** cell's count (red: so many detrimental) has the
+buff list in its tooltip and expands on a click into that character's buff
+and song rows under the table (time left, caster, counters; detrimentals
+red, under five minutes yellow), with its pet's buffs after them. Members
+with a `drive-*.txt` file in `<data dir>/run` also keep their **View** /
+**Control** / **New window** buttons. The buttons are commands too: `/crew <name>` takes that
 character (**Control**, or **View** when it serves no control lease) and
 `/crew release` hands the window back, which is what the automation's roster
 queues when a name there is clicked (its own row releases). A member

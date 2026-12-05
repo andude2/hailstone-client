@@ -31,17 +31,25 @@ enum class MsgKind : std::uint8_t {
     InventorySnapshot = 4,
     TradeRequest = 5,
     TradeResult = 6,
+    StatusSnapshot = 7,
+    BuffsSnapshot = 8,
 };
 
 constexpr std::uint8_t kWantTasks = 1 << 0;
 constexpr std::uint8_t kWantInventory = 1 << 1;
+constexpr std::uint8_t kWantStatus = 1 << 2;
+constexpr std::uint8_t kWantBuffs = 1 << 3;
 
 constexpr std::size_t kMaxTasks = 512;
 constexpr std::size_t kMaxObjectives = 512;
 constexpr std::size_t kMaxItems = 2048;
 constexpr std::size_t kMaxStats = 128;
+constexpr std::size_t kMaxBuffs = 256;
 constexpr std::size_t kMaxString = 8192;
 
+// How often the status/buffs snapshots are rebuilt and compared; a buff's tic is 6 s and the digest is
+// 2 s, so half a second keeps the peer table's bars honest without a snapshot a frame.
+constexpr auto kHudSnapshotInterval = std::chrono::milliseconds(500);
 constexpr auto kDigestInterval = std::chrono::seconds(2);
 constexpr auto kRequestCooldown = std::chrono::milliseconds(1500);
 constexpr auto kTradeWalkTimeout = std::chrono::seconds(120);
@@ -192,6 +200,94 @@ std::vector<CrewInventoryItem> snapshot_inventory(const net::GameConnection& c) 
     };
     scan(net::kSlotCharm, net::kSlotAmmo, false);
     scan(net::kSlotGeneral1, net::kSlotGeneral10, true);
+    return out;
+}
+
+CrewBuff crew_buff_of(const net::GameConnection& c, std::uint16_t slot, const game::BuffSlot& b) {
+    CrewBuff out;
+    out.slot = slot;
+    out.spell = b.spell;
+    out.tics = b.tics;
+    out.hits = b.num_hits;
+    out.caster = b.caster_name;
+    if (const game::SpellData* s = c.spell_table().get(b.spell)) {
+        out.name = s->name;
+        out.detrimental = s->spell_type == 0;
+    } else {
+        out.name = std::format("Spell {}", b.spell);
+    }
+    return out;
+}
+
+// The character's occupied buff/song slots and its focused pet's, in slot order, as the peer table's
+// expanded row lists them. Empty slots are left out entirely (the slot number travels with each row).
+void snapshot_buffs(const net::GameConnection& c, std::vector<CrewBuff>& buffs, std::vector<CrewBuff>& pet_buffs) {
+    buffs.clear();
+    pet_buffs.clear();
+    const auto& st = c.spell_state();
+    for (int slot = 0; slot < game::kBuffSlots; ++slot) {
+        const auto& b = st.buffs[static_cast<std::size_t>(slot)];
+        if (b.empty()) continue;
+        buffs.push_back(crew_buff_of(c, static_cast<std::uint16_t>(slot), b));
+    }
+    for (const auto& [slot, b] : c.pet_buffs()) {
+        if (b.empty() || slot > 0xffffu) continue;
+        pet_buffs.push_back(crew_buff_of(c, static_cast<std::uint16_t>(slot), b));
+    }
+}
+
+CrewStatus snapshot_status(const net::GameConnection& c, const nav::NavControl* nav) {
+    CrewStatus out;
+    out.valid = true;
+    out.zone_id = c.zone_id();
+    out.zone_instance = c.zone_instance();
+    out.zone = c.zone_display_name();
+    out.class_id = c.visible_class();
+    const auto& ps = c.player_status();
+    out.level = ps.level;
+    const auto hp = c.own_hp();
+    out.hp = hp.cur;
+    out.max_hp = hp.max;
+    out.mana = ps.mana;
+    out.max_mana = ps.max_mana;
+    out.endurance = ps.endurance;
+    out.max_endurance = ps.max_endurance;
+    out.dead = c.player_down();
+    out.sitting = c.sitting();
+    out.invisible = c.invisible();
+    out.in_combat = c.in_combat();
+    out.auto_attack = c.auto_attack();
+    out.moving = c.player_moving();
+    const auto& world = c.world();
+    if (const game::Spawn* me = world.player()) {
+        // Rounded so an idle character compares equal from one rebuild to the next and stays off the wire.
+        out.x = std::round(me->position.x * 10.0f) / 10.0f;
+        out.y = std::round(me->position.y * 10.0f) / 10.0f;
+        out.z = std::round(me->position.z * 10.0f) / 10.0f;
+    }
+    const auto& st = c.spell_state();
+    if (st.casting.casting()) {
+        out.casting_spell = st.casting.spell;
+        if (const game::SpellData* s = c.spell_table().get(st.casting.spell)) out.casting_name = s->name;
+        else out.casting_name = std::format("Spell {}", st.casting.spell);
+    }
+    if (world.target_id != 0) {
+        if (auto it = world.spawns.find(world.target_id); it != world.spawns.end())
+            out.target_name = game::display_name(it->second.name);
+    }
+    if (nav) {
+        const nav::NavStatus ns = nav->status();
+        out.nav_active = ns.active;
+        out.nav_stuck = ns.stuck;
+        out.nav_goal = ns.goal;
+    }
+    out.pet_id = c.pets().focused;
+    if (out.pet_id != 0) {
+        if (auto it = world.spawns.find(out.pet_id); it != world.spawns.end()) {
+            out.pet_name = game::display_name(it->second.name);
+            if (it->second.hp_known) out.pet_hp_pct = it->second.hp_percent;
+        }
+    }
     return out;
 }
 
@@ -407,6 +503,173 @@ bool decode_crew_inventory_payload(std::span<const std::byte> data, std::string&
     }
 }
 
+std::vector<std::byte> encode_crew_status_payload(std::string_view character, std::string_view server,
+                                                  std::string_view server_profile, std::uint32_t revision,
+                                                  const CrewStatus& status) {
+    ByteWriter w;
+    w.le(kWireVersion);
+    w.le(static_cast<std::uint8_t>(MsgKind::StatusSnapshot));
+    write_str(w, character);
+    write_str(w, server);
+    write_str(w, server_profile);
+    w.le(revision);
+    w.le(status.zone_id);
+    w.le(status.zone_instance);
+    write_str(w, status.zone);
+    w.le(status.class_id);
+    w.le(status.level);
+    w.le(status.hp);
+    w.le(status.max_hp);
+    w.le(status.mana);
+    w.le(status.max_mana);
+    w.le(status.endurance);
+    w.le(status.max_endurance);
+    w.f32(status.x);
+    w.f32(status.y);
+    w.f32(status.z);
+    const std::uint8_t flags = static_cast<std::uint8_t>((status.dead ? 1 : 0) | (status.sitting ? 2 : 0) |
+                                                          (status.invisible ? 4 : 0) | (status.in_combat ? 8 : 0) |
+                                                          (status.auto_attack ? 16 : 0) | (status.moving ? 32 : 0) |
+                                                          (status.nav_active ? 64 : 0) | (status.nav_stuck ? 128 : 0));
+    w.le(flags);
+    w.le(status.casting_spell);
+    write_str(w, status.casting_name);
+    write_str(w, status.target_name);
+    write_str(w, status.nav_goal);
+    w.le(status.pet_id);
+    write_str(w, status.pet_name);
+    w.le(status.pet_hp_pct);
+    return w.take();
+}
+
+bool decode_crew_status_payload(std::span<const std::byte> data, std::string& character, std::string& server,
+                                std::string& server_profile, std::uint32_t& revision, CrewStatus& status) {
+    try {
+        ByteReader r(data);
+        if (r.le<std::uint8_t>() != kWireVersion) return false;
+        if (r.le<std::uint8_t>() != static_cast<std::uint8_t>(MsgKind::StatusSnapshot)) return false;
+        character = read_str(r);
+        server = read_str(r);
+        server_profile = read_str(r);
+        revision = r.le<std::uint32_t>();
+        CrewStatus out;
+        out.valid = true;
+        out.zone_id = r.le<std::uint16_t>();
+        out.zone_instance = r.le<std::uint16_t>();
+        out.zone = read_str(r);
+        out.class_id = r.le<std::uint8_t>();
+        out.level = r.le<std::uint8_t>();
+        out.hp = r.le<std::int64_t>();
+        out.max_hp = r.le<std::int64_t>();
+        out.mana = r.le<std::uint32_t>();
+        out.max_mana = r.le<std::uint32_t>();
+        out.endurance = r.le<std::uint32_t>();
+        out.max_endurance = r.le<std::uint32_t>();
+        out.x = r.f32();
+        out.y = r.f32();
+        out.z = r.f32();
+        const std::uint8_t flags = r.le<std::uint8_t>();
+        out.dead = (flags & 1) != 0;
+        out.sitting = (flags & 2) != 0;
+        out.invisible = (flags & 4) != 0;
+        out.in_combat = (flags & 8) != 0;
+        out.auto_attack = (flags & 16) != 0;
+        out.moving = (flags & 32) != 0;
+        out.nav_active = (flags & 64) != 0;
+        out.nav_stuck = (flags & 128) != 0;
+        out.casting_spell = r.le<std::uint32_t>();
+        out.casting_name = read_str(r);
+        out.target_name = read_str(r);
+        out.nav_goal = read_str(r);
+        out.pet_id = r.le<std::uint32_t>();
+        out.pet_name = read_str(r);
+        out.pet_hp_pct = r.le<std::int32_t>();
+        if (!r.empty()) return false;
+        status = std::move(out);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+namespace {
+
+void write_crew_buffs(ByteWriter& w, const std::vector<CrewBuff>& buffs) {
+    const std::size_t n = std::min(buffs.size(), kMaxBuffs);
+    w.le<std::uint16_t>(static_cast<std::uint16_t>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+        const CrewBuff& b = buffs[i];
+        w.le(b.slot);
+        w.le(b.spell);
+        w.le(b.tics);
+        w.le(b.hits);
+        w.le(static_cast<std::uint8_t>(b.detrimental ? 1 : 0));
+        write_str(w, b.name);
+        write_str(w, b.caster);
+    }
+}
+
+bool read_crew_buffs(ByteReader& r, std::vector<CrewBuff>& buffs) {
+    const std::uint16_t count = r.le<std::uint16_t>();
+    if (count > kMaxBuffs) return false;
+    std::vector<CrewBuff> out;
+    out.reserve(count);
+    for (std::uint16_t i = 0; i < count; ++i) {
+        CrewBuff b;
+        b.slot = r.le<std::uint16_t>();
+        b.spell = r.le<std::uint32_t>();
+        b.tics = r.le<std::int32_t>();
+        b.hits = r.le<std::uint32_t>();
+        b.detrimental = (r.le<std::uint8_t>() & 1) != 0;
+        b.name = read_str(r);
+        b.caster = read_str(r);
+        out.push_back(std::move(b));
+    }
+    buffs = std::move(out);
+    return true;
+}
+
+} // namespace
+
+std::vector<std::byte> encode_crew_buffs_payload(std::string_view character, std::string_view server,
+                                                 std::string_view server_profile, std::uint32_t revision,
+                                                 const std::vector<CrewBuff>& buffs,
+                                                 const std::vector<CrewBuff>& pet_buffs) {
+    ByteWriter w;
+    w.le(kWireVersion);
+    w.le(static_cast<std::uint8_t>(MsgKind::BuffsSnapshot));
+    write_str(w, character);
+    write_str(w, server);
+    write_str(w, server_profile);
+    w.le(revision);
+    write_crew_buffs(w, buffs);
+    write_crew_buffs(w, pet_buffs);
+    return w.take();
+}
+
+bool decode_crew_buffs_payload(std::span<const std::byte> data, std::string& character, std::string& server,
+                               std::string& server_profile, std::uint32_t& revision, std::vector<CrewBuff>& buffs,
+                               std::vector<CrewBuff>& pet_buffs) {
+    try {
+        ByteReader r(data);
+        if (r.le<std::uint8_t>() != kWireVersion) return false;
+        if (r.le<std::uint8_t>() != static_cast<std::uint8_t>(MsgKind::BuffsSnapshot)) return false;
+        character = read_str(r);
+        server = read_str(r);
+        server_profile = read_str(r);
+        revision = r.le<std::uint32_t>();
+        std::vector<CrewBuff> mine, pet;
+        if (!read_crew_buffs(r, mine)) return false;
+        if (!read_crew_buffs(r, pet)) return false;
+        if (!r.empty()) return false;
+        buffs = std::move(mine);
+        pet_buffs = std::move(pet);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 CrewActors::CrewActors(net::actors::Bus& bus, Hooks hooks) : bus_(bus), hooks_(std::move(hooks)) {
     bus_.add_mailbox(std::string(kMailbox), [this](const net::actors::Envelope& e) { on_message(e); });
 }
@@ -443,6 +706,8 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
     const bool publish = conn && conn->in_zone() && !conn->observing() && !conn->character_name().empty();
     bool tasks_changed = false;
     bool inv_changed = false;
+    bool status_changed = false;
+    bool buffs_changed = false;
     bool identity_changed = false;
 
     if (!publish) {
@@ -451,6 +716,8 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
             identity_changed = true;
             ++ui_tasks_rev_;
             ++ui_inventory_rev_;
+            ++ui_status_rev_;
+            ++ui_buffs_rev_;
         }
     } else {
         const std::string& ch = conn->character_name();
@@ -467,13 +734,22 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
             self_.raw_inv_rev = raw_i;
             self_.tasks_rev = std::max<std::uint32_t>(self_.tasks_rev + 1, 1);
             self_.inv_rev = std::max<std::uint32_t>(self_.inv_rev + 1, 1);
+            self_.status_rev = std::max<std::uint32_t>(self_.status_rev + 1, 1);
+            self_.buffs_rev = std::max<std::uint32_t>(self_.buffs_rev + 1, 1);
             self_.tasks = snapshot_tasks(*conn);
             self_.inventory = snapshot_inventory(*conn);
+            self_.status = snapshot_status(*conn, hooks_.nav ? hooks_.nav() : nullptr);
+            snapshot_buffs(*conn, self_.buffs, self_.pet_buffs);
+            self_.last_hud_snapshot = now;
             tasks_changed = true;
             inv_changed = true;
+            status_changed = true;
+            buffs_changed = true;
             identity_changed = true;
             ++ui_tasks_rev_;
             ++ui_inventory_rev_;
+            ++ui_status_rev_;
+            ++ui_buffs_rev_;
         } else {
             if (raw_t != self_.raw_tasks_rev) {
                 self_.raw_tasks_rev = raw_t;
@@ -491,6 +767,29 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
                 inv_changed = true;
                 ++ui_inventory_rev_;
             }
+            // Vitals, position and buff tics have no revision of their own to ride: rebuild on the
+            // throttle and push only when the snapshot actually differs.
+            if (now - self_.last_hud_snapshot >= kHudSnapshotInterval) {
+                self_.last_hud_snapshot = now;
+                CrewStatus status = snapshot_status(*conn, hooks_.nav ? hooks_.nav() : nullptr);
+                if (status != self_.status) {
+                    self_.status = std::move(status);
+                    ++self_.status_rev;
+                    if (self_.status_rev == 0) self_.status_rev = 1;
+                    status_changed = true;
+                    ++ui_status_rev_;
+                }
+                std::vector<CrewBuff> buffs, pet_buffs;
+                snapshot_buffs(*conn, buffs, pet_buffs);
+                if (buffs != self_.buffs || pet_buffs != self_.pet_buffs) {
+                    self_.buffs = std::move(buffs);
+                    self_.pet_buffs = std::move(pet_buffs);
+                    ++self_.buffs_rev;
+                    if (self_.buffs_rev == 0) self_.buffs_rev = 1;
+                    buffs_changed = true;
+                    ++ui_buffs_rev_;
+                }
+            }
         }
     }
 
@@ -504,6 +803,9 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
             if (!it->second.tasks.empty() || it->second.have_tasks_rev > 0) ++ui_tasks_rev_;
             if (!it->second.character.empty() || !it->second.inventory.empty() || it->second.have_inv_rev > 0)
                 ++ui_inventory_rev_;
+            if (it->second.status.valid || it->second.have_status_rev > 0) ++ui_status_rev_;
+            if (!it->second.buffs.empty() || !it->second.pet_buffs.empty() || it->second.have_buffs_rev > 0)
+                ++ui_buffs_rev_;
             it = peers_.erase(it);
         } else {
             ++it;
@@ -520,12 +822,18 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
             p.key = lower_ascii(id.character);
             p.server = id.server;
             any_digest_needed = true;
-            if (!p.character.empty()) ++ui_inventory_rev_;
+            if (!p.character.empty()) {
+                ++ui_inventory_rev_;
+                ++ui_status_rev_;
+                ++ui_buffs_rev_;
+            }
         } else {
             if (p.character.empty() && !id.character.empty()) {
                 p.character = id.character;
                 p.key = lower_ascii(id.character);
                 ++ui_inventory_rev_;
+                ++ui_status_rev_;
+                ++ui_buffs_rev_;
             }
             if (p.server.empty() && !id.server.empty()) p.server = id.server;
         }
@@ -534,6 +842,8 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
         if (same_srv && self_.active) {
             if (tasks_changed) send_tasks_snapshot(uuid);
             if (inv_changed) send_inventory_snapshot(uuid);
+            if (status_changed) send_status_snapshot(uuid);
+            if (buffs_changed) send_buffs_snapshot(uuid);
         }
 
         if (same_srv && !p.character.empty()) {
@@ -541,7 +851,13 @@ void CrewActors::tick(net::GameConnection* conn, std::string_view server, std::s
                 (p.announced_tasks_rev > 0 && p.have_tasks_rev != p.announced_tasks_rev) || p.have_tasks_rev == 0;
             const bool need_inv =
                 (p.announced_inv_rev > 0 && p.have_inv_rev != p.announced_inv_rev) || p.have_inv_rev == 0;
-            const std::uint8_t want = static_cast<std::uint8_t>((need_tasks ? kWantTasks : 0) | (need_inv ? kWantInventory : 0));
+            const bool need_status = (p.announced_status_rev > 0 && p.have_status_rev != p.announced_status_rev) ||
+                                     p.have_status_rev == 0;
+            const bool need_buffs =
+                (p.announced_buffs_rev > 0 && p.have_buffs_rev != p.announced_buffs_rev) || p.have_buffs_rev == 0;
+            const std::uint8_t want = static_cast<std::uint8_t>(
+                (need_tasks ? kWantTasks : 0) | (need_inv ? kWantInventory : 0) | (need_status ? kWantStatus : 0) |
+                (need_buffs ? kWantBuffs : 0));
             if (want != 0 && (p.last_request_sent.time_since_epoch().count() == 0 ||
                               now - p.last_request_sent >= kRequestCooldown)) {
                 p.last_request_sent = now;
@@ -568,6 +884,10 @@ void CrewActors::send_digest(const std::string& target_uuid) {
     write_str(w, self_.server_profile);
     w.le(self_.active ? self_.tasks_rev : std::uint32_t{0});
     w.le(self_.active ? self_.inv_rev : std::uint32_t{0});
+    // Appended after the original fields: a reader from before the status/buffs snapshots rejects the
+    // longer digest (its trailing-bytes check) and still gets its snapshots by push and by request.
+    w.le(self_.active ? self_.status_rev : std::uint32_t{0});
+    w.le(self_.active ? self_.buffs_rev : std::uint32_t{0});
     net::actors::Address to;
     to.mailbox = std::string(kMailbox);
     to.uuid = target_uuid;
@@ -605,6 +925,26 @@ void CrewActors::send_inventory_snapshot(const std::string& target_uuid) const {
     bus_.post(std::string(kMailbox), to, bytes_to_payload(bytes));
 }
 
+void CrewActors::send_status_snapshot(const std::string& target_uuid) const {
+    if (!self_.active) return;
+    const auto bytes = encode_crew_status_payload(self_.character, self_.server, self_.server_profile,
+                                                  self_.status_rev, self_.status);
+    net::actors::Address to;
+    to.mailbox = std::string(kMailbox);
+    to.uuid = target_uuid;
+    bus_.post(std::string(kMailbox), to, bytes_to_payload(bytes));
+}
+
+void CrewActors::send_buffs_snapshot(const std::string& target_uuid) const {
+    if (!self_.active) return;
+    const auto bytes = encode_crew_buffs_payload(self_.character, self_.server, self_.server_profile, self_.buffs_rev,
+                                                 self_.buffs, self_.pet_buffs);
+    net::actors::Address to;
+    to.mailbox = std::string(kMailbox);
+    to.uuid = target_uuid;
+    bus_.post(std::string(kMailbox), to, bytes_to_payload(bytes));
+}
+
 void CrewActors::send_trade_result(const std::string& target_uuid, std::string_view owner,
                                    std::string_view text) const {
     if (target_uuid.empty() || text.empty()) return;
@@ -634,6 +974,12 @@ void CrewActors::on_message(const net::actors::Envelope& e) {
             const std::string prof = read_str(r);
             const std::uint32_t t_rev = r.le<std::uint32_t>();
             const std::uint32_t i_rev = r.le<std::uint32_t>();
+            // The status/buffs revisions are appended; a digest from before them ends here.
+            std::uint32_t s_rev = 0, b_rev = 0;
+            if (!r.empty()) {
+                s_rev = r.le<std::uint32_t>();
+                b_rev = r.le<std::uint32_t>();
+            }
             if (!r.empty()) return;
             PeerState& p = peers_[from_uuid];
             p.uuid = from_uuid;
@@ -644,13 +990,22 @@ void CrewActors::on_message(const net::actors::Envelope& e) {
             p.server_profile = prof;
             p.announced_tasks_rev = t_rev;
             p.announced_inv_rev = i_rev;
+            p.announced_status_rev = s_rev;
+            p.announced_buffs_rev = b_rev;
             if (ch.empty() || char_changed) {
                 p.have_tasks_rev = 0;
                 p.have_inv_rev = 0;
+                p.have_status_rev = 0;
+                p.have_buffs_rev = 0;
                 p.tasks.clear();
                 p.inventory.clear();
+                p.status = {};
+                p.buffs.clear();
+                p.pet_buffs.clear();
                 ++ui_tasks_rev_;
                 ++ui_inventory_rev_;
+                ++ui_status_rev_;
+                ++ui_buffs_rev_;
             }
             break;
         }
@@ -659,6 +1014,8 @@ void CrewActors::on_message(const net::actors::Envelope& e) {
             if (!r.empty() || !self_.active) return;
             if ((want & kWantTasks) != 0) send_tasks_snapshot(from_uuid);
             if ((want & kWantInventory) != 0) send_inventory_snapshot(from_uuid);
+            if ((want & kWantStatus) != 0) send_status_snapshot(from_uuid);
+            if ((want & kWantBuffs) != 0) send_buffs_snapshot(from_uuid);
             break;
         }
         case MsgKind::TasksSnapshot: {
@@ -697,6 +1054,45 @@ void CrewActors::on_message(const net::actors::Envelope& e) {
             p.have_inv_rev = rev;
             p.inventory = std::move(rows);
             ++ui_inventory_rev_;
+            break;
+        }
+        case MsgKind::StatusSnapshot: {
+            std::string ch, srv, prof;
+            std::uint32_t rev = 0;
+            CrewStatus status;
+            if (!decode_crew_status_payload(span, ch, srv, prof, rev, status)) return;
+            PeerState& p = peers_[from_uuid];
+            p.uuid = from_uuid;
+            if (!ch.empty()) {
+                p.character = std::move(ch);
+                p.key = lower_ascii(p.character);
+            }
+            if (!srv.empty()) p.server = std::move(srv);
+            if (!prof.empty()) p.server_profile = std::move(prof);
+            p.announced_status_rev = rev;
+            p.have_status_rev = rev;
+            p.status = std::move(status);
+            ++ui_status_rev_;
+            break;
+        }
+        case MsgKind::BuffsSnapshot: {
+            std::string ch, srv, prof;
+            std::uint32_t rev = 0;
+            std::vector<CrewBuff> buffs, pet_buffs;
+            if (!decode_crew_buffs_payload(span, ch, srv, prof, rev, buffs, pet_buffs)) return;
+            PeerState& p = peers_[from_uuid];
+            p.uuid = from_uuid;
+            if (!ch.empty()) {
+                p.character = std::move(ch);
+                p.key = lower_ascii(p.character);
+            }
+            if (!srv.empty()) p.server = std::move(srv);
+            if (!prof.empty()) p.server_profile = std::move(prof);
+            p.announced_buffs_rev = rev;
+            p.have_buffs_rev = rev;
+            p.buffs = std::move(buffs);
+            p.pet_buffs = std::move(pet_buffs);
+            ++ui_buffs_rev_;
             break;
         }
         case MsgKind::TradeRequest: {
@@ -777,6 +1173,57 @@ std::vector<CrewInventoryPeer> CrewActors::inventory_for(std::string_view self_c
     for (auto& [_, peer] : dedup) out.push_back(std::move(peer));
     std::sort(out.begin(), out.end(),
               [](const CrewInventoryPeer& a, const CrewInventoryPeer& b) { return a.name < b.name; });
+    return out;
+}
+
+std::vector<CrewStatusPeer> CrewActors::status_for(std::string_view self_character, std::string_view server,
+                                                   std::string_view server_profile) const {
+    std::map<std::string, CrewStatusPeer> dedup;
+    auto consider = [&](const std::string& key, const std::string& name, std::uint32_t rev,
+                        const CrewStatus& status) {
+        if (key.empty() || ci_equals(name, self_character)) return;
+        auto it = dedup.find(key);
+        if (it == dedup.end() || (rev > 0 && (it->second.revision == 0 || rev > it->second.revision))) {
+            dedup[key] = CrewStatusPeer{key, name, rev, status};
+        }
+    };
+    if (self_.active && server_matches(server, server_profile, self_.server, self_.server_profile)) {
+        consider(lower_ascii(self_.character), self_.character, self_.status_rev, self_.status);
+    }
+    for (const auto& [_, p] : peers_) {
+        if (!server_matches(server, server_profile, p.server, p.server_profile)) continue;
+        consider(p.key, p.character, p.have_status_rev, p.status);
+    }
+    std::vector<CrewStatusPeer> out;
+    out.reserve(dedup.size());
+    for (auto& [_, peer] : dedup) out.push_back(std::move(peer));
+    std::sort(out.begin(), out.end(),
+              [](const CrewStatusPeer& a, const CrewStatusPeer& b) { return a.name < b.name; });
+    return out;
+}
+
+std::vector<CrewBuffPeer> CrewActors::buffs_for(std::string_view self_character, std::string_view server,
+                                                std::string_view server_profile) const {
+    std::map<std::string, CrewBuffPeer> dedup;
+    auto consider = [&](const std::string& key, const std::string& name, std::uint32_t rev,
+                        const std::vector<CrewBuff>& buffs, const std::vector<CrewBuff>& pet_buffs) {
+        if (key.empty() || ci_equals(name, self_character)) return;
+        auto it = dedup.find(key);
+        if (it == dedup.end() || (rev > 0 && (it->second.revision == 0 || rev > it->second.revision))) {
+            dedup[key] = CrewBuffPeer{key, name, rev, buffs, pet_buffs};
+        }
+    };
+    if (self_.active && server_matches(server, server_profile, self_.server, self_.server_profile)) {
+        consider(lower_ascii(self_.character), self_.character, self_.buffs_rev, self_.buffs, self_.pet_buffs);
+    }
+    for (const auto& [_, p] : peers_) {
+        if (!server_matches(server, server_profile, p.server, p.server_profile)) continue;
+        consider(p.key, p.character, p.have_buffs_rev, p.buffs, p.pet_buffs);
+    }
+    std::vector<CrewBuffPeer> out;
+    out.reserve(dedup.size());
+    for (auto& [_, peer] : dedup) out.push_back(std::move(peer));
+    std::sort(out.begin(), out.end(), [](const CrewBuffPeer& a, const CrewBuffPeer& b) { return a.name < b.name; });
     return out;
 }
 
