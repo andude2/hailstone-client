@@ -1938,7 +1938,6 @@ function ImGui.Text(fmt, ...) ui.Text(fmt_text(fmt, ...)) end
 function ImGui.TextWrapped(fmt, ...) ui.TextWrapped(fmt_text(fmt, ...)) end
 function ImGui.TextDisabled(fmt, ...) ui.TextDisabled(fmt_text(fmt, ...)) end
 function ImGui.BulletText(fmt, ...) ui.BulletText(fmt_text(fmt, ...)) end
-function ImGui.SetTooltip(fmt, ...) ui.SetTooltip(fmt_text(fmt, ...)) end
 function ImGui.TextColored(a, b, c, d, e, ...)
     if type(a) == 'table' then
         ui.TextColored(a.x or a[1], a.y or a[2], a.z or a[3], a.w or a[4], fmt_text(b, c, d, e, ...))
@@ -1968,10 +1967,6 @@ function ImGui.BeginChild(id, w, h, border, flags)
     if type(w) == 'table' then return ui.BeginChild(id, w.x or w[1] or 0, w.y or w[2] or 0, h, border) end
     return ui.BeginChild(id, w or 0, h or 0, border, flags)
 end
-function ImGui.Selectable(label, selected, flags, w, h)
-    if type(w) == 'table' then return ui.Selectable(label, selected, flags or 0, w.x or w[1] or 0, w.y or w[2] or 0) end
-    return ui.Selectable(label, selected, flags or 0, w or 0, h or 0)
-end
 function ImGui.Dummy(w, h)
     if type(w) == 'table' then return ui.Dummy(w.x or w[1] or 0, w.y or w[2] or 0) end
     return ui.Dummy(w or 0, h or 0)
@@ -2000,15 +1995,6 @@ local function unpack_color(a, b, c, d)
     end
     return a or 1, b or 1, c or 1, d == nil and 1 or d
 end
-function ImGui.PushStyleColor(idx, a, b, c, d)
-    if type(a) == 'table' then
-        return ui.PushStyleColor(idx, a.x or a[1] or 1, a.y or a[2] or 1, a.z or a[3] or 1, a.w or a[4] or 1)
-    elseif b == nil and type(a) == 'number' then
-        local r, g, bl, al = col_u32_to_rgba(a)
-        return ui.PushStyleColor(idx, r, g, bl, al)
-    end
-    return ui.PushStyleColor(idx, a, b, c, d)
-end
 function ImGui.PushStyleVar(idx, x, y)
     if type(x) == 'table' then return ui.PushStyleVar(idx, x.x or x[1] or 0, x.y or x[2] or 0) end
     return ui.PushStyleVar(idx, x, y)
@@ -2021,18 +2007,12 @@ function ImGui.SetCursorScreenPos(x, y)
     if type(x) == 'table' then return ui.SetCursorScreenPos(x.x or x[1] or 0, x.y or x[2] or 0) end
     return ui.SetCursorScreenPos(x, y)
 end
-function ImGui.GetCursorPosX() local x = ui.GetCursorPos(); return x end
-function ImGui.GetCursorPosY() local _, y = ui.GetCursorPos(); return y end
-function ImGui.SetCursorPosX(x) local _, y = ui.GetCursorPos(); ui.SetCursorPos(x, y) end
-function ImGui.SetCursorPosY(y) local x = ui.GetCursorPos(); ui.SetCursorPos(x, y) end
 function ImGui.GetCursorPosVec() local x, y = ui.GetCursorPos(); return ImVec2(x, y) end
 function ImGui.GetCursorScreenPosVec() local x, y = ui.GetCursorScreenPos(); return ImVec2(x, y) end
 function ImGui.GetContentRegionAvailVec() local x, y = ui.GetContentRegionAvail(); return ImVec2(x, y) end
 function ImGui.GetWindowSizeVec() local x, y = ui.GetWindowSize(); return ImVec2(x, y) end
 function ImGui.GetWindowPosVec() local x, y = ui.GetWindowPos(); return ImVec2(x, y) end
 function ImGui.CalcTextSizeVec(text) local x, y = ui.CalcTextSize(text); return ImVec2(x, y) end
-function ImGui.GetItemRectMin() local x0, y0 = ui.GetItemRect(); return x0, y0 end
-function ImGui.GetItemRectMax() local _, _, x1, y1 = ui.GetItemRect(); return x1, y1 end
 function ImGui.GetColorU32(a, b, c, d)
     if type(a) == 'table' then
         return ui.GetColorU32(a.x or a[1] or 1, a.y or a[2] or 1, a.z or a[3] or 1, a.w or a[4] or 1)
@@ -2045,32 +2025,6 @@ end
 function ImGui.TableSetBgColor(target, col, colIdx)
     if type(col) == 'table' then col = ImGui.GetColorU32(col) end
     return ui.TableSetBgColor(target, col, colIdx)
-end
-function ImGui.InputText(label, text, a, b, c)
-    if b ~= nil or type(c) == 'table' then
-        return ui.InputText(label, text or '', a, b, c)
-    end
-    return ui.InputText(label, text or '', 1024, a or 0)
-end
-function ImGui.InputTextWithHint(label, hint, text, a, b)
-    if b ~= nil then
-        return ui.InputTextWithHint(label, hint, text or '', a, b)
-    end
-    return ui.InputTextWithHint(label, hint, text or '', 1024, a or 0)
-end
-function ImGui.TableGetSortSpecs()
-    local col, asc = ui.TableGetSortSpecs()
-    if col == nil then return nil end
-    local dir = asc and ui.SortDirection.Ascending or ui.SortDirection.Descending
-    local spec = {ColumnIndex = col, ColumnUserID = 0, SortOrder = 0, SortDirection = dir}
-    return {
-        SpecsDirty = true,
-        SpecsCount = 1,
-        Specs = function(_, i)
-            if i == 1 or i == 0 then return spec end
-            return nil
-        end,
-    }
 end
 function ImGui.GetMainViewport()
     local x, y, w, h, wx, wy, ww, wh = ui.GetMainViewport()
@@ -2169,8 +2123,6 @@ ImGuiComboFlags = ui.ComboFlags
 ImGuiSelectableFlags = ui.SelectableFlags
 ImGuiMouseButton = ui.Mouse
 ImGuiHoveredFlags = ui.HoveredFlags
-ImGuiTreeNodeFlags = ui.TreeNodeFlags
-ImGuiSortDirection = ui.SortDirection
 
 )lua";
 

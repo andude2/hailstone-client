@@ -3614,6 +3614,8 @@ print('shift', bit32.lshift(1, 31), bit32.lshift(1, 32), bit32.rshift(0x80000000
 print('rotate', bit32.rol(0x80000000, 1), bit32.ror(1, 1))
 print('flag', bit32.setflag(5, 4, false), bit32.setflag(1, 4, true))
 print('float', bit32.bor(2.0, 1))
+print('btest', bit32.btest(5, 1), bit32.btest(5, 2), bit32.btest(7, 3, 2), bit32.btest(0), bit32.btest())
+print('negshift', bit32.lshift(4, -1), bit32.rshift(4, -1))
 )");
     REQUIRE(h.scripts->run("bits", {}));
     h.pulses(1);
@@ -3625,6 +3627,8 @@ print('float', bit32.bor(2.0, 1))
     CHECK(h.printed_line("rotate 1 2147483648"));
     CHECK(h.printed_line("flag 1 5"));
     CHECK(h.printed_line("float 3"));
+    CHECK(h.printed_line("btest true false true false true"));
+    CHECK(h.printed_line("negshift 2 8"));
 }
 
 TEST_CASE("MQ Lua: mq.ExtractLinks and mq.ParseItemLink read RoF2's links as MacroQuest's emulator build does") {
