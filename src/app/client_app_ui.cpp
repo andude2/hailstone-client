@@ -7,6 +7,7 @@
 #include <format>
 
 #include "app/client_app_internal.h"
+#include "app/crew_actors.h"
 #include "app/lua_ui_windows.h"
 #include "core/env.h"
 #include "core/web_url.h"
