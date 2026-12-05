@@ -7,6 +7,7 @@
 #include "net/spell_packets.h"
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <cctype>
 #include <cmath>
@@ -118,6 +119,8 @@ const char* to_string(ConnectionState s) {
 }
 
 GameConnection::GameConnection(const GameDir& game, ConnectionOptions options) : game_(game), options_(std::move(options)) {
+    static std::atomic<std::uint64_t> next_connection_id{1};
+    connection_id_ = next_connection_id.fetch_add(1, std::memory_order_relaxed);
     if (options_.plugins) ext_chain_.add(options_.plugins);
     load_chat_filters();
     load_client_options();
@@ -414,11 +417,13 @@ DriveSnapshot GameConnection::capture_snapshot() const {
         case Op::AAExpUpdate:
         case Op::ClearAA:
         case Op::AAAction:
+        case Op::TimeOfDay:
             return true;
         default:
             return false;
         }
     });
+    if (const auto now_tod = current_time_of_day()) snapshot.packets.push_back(encode(*now_tod));
     for (const auto& [id, ability] : alt_adv_.table) snapshot.packets.push_back(encode_send_aa_table(ability));
     if (!alt_adv_.owned.empty() || alt_adv_.spent != 0) {
         RespondAA r;
@@ -2142,15 +2147,20 @@ void GameConnection::update_command_account_status() {
     if (now - settings_requested_at_ >= std::chrono::seconds(30)) request_hailstone_settings();
 }
 
-std::optional<TimeOfDay> GameConnection::current_time_of_day() const {
+std::optional<TimeOfDay> GameConnection::current_time_of_day(double* subminute_real_seconds) const {
     if (!time_) return std::nullopt;
     const auto now = options_.session.clock ? options_.session.clock() : Clock::now();
     // EQWorldData::AdvanceTime @0x7dbff0 (net::advance_time_of_day) over whole seconds. The original takes the
     // difference of two Util::FastTime readings (each whole seconds) and advances its copy at most every 3 s, always
     // from the time the packet came; the whole seconds elapsed here differ from that by under a real second. The
     // packet's time already includes the zone's offset.
-    const auto seconds = std::max<std::int64_t>(
-        0, std::chrono::duration_cast<std::chrono::seconds>(now - time_received_).count());
+    const auto elapsed = std::max(Clock::duration::zero(), now - time_received_);
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+    if (subminute_real_seconds) {
+        const double exact_seconds = std::chrono::duration<double>(elapsed).count();
+        const auto whole_minute_start = (seconds / 3) * 3;
+        *subminute_real_seconds = std::max(0.0, exact_seconds - static_cast<double>(whole_minute_start));
+    }
     return advance_time_of_day(*time_, static_cast<std::uint32_t>(seconds));
 }
 
@@ -2463,6 +2473,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::TimeOfDay:
         time_ = decode_time_of_day(p);
         time_received_ = options_.session.clock ? options_.session.clock() : Clock::now();
+        if (time_) ++time_serial_;
         break;
     case Op::Weather:
         if (auto w = decode_weather(p)) {

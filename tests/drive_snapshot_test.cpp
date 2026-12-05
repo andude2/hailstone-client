@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "net/aa_packets.h"
 #include "net/drive_snapshot.h"
@@ -1002,4 +1003,54 @@ TEST_CASE("drive snapshot: NPC give, trade state sync, and merchant open work on
         return MockEqServer::count(server.zone_log, Op::MoveCoin) == move_coin_before + 4 &&
                MockEqServer::count(server.zone_log, Op::ShopSendParcel) == parcel_before + 1;
     }));
+}
+
+TEST_CASE("drive snapshot: OP_TimeOfDay advances to the live game time when captured") {
+    ManualClock clock;
+    clock.hold();
+    MockEqServer server;
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+    net::ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.snapshot_journal = true;
+
+    net::GameConnection source(game, options);
+    auto step = [&] {
+        source.update();
+        server.poll();
+    };
+    source.start(server.ticket());
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::CharacterSelect; }));
+    source.enter_world("Gennro");
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::InZone; }));
+
+    source.receive_zone_packet_for_test(encode(TimeOfDay{1, 0, 10, 5, 4009}));
+    REQUIRE(source.current_time_of_day());
+    CHECK(source.current_time_of_day()->hour == 1);
+
+    // 36 real minutes = 720 game minutes = 12 game hours (12 AM -> 12 PM noon, EQ hour 13).
+    clock.advance(std::chrono::seconds(36 * 60));
+    const auto live_tod = source.current_time_of_day();
+    REQUIRE(live_tod);
+    CHECK(live_tod->hour == 13);
+    CHECK(live_tod->minute == 0);
+
+    const DriveSnapshot snapshot = source.capture_snapshot();
+    int tod_packets = 0;
+    for (const auto& p : snapshot.packets) {
+        if (from_wire(p.opcode) == Op::TimeOfDay) ++tod_packets;
+    }
+    CHECK(tod_packets == 1);
+
+    net::ConnectionOptions viewer_options = quick_options();
+    viewer_options.session.clock = clock.source();
+    net::GameConnection restored(game, viewer_options);
+    restored.apply_snapshot(snapshot);
+    REQUIRE(restored.time_of_day());
+    CHECK(restored.time_of_day()->hour == 13);
+    CHECK(restored.time_of_day()->minute == 0);
+    REQUIRE(restored.current_time_of_day());
+    CHECK(restored.current_time_of_day()->hour == 13);
+    CHECK(restored.current_time_of_day()->minute == 0);
 }

@@ -563,14 +563,10 @@ int ClientApp::run() {
         }
         perf_ui_.mark(FramePhase::Ui);
 
-        if (conn_) {
-            const auto& tod = conn_->time_of_day();
-            if (tod && (!sky_time_seen_ || tod->hour != sky_time_seen_->hour || tod->minute != sky_time_seen_->minute ||
-                        tod->day != sky_time_seen_->day || tod->month != sky_time_seen_->month)) {
-                sky_clock_.set(tod->hour, tod->minute, t, tod->day, tod->month);
-                if (!sky_time_seen_) log::info("game time {}:{:02}, sky hour {:.2f}", tod->hour, tod->minute, sky_clock_.hour(t));
-                sky_time_seen_ = tod;
-            }
+        if (sky_clock_sync_.update(conn_.get(), sky_clock_, t) && !sky_time_logged_) {
+            if (const auto tod = conn_->current_time_of_day())
+                log::info("game time {}:{:02}, sky hour {:.2f}", tod->hour, tod->minute, sky_clock_.hour(t));
+            sky_time_logged_ = true;
         }
         bool in_world = screen_ == Screen::InGame && player_ready_;
         // Character select and creation: clz with the model player at noon (app/client_app_pregame.cpp).

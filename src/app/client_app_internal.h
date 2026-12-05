@@ -102,6 +102,7 @@
 #include "game/targeting.h"
 #include "game/target_indicator.h"
 #include "game/trade_rules.h"
+#include "app/sky_clock_sync.h"
 #include "game/sky_clock.h"
 #include "game/coords.h"
 #include "game/distance.h"
@@ -1783,7 +1784,8 @@ private:
     int time_type_ = 0;                                 // OP_NewZone time_type (scene lighting)
     game::SkyClock sky_clock_;                          // from OP_TimeOfDay
     float sky_hour_ = -1.0f;                            // its hour this frame (1.0 .. 24.99), -1 before the first
-    std::optional<net::TimeOfDay> sky_time_seen_;
+    SkyClockSync sky_clock_sync_;
+    bool sky_time_logged_ = false;
     std::unique_ptr<render::SpawnRenderer> spawn_renderer_;
     std::unique_ptr<SpellUi> spell_ui_; // spell gems, book, cast bar, buffs (app/spell_ui.h)
     game::TargetManager target_manager_; // the target keys' cycle lists and remembered targets

@@ -549,9 +549,11 @@ public:
     // The game state last given to the plugin hooks (plugin::kGameState*; 0 none yet).
     int hook_game_state() const { return hook_game_state_; }
     const std::optional<NewZone>& zone_info() const { return new_zone_; }
+    std::uint64_t connection_id() const { return connection_id_; }
     // The last server time is the sky clock's reference; the current calendar advances between packets.
     const std::optional<TimeOfDay>& time_of_day() const { return time_; }
-    std::optional<TimeOfDay> current_time_of_day() const;
+    std::uint64_t time_of_day_serial() const { return time_serial_; }
+    std::optional<TimeOfDay> current_time_of_day(double* subminute_real_seconds = nullptr) const;
     // D1 (docs/research/drive-headless.md): the recorded zone stream and the local state, and playing it into a
     // fresh connection. apply_snapshot leaves the connection in InZone; it sends nothing.
     DriveSnapshot capture_snapshot() const;
@@ -3766,9 +3768,11 @@ private:
         std::int64_t expires_ms;
     };
     std::optional<PendingArmorDye> pending_armor_dye_;
+    std::uint64_t connection_id_ = 0;
     std::optional<NewZone> new_zone_;
     std::optional<TimeOfDay> time_;
     std::chrono::steady_clock::time_point time_received_{};
+    std::uint64_t time_serial_ = 0;
     game::WorldState world_;
     bool own_spawn_seen_ = false;
     bool weather_seen_ = false;

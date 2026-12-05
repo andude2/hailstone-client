@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "app/sky_clock_sync.h"
 #include "assets/sky.h"
 #include "assets/sky_weather.h"
 #include "core/ini_file.h"
@@ -7,6 +8,10 @@
 #include <cmath>
 #include <numbers>
 #include "game_files.h"
+#include "manual_clock.h"
+#include "mock_server/harness.h"
+#include "net/game_connection.h"
+#include "net/zone_packets.h"
 
 using namespace hailstone::assets;
 
@@ -152,4 +157,55 @@ TEST_CASE("procedural sky clouds: weather.ini definitions and patch motion") {
     CHECK(p.angle > 6.2831854f); // not wrapped
     // Without a Duration a patch never fades.
     CHECK(hailstone::game::CloudLayer::opacity(p) == 1.0f);
+}
+
+TEST_CASE("SkyClockSync: stays synced across crew swaps and repeated OP_TimeOfDay packets") {
+    hailstone::test::ManualClock clock;
+    clock.hold();
+    hailstone::test::EmptyGameDir dir;
+    hailstone::GameDir game(dir.path());
+    hailstone::net::ConnectionOptions options = hailstone::test::quick_options();
+    options.session.clock = clock.source();
+
+    hailstone::net::GameConnection main_conn(game, options);
+    hailstone::net::GameConnection crew_conn(game, options);
+    hailstone::game::SkyClock sky_clock;
+    hailstone::app::SkyClockSync sync;
+
+    double t = 10.0;
+    CHECK_FALSE(sync.update(&main_conn, sky_clock, t));
+    CHECK_FALSE(sky_clock.valid());
+
+    main_conn.receive_zone_packet_for_test(hailstone::net::encode(hailstone::net::TimeOfDay{1, 0, 10, 5, 4009}));
+    CHECK(sync.update(&main_conn, sky_clock, t));
+    CHECK(sky_clock.valid());
+    CHECK(sky_clock.hour(t) == doctest::Approx(1.0f));
+
+    // Advance 36 real minutes + 1 real second: main_conn advances to 12:00 PM (EQ hour 13) + 1/3 min.
+    clock.advance(std::chrono::seconds(36 * 60 + 1));
+    t += 36.0 * 60.0 + 1.0;
+    CHECK(sky_clock.hour(t) == doctest::Approx(13.0f + 1.0f / 180.0f).epsilon(1e-4));
+
+    // Switch to a crew connection that received a different OP_TimeOfDay (11:30 PM = EQ hour 24, minute 30).
+    crew_conn.receive_zone_packet_for_test(hailstone::net::encode(hailstone::net::TimeOfDay{24, 30, 10, 5, 4009}));
+    CHECK(sync.update(&crew_conn, sky_clock, t));
+    CHECK(sky_clock.hour(t) == doctest::Approx(24.5f));
+
+    // Return to main_conn: sky_clock must resume at main_conn's live noon (13.0+), not rewind to midnight (1.0).
+    clock.advance(std::chrono::seconds(3));
+    t += 3.0;
+    CHECK(sync.update(&main_conn, sky_clock, t));
+    REQUIRE(main_conn.current_time_of_day());
+    CHECK(main_conn.current_time_of_day()->hour == 13);
+    CHECK(main_conn.current_time_of_day()->minute == 1);
+    CHECK(sky_clock.hour(t) == doctest::Approx(13.0f + 1.0f / 60.0f + 1.0f / 180.0f).epsilon(1e-4));
+
+    // A new OP_TimeOfDay packet with the exact same fields as the original must still re-seed sky_clock.
+    main_conn.receive_zone_packet_for_test(hailstone::net::encode(hailstone::net::TimeOfDay{1, 0, 10, 5, 4009}));
+    CHECK(sync.update(&main_conn, sky_clock, t));
+    CHECK(sky_clock.hour(t) == doctest::Approx(1.0f));
+
+    // Disconnecting resets the sky clock state.
+    CHECK_FALSE(sync.update(nullptr, sky_clock, t));
+    CHECK_FALSE(sky_clock.valid());
 }
