@@ -460,6 +460,23 @@ std::optional<BandolierPacket> decode_bandolier(const AppPacket& p) {
     });
 }
 
+std::optional<BandolierItemUpdate> decode_bandolier_item_update(const AppPacket& p) {
+    if (p.opcode != to_wire(Op::Bandolier) || p.data.size() < 17 || p.data.size() > 80) return std::nullopt;
+    const auto name = std::span<const std::byte>(p.data).subspan(16);
+    if (name.size() < 64 && std::find(name.begin(), name.end(), std::byte{0}) == name.end()) return std::nullopt;
+    auto v = detail::decode_with(p, [](ByteReader& r) {
+        if (r.le<std::uint32_t>() != 4) return BandolierItemUpdate{};
+        BandolierItemUpdate result;
+        result.old_item_id = r.le<std::uint32_t>();
+        result.item_id = r.le<std::uint32_t>();
+        result.icon = r.le<std::uint32_t>();
+        result.name = r.fixed_string(r.remaining());
+        return result;
+    });
+    if (!v || v->old_item_id == 0) return std::nullopt;
+    return v;
+}
+
 // ---------------------------------------------------------------- books
 
 AppPacket encode(const ReadBook& v) {
@@ -789,6 +806,61 @@ std::optional<PvPLeaderboard> decode_pvp_leaderboard(const AppPacket& p) {
         }
         return v;
     });
+}
+
+AppPacket encode_pvp_leaderboard_detail_request(std::string_view name) {
+    ByteWriter w;
+    w.le<std::uint32_t>(0);
+    w.fixed_string(name.substr(0, 63), 64);
+    return make_packet(Op::PVPLeaderBoardDetailsRequest, std::move(w));
+}
+
+std::optional<PvPLeaderboardDetail> decode_pvp_leaderboard_detail(const AppPacket& p) {
+    if (p.opcode != to_wire(Op::PVPLeaderBoardDetailsReply) || p.data.size() != 168) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        PvPLeaderboardDetail v;
+        v.player.name = r.fixed_string(64);
+        r.skip(64);
+        v.level = r.le<std::uint32_t>();
+        v.race = r.le<std::uint32_t>();
+        v.class_ = r.le<std::uint32_t>();
+        v.guild_id = r.le<std::uint32_t>();
+        v.total_aa = r.le<std::uint32_t>();
+        r.skip(4);
+        v.player.kills = r.le<std::uint32_t>();
+        v.player.deaths = r.le<std::uint32_t>();
+        v.player.infamy = r.le<std::uint32_t>();
+        v.player.points = r.le<std::uint32_t>();
+        return v;
+    });
+}
+
+std::optional<ZoneInstanceList> decode_zone_instance_list(const AppPacket& p) {
+    // The shorter layout omits the unused trailing word of the tenth row.
+    if (p.opcode != to_wire(Op::PickZoneWindow) || (p.data.size() != 212 && p.data.size() != 216)) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        ZoneInstanceList v;
+        r.skip(64);
+        v.session_id = r.le<std::uint64_t>();
+        const auto count = r.le<std::int32_t>();
+        if (count < 0 || count > 10) throw std::out_of_range("zone instance count");
+        r.skip(20);
+        v.rows.reserve(static_cast<std::size_t>(count));
+        for (std::int32_t i = 0; i < count; ++i) {
+            const auto zone_id = r.le<std::uint32_t>();
+            const auto players = r.le<std::int32_t>();
+            v.rows.push_back({zone_id, players});
+            if (i + 1 < count) r.skip(4);
+        }
+        return v;
+    });
+}
+
+AppPacket encode_zone_instance_selection(std::uint64_t session_id, std::uint32_t row) {
+    ByteWriter w;
+    w.le(session_id);
+    w.le(row);
+    return make_packet(Op::PickZone, std::move(w));
 }
 
 std::optional<CrystalCounts> decode_crystal_counts(const AppPacket& p) {

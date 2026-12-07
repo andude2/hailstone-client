@@ -332,7 +332,7 @@ int ClientApp::run() {
         update_lap.mark("automation");
         if (conn_ && screen_ == Screen::InGame && player_ready_) update_local_animation();
         if (conn_ && world_objects_ && screen_ == Screen::InGame && player_ready_) {
-            world_objects_->update(*conn_, collision_ ? &*collision_ : nullptr);
+            world_objects_->update(*conn_, collision_ ? &*collision_ : nullptr, &hidden_objects_);
             // A door that came or moved (a portal stone's base is one) is floor for ground_npcs.
             if (world_objects_->floor_generation() != grounded_doors_) {
                 grounded_doors_ = world_objects_->floor_generation();
@@ -716,7 +716,14 @@ int ClientApp::run() {
         }
         if (zone_particles_ && (in_world || pre_game)) zone_particles_->update(dt, camera_.position);
         if (switch_particles_ && in_world && conn_) {
-            switch_particles_->reconcile(conn_->doors());
+            if (hidden_objects_.empty()) {
+                switch_particles_->reconcile(conn_->doors());
+            } else { // (/debug_hide: a hidden particle switch's cloud goes too)
+                std::vector<game::Door> shown;
+                for (const auto& d : conn_->doors())
+                    if (!hidden_objects_.hidden(d)) shown.push_back(d);
+                switch_particles_->reconcile(shown);
+            }
             switch_particles_->update(dt, camera_.position);
         }
         if (spell_particles_ && in_world && conn_) {
@@ -876,9 +883,17 @@ int ClientApp::run() {
                     actor_renderer_->set_hidden_spawns(&market_hidden_);
                     actor_renderer_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_));
                     actor_renderer_->set_pose_view(plain_vp, shadows || light_shadows);
+                    actor_renderer_->set_camera_view(camera_.view());
+                    std::optional<render::ActorRenderer::SpawnPreview> housing_preview;
+                    if (!pre_game && conn_ && conn_->placement().active()) {
+                        const auto& placement = conn_->placement();
+                        if (const auto id = placement.npc_spawn_id())
+                            housing_preview = render::ActorRenderer::SpawnPreview{
+                                *id, game::placed_world_position(placement.ghost()), placement.ghost().heading};
+                    }
                     actor_renderer_->prepare_spawns(*f, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
                                                     pre_game ? pre_game_hidden_id() : hidden_spawn(), dt,
-                                                    /*defer_lighting=*/true);
+                                                    /*defer_lighting=*/true, housing_preview ? &*housing_preview : nullptr);
                     lap.mark("actors prepare_spawns");
                 }
                 emitter_view_proj_ = plain_vp;
@@ -902,10 +917,18 @@ int ClientApp::run() {
                         shadow_view.near_plane = game::iso_shadow_near(iso_focus_distance_, shadow_view.near_plane);
                         shadow_distance += iso_focus_distance_;
                     }
+                    shadow_cache_.set_enabled(vk_.scene_options().shadow_keep);
                     auto cascades = render::fit_shadow_cascades(
                         shadow_view, glm::vec3(lighting.to_light), std::min(shadow_distance, lit.far_plane),
-                        render::kShadowCasterReach, vk_.shadow_size());
+                        render::kShadowCasterReach, vk_.shadow_size(), shadow_cache_.padding());
+                    // The far cascades every few frames (render/shadows.h ShadowCascadeCache).
+                    shadow_cascades_drawn_ = shadow_cache_.plan(
+                        cascades, glm::vec3(lighting.to_light), vk_.shadow_size(),
+                        render::cover_contents(zone_renderer_->id(), vk_.shadow_generation(), 0));
                     render::set_shadows(lighting, cascades, vk_.shadow_size(), camera_.position, camera_.forward());
+                } else {
+                    shadow_cache_.invalidate();
+                    shadow_cascades_drawn_ = 0;
                 }
                 // Under the rain or snow, the zone seen from above: what is covered stays dry (render/cover_map.h).
                 const bool covering = modern && outdoor && vk_.shadows_enabled() && zone_renderer_ &&
@@ -1044,8 +1067,13 @@ int ClientApp::run() {
                 // on one thread: render/scene_recorder.h), then each layer's rendering executes its buffers in the inline
                 // order. Without them, or with display.parallel_record off, they are drawn inline as before.
                 shadow_layers_.clear();
+                std::size_t cascade_layers = 0;
                 if (shadows)
-                    for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) shadow_layers_.push_back(c);
+                    for (std::uint32_t c = 0; c < render::kShadowCascades; ++c)
+                        if (shadow_cascades_drawn_ & (1u << c)) {
+                            shadow_layers_.push_back(c);
+                            ++cascade_layers;
+                        }
                 if (draw_cover) shadow_layers_.push_back(render::kCoverLayer);
                 if (draw_water) shadow_layers_.push_back(render::kWaterLayer);
                 render::SceneRecorder& shadow_rec = *shadow_recorder_;
@@ -1070,7 +1098,7 @@ int ClientApp::run() {
                         shadow_rec.execute(*f, i);
                         vk_.end_shadow_cascade(*f);
                         // Timed between the renderings (the cascades come first in shadow_layers_).
-                        if (shadows && i + 1 == render::kShadowCascades) vk_.gpu_mark(*f, "sun shadows");
+                        if (shadows && i + 1 == cascade_layers) vk_.gpu_mark(*f, "sun shadows");
                     }
                     shadow_rec.reset();
                     lap.mark("shadow layers recorded");
@@ -1078,6 +1106,7 @@ int ClientApp::run() {
                 } else {
                     if (shadows)
                         for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) {
+                            if (!(shadow_cascades_drawn_ & (1u << c))) continue;
                             vk_.begin_shadow_cascade(*f, c);
                             zone_renderer_->draw_shadow(*f, c);
                             if (actor_renderer_) actor_renderer_->draw_shadow(*f, c);
@@ -1138,6 +1167,7 @@ int ClientApp::run() {
             // Its volumetric clouds are marched before the scene begins (a compute pass), through the plain view.
             sky_renderer_->prepare(*f, camera_.projection(width, height, lit.far_plane), camera_.view(), sky_frame);
         }
+        vk_.gpu_mark(*f, "sky prepare (clouds)"); // as the zone viewer's
         // The temporal upscaler follows the plain camera (render/temporal.h); begin_scene hands it to the scene's
         // shaders for their own motion, so it is given first.
         if (scene) vk_.set_temporal_view(camera_.view(), camera_.projection(width, height, lit.far_plane));
@@ -1195,11 +1225,19 @@ int ClientApp::run() {
             // character renderer's caches, in one. Nothing they read changes before rec.flush.
             static const char kActorsLane = 0;
             const void* const actors_lane = &kActorsLane;
-            // The GPU passes' marks (VkContext::gpu_mark) in the scene: only while it is drawn inline. Recorded on the
-            // workers, the scene's rendering holds nothing but the secondary buffers' execution, so no timestamp can
-            // go between them; VkContext then times the scene as a whole (begin_translucent, begin_overlay).
+            // The GPU passes' marks (VkContext::gpu_mark) in the scene. Recorded on the workers, the scene's rendering
+            // holds nothing but the secondary buffers' execution, so each mark is a timestamp in a buffer of its own.
+            static const char kGpuMarkLane = 0;
             const auto scene_mark = [&](const render::FrameInfo& fr, const char* name) {
-                if (!rec.active()) vk_.gpu_mark(fr, name);
+                if (!rec.active()) {
+                    vk_.gpu_mark(fr, name);
+                    return;
+                }
+                // Recorded on the workers: the mark is a job of its own, run between the jobs queued before and after
+                // it (each job is a secondary buffer, executed in order).
+                const int query = vk_.reserve_gpu_mark(fr, name);
+                if (query >= 0)
+                    rec.add(fr, &kGpuMarkLane, [this, query](const render::FrameInfo& r) { vk_.write_gpu_mark(r.cmd, query); });
             };
             // The land round an outdoor zone (render/horizon.h), under an open sky or none (not the planes' and
             // Luclin's painted skies). Set before the first draw is queued: a queued draw runs at rec.flush and reads
@@ -1224,11 +1262,15 @@ int ClientApp::run() {
             // The modern water reads the opaque world: the zone's other draws wait for VkContext::begin_translucent.
             const render::ZonePhase first = modern ? render::ZonePhase::Opaque : render::ZonePhase::All;
             if (zone_renderer_)
+            {
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
-                    scene_mark(fr, "zone depth prepass");
+                });
+                scene_mark(*f, "zone depth prepass");
+                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, first);
                 });
+            }
             lap.mark(rec.active() ? "zone queued" : "zone draw");
             scene_mark(*f, "zone");
             // Objects still draw their blended parts in the same call as their opaque parts.
@@ -1311,7 +1353,7 @@ int ClientApp::run() {
             // The depth copy is taken before the grass: the target ring lies on the ground under it, not on the
             // blades (a ring traced over them twists into a coil). The water, drawn after the grass, still meets it
             // in the depth buffer.
-            if (modern || (in_game && (target_ring_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
+            if (modern || (in_game && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
                 rec.flush(*f); // the opaque world, before its copies are taken
                 lap.mark("scene record (opaque)");
                 vk_.begin_translucent(*f, modern && zone_renderer_ && zone_renderer_->water_in_view(vp));
@@ -1405,6 +1447,7 @@ int ClientApp::run() {
                                            glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h));
                     draw_nameplates(*f, plain_vp, vp, f->extent, lit.far_plane, dt, t);
                     lap.mark("nameplates");
+                    if (!chat_bubbles_.empty()) draw_chat_bubbles(plain_vp, now);
                     draw_text_overlay();
                     lap.mark("text overlay");
                 }
@@ -1503,6 +1546,7 @@ int ClientApp::run() {
 void ClientApp::retire_world_geometry() {
     if (automation_) automation_->world_placement_cancel();
     world_anchors_.clear();
+    clear_chat_bubbles();
     world_scene_ = {};
     if (++world_epoch_ == 0) ++world_epoch_;
     if (automation_) automation_->world_unavailable();
@@ -1738,7 +1782,11 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         actor_emitters_->simulate_async(dt, bones);
         if (actor_glows_) {
             actor_glows_->set_view(camera_.view());
-            actor_glows_->update(dt, actor_glow_list_, bones);
+            actor_glows_->update(dt, actor_glow_list_, bones,
+                                 [actors](std::uint32_t id, const assets::AnimationClip*& clip, float& time,
+                                          bool& loop, float& scale, std::optional<assets::SequenceBlend>& from) {
+                                     return actors->drawn_clip(id, clip, time, loop, scale, from);
+                                 });
             actor_glows_->request_textures();
         }
     }
@@ -1843,7 +1891,7 @@ void ClientApp::pump_parked_connection() {
             log::info("crew: parked {} xtargets {}/{}", parked_conn_->character_name(), filled, slots.size());
         }
     }
-    parked_stats_->draw(*parked_conn_); // Closed window: update the parked player's ability and spell data.
+    parked_stats_->update(*parked_conn_); // Update the parked player's ability and spell data.
     parked_ability_host_.in_game = parked_conn_->in_zone();
     parked_ability_host_.character = parked_stats_->character();
 }

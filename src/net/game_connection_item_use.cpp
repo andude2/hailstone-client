@@ -505,9 +505,12 @@ Item* GameConnection::valid_cast_item() {
 void GameConnection::preview_item(const Item* item) {
     if (!in_zone_before_exit()) return;
     item_preview_.open = true; // vtable +0xd8 (1, 1, 1)
+    item_preview_.requested = item ? item->id : 0;
     if (!item) { // 0x6ff980(0, 1): the view and its buttons hidden, the label shown
         item_preview_.show = false;
         item_preview_.item.reset();
+        item_preview_.actor.reset();
+        item_preview_.effect = 0;
         ++item_preview_.serial;
         return;
     }
@@ -522,6 +525,7 @@ void GameConnection::preview_item_id(std::uint32_t item_id) {
         return;
     }
     item_preview_.open = true;
+    item_preview_.requested = item_id;
     send_zone(encode_item_preview_request(item_id));
 }
 
@@ -533,6 +537,8 @@ void GameConnection::handle_item_preview(const AppPacket& p) {
         return;
     }
     const game::ItemPreviewShow s = game::item_preview_show(r->item, r->trailing);
+    item_preview_.actor.reset();
+    item_preview_.effect = 0;
     item_preview_.show = s.show;
     item_preview_.on_player = s.on_player;
     if (s.show) item_preview_.item = std::move(r->item);

@@ -85,6 +85,8 @@ use the current local character, live player spawns, and available roster data. 
 ordinary name and color. Reformatting uses the message's structured fields where available. Incoming routing and
 shared text filters use the original message.
 
+Class-colored names use the palette from [Options → Colors → Class Colors](#class-colors).
+
 The editor's Lua window requests the native settings snapshot by revision only while shown. It reuses the native
 records and refreshes its filter and preview lists only when their inputs change. The HUD can keep the editor
 between updates. The actual chat rendering uses the standard path until a tab enables an optional format.
@@ -129,6 +131,27 @@ Tabs are kept in the character's `UI.ini` `[ChatManager]` beside the original's 
 frame, 1..32), `_TabOrder`, `_Highlight` and `_HighlightColor` per chat window, and `ChatGroup<g>_Selected` and
 `_Name` per frame. An older file (`ChatWindow<n>_Dock` and `_Up`) loads as it was: a docked window becomes a tab of
 its host's frame, the tab that was up selected. Tell tabs are not saved, as in the original.
+
+#### Chat bubbles
+
+Open **Chat Window Manager → Chat-wide settings → Chat bubbles** in Modern. The character's setting starts off,
+and the preview works while it is off. **Appearance** controls presets, size, width, background and text colors,
+opacity, channel or class coloring, speaker names, level and class badges, and tails. When first enabled, bubbles
+show Say from your character and nearby players. Use **Sources → NPC Say dialogue** to also show nearby NPC speech
+sent as Say, including regular scripted dialogue. Pets have their own source toggle.
+
+**Behavior** controls one-line truncation, wrapping, hover or click to expand, the maximum lines, height,
+message duration, fade, and replacing or stacking two messages from one speaker. Long messages start on one line
+with an ellipsis and expand to a maximum of four lines by default. The wrapped line limit ranges from two to six.
+**Visibility** sets range, screen count, overlap handling, line of sight from the camera, and whether combat hides
+bubbles. The screen limit starts at four, ranges from one to ten, and favors nearby speakers. First-person view
+has no visible model for your own speech. Sample scenes in the settings can demonstrate long or busy chat, combat,
+and an obstructed speaker. **Replay messages** previews the timing.
+
+The character's `UI.ini` saves these settings in `[ChatBubbles]`. The world renderer takes live speech after
+message hooks and shared text filters. It uses the current zone's spawn identity and discards speech on zone exit.
+Nameplate switches remain independent. Named NPCs follow the same level and class policy as nameplates. Chat tabs,
+logs, and message routing keep their existing behavior.
 
 ### Extended chat channels
 
@@ -247,6 +270,10 @@ The setting caps routine in-game HUD refreshes. Between refreshes, the client co
 full output resolution. Input and immediate interactions can refresh sooner. The scene, camera-relative nameplates,
 and other live overlays continue at their usual cadence. Login, loading, and modal dialogs can redraw every frame.
 The setting is independent of the game frame cap, VSync, and render scale.
+
+If a window drew with an old font atlas page during an atlas repack, its draw list cannot be kept for the next
+refresh. The Vulkan backend also skips individual draws whose texture has been retired or has an invalid handle,
+while continuing to draw the rest of the HUD.
 
 #### Kept windows
 
@@ -808,6 +835,7 @@ Helper: `lib/social.lua`.
   - A member dropped on a card, or "Move here", is selected in the game's list and that group's button pressed. The game enables those buttons only in a locked raid, so an unlocked raid's leader gets it locked first. A full group refuses the drop.
 - **RaidOptionsWindow**, **LFGuildWnd**.
 - **GuildManagementWnd**: roster, notes, message of the day, ranks. Promote, Demote, Make Leader and Remove ask first, naming the selected member; selecting another member puts the question away (Hailstone, as the gamepad pack).
+  - Guild starts closed on a fresh layout. Each character's UI.ini saves whether the window was open when they camped. Modern also restores whether it was rolled up.
 - **InspectWnd**: worn grid and gear by name.
 - **MailWindow**, **MailAddressBookWindow** and **MailCompositionWindow**.
 - **GroupSearchWnd**: your post (as player or group) beside sortable, searchable results; a group's members and wanted classes under it.
@@ -914,6 +942,16 @@ Its search field filters the open tab:
 - Words may be loose (`lib/fuzzy.lua`): initials of consecutive words ("fov" for Field of View), a word's letters in order from its first (four letters or more), or one letter off (five or more).
 - Key bindings, chat filters and colours match by name; the key list reads only rows in view without a search.
 - Empty sections are left out whole, and section buttons hide while searching. Tests: `tests/lua_scripts_test.cpp`, `tests/ui_pack_windows4_test.cpp`.
+
+#### Class Colors
+
+In Modern and Gamepad, open **Options → Colors → Class Colors** and choose a class to open the color picker. Use
+**Reset Class Colors** to restore the original chat palette for all 16 classes. The selections are saved per
+character. Guild and Raid rosters and other class displays use the shared palette. Chat tabs and overhead chat
+bubbles use it when class coloring is enabled in their own settings.
+
+Raid Options edits the same palette. Existing Raid Options overrides carry over. Older profiles used white for
+unset classes, so those entries use the chat defaults.
 
 #### QoL tab
 
@@ -1127,7 +1165,7 @@ BrowserWnd (`ui/modern/browser.lua`, `ui/gamepad/browser.lua`; docs/browser.md) 
 
 #### `lua_ui_scripts.cpp`
 
-ScriptsWnd (`ui/modern/scripts.lua`, `ui/gamepad/scripts.lua`; docs/plugins.md "The Scripts window") and the EQ menu's Lua Scripts row (`kMenuScripts`). `hs.Scripts([rescan])` reads the folders at most once a second, on the file thread (`core/file_writer.h`); `rescan` reads them at once.
+ScriptsWnd (`ui/modern/scripts.lua`, `ui/gamepad/scripts.lua`; docs/plugins.md "The Scripts window") and the EQ menu's Lua Scripts row (`kMenuScripts`). `hs.Scripts([rescan])` reads the folders at most once a second, on the file writer's reader thread (`core/file_writer.h`); `rescan` reads them at once.
 
 #### `lua_ui_luasocial.cpp`
 
@@ -1252,6 +1290,10 @@ MapViewWnd, MapToolbarWnd and EditLabelWnd (`map.lua`, `maptoolbar.lua`, `editla
 **Drawing**, as MapViewMap::Draw: the 472 × 360 fit; zoom (wheel ×1.5, buttons ×1.1, kept across zones, 1000 at first); pan; layer, label and height filters; label placement (24 places) and search; the maps directory combo (`Main` `MapSkin`); lines, labels, the line being walked, group members, the player's arrow (Sense Heading over 190, else a plus) along the compass heading, and "Range = n". Other players, NPCs and the target are not drawn; the modern map's Find marks are a Hailstone addition.
 
 **The toolbar** needs the Planes of Power bit: hover, marks, Ctrl-drag lasso, start / end line, add point, remove line, join at intersect, automap, add / edit / move / remove label, save. Colour buttons use `UiHost::pick_color`; Clear Map / Clear Layer confirm.
+
+**Selecting labels in Modern.** With the editing toolbar open, click a visible label's text or dot on your zone map.
+The selected label is circled in yellow and becomes the target of **Edit Label**, **Move To Me**, and **Remove Label**.
+Clicking empty map space clears the selection. Dragging still pans the map.
 
 **Saving.** Saved layers go to `servers/<profile>/maps/[<dir>/]<zone>_<n>.txt`, read before the server's, global and game maps (docs/layout.md "Maps"). Window settings are the UI ini's `[MapViewWnd]` keys (CMapViewWnd::LoadIniInfo / StoreIniInfo).
 
@@ -1492,7 +1534,7 @@ requests show as timed requests, about two a second. **Update every refresh** dr
 **GPU passes.** The "GPU passes" table shows each pass's time, averaged the same way, with the total: sun cascades, cover and water maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation.
 
 - Each is timed between `VkContext::gpu_mark` timestamps (`render/gpu_timer.h`), written only while the window is open and read back a frame or two late, so nothing waits on the GPU.
-- With `display.parallel_record` the scene shows as "scene opaque (worker-recorded)" and "scene (worker-recorded)"; `display.parallel_record 0` restores per-pass rows.
+- With `display.parallel_record` each mark in the scene is a timestamp in a secondary buffer of its own, executed between the draws before and after it, so the scene keeps its per-pass rows. "opaque resolve, copies" is the translucent split's resolve and copies; "scene end (resolve)" the scene's last resolve.
 - The zone viewer's `--gpu-timing` (with `--frames`) logs each pass's mean as `gpu pass: ...`.
 - `--bench N` (the viewer and the client) waits until the zone has settled and stayed so for `--bench-settle S`
   seconds (viewer 2, client 10), times N frames, logs one `bench:` line (mean, p50, p95, p99 and slowest frame time,

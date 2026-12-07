@@ -315,6 +315,7 @@ struct PlayerProfile {
     std::uint8_t guild_rank = 0;
     std::uint64_t exp = 0;
     std::uint32_t platinum_bank = 0, gold_bank = 0, silver_bank = 0, copper_bank = 0, platinum_shared = 0;
+    std::uint32_t radiant_crystals = 0, radiant_crystal_career = 0, ebon_crystals = 0, ebon_crystal_career = 0;
     std::uint32_t character_id = 0;
     std::uint32_t aa_exp = 0;
     std::uint32_t last_fellowship_join = 0;

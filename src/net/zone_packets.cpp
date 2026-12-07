@@ -818,7 +818,12 @@ std::optional<PlayerProfile> decode_player_profile(const AppPacket& p) {
         skip_counted(r, 8);  // guild tributes
         skip_u32(6);
         r.skip(125);
-        skip_u32(2 + 4 + 3); // crystals
+        skip_u32(2);
+        v.radiant_crystals = u32();
+        v.radiant_crystal_career = u32();
+        v.ebon_crystals = u32();
+        v.ebon_crystal_career = u32();
+        skip_u32(3);
         skip_counted(r, 1);  // 64-byte string
         r.skip(3);
         skip_u32(2);

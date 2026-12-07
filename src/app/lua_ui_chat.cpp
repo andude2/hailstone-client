@@ -290,13 +290,13 @@ std::size_t name_position(std::string_view text, std::string_view name) {
 struct SpeakerStyle {
     std::string_view name;
     std::string label;
-    std::uint32_t rgb = 0;
+    std::optional<std::uint32_t> rgb;
 };
 
-std::string styled_name(std::string_view name, bool link, std::uint32_t rgb) {
-    if (link && rgb) return std::format("<a WndNotify=\"{},{}\" Color=\"#{:06x}\">{}</a>", kNameLink, name, rgb, escape(name));
+std::string styled_name(std::string_view name, bool link, std::optional<std::uint32_t> rgb) {
+    if (link && rgb) return std::format("<a WndNotify=\"{},{}\" Color=\"#{:06x}\">{}</a>", kNameLink, name, *rgb, escape(name));
     if (link) return std::format("<a WndNotify=\"{},{}\">{}</a>", kNameLink, name, escape(name));
-    if (rgb) return std::format("<c \"#{:06x}\">{}</c>", rgb, escape(name));
+    if (rgb) return std::format("<c \"#{:06x}\">{}</c>", *rgb, escape(name));
     return escape(name);
 }
 
@@ -316,7 +316,7 @@ std::string escape_linking(std::string_view text, std::string& name, SpeakerStyl
         if (formatted || link) {
             const auto entry = formatted ? speaker.name : std::string_view(name);
             if (formatted) out += speaker.label;
-            out += styled_name(entry, link, formatted ? speaker.rgb : 0);
+            out += styled_name(entry, link, formatted ? speaker.rgb : std::nullopt);
             text.remove_prefix(at + entry.size());
         } else {
             out += "<c \"#ffcf70\" Bg=\"#614721\">" + escape(text.substr(at, mention.size())) + "</c>";
@@ -427,20 +427,22 @@ std::string channel_tag(const ChatPresentation& presentation, chat_tabs::Channel
     }
 }
 
+std::optional<std::uint32_t> class_text_color(std::uint32_t class_id) {
+    const auto* host = state().host;
+    return host ? host->class_colors.color(class_id) : ClassColors{}.color(class_id);
+}
+
 SpeakerStyle speaker_style(const ChatPresentation& speaker, const chat_tabs::Formatting& style) {
-    constexpr std::array<std::uint32_t, 16> palette{
-        0xdba774, 0xe9d1a8, 0xbfa6fa, 0xc788b1, 0x9dca8b, 0xebba89, 0xe3d677, 0xc4a4f1,
-        0xf3ac72, 0x85c8c2, 0xbf9bdb, 0xa1b4f5, 0xf3a49c, 0xe0a5ee, 0x87d8ad, 0xeb975b};
-    const bool known_class = speaker.class_id > 0 && speaker.class_id <= palette.size();
+    const auto class_color = class_text_color(speaker.class_id);
     SpeakerStyle result;
     if (style.show_level && speaker.level) result.label = std::to_string(speaker.level);
-    if (known_class && style.class_label != chat_tabs::ClassLabel::Off) {
+    if (class_color && style.class_label != chat_tabs::ClassLabel::Off) {
         if (!result.label.empty()) result.label += ' ';
         result.label += style.class_label == chat_tabs::ClassLabel::Abbreviation
             ? game::class_short_name(speaker.class_id) : game::class_name(speaker.class_id);
     }
     if (!result.label.empty()) result.label = "[" + escape(result.label) + "] ";
-    if (known_class && style.class_color) result.rgb = palette[speaker.class_id - 1];
+    if (style.class_color) result.rgb = class_color;
     if (result.rgb || !result.label.empty()) result.name = speaker.speaker;
     return result;
 }
@@ -456,6 +458,16 @@ std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, 
         ? formatted_stamp(stamps, stamp_rgb, sample_seconds / 3600, sample_seconds / 60 % 60, sample_seconds % 60)
         : timestamp_stml(l.time, stamps, stamp_rgb);
     out += std::format("<c \"#{:06x}\">", rgb & 0xffffff);
+    if (const auto& klass = l.presentation.who_class;
+        klass && klass->offset <= text.size() && klass->length <= text.size() - klass->offset) {
+        if (const auto color = class_text_color(klass->class_id)) {
+            out += escape(text.substr(0, klass->offset));
+            out += styled_name(text.substr(klass->offset, klass->length), false, color);
+            out += escape(text.substr(klass->offset + klass->length));
+            out += "</c>";
+            return out;
+        }
+    }
     std::string name = names ? link_name(l) : std::string();
     auto speaker = speaker_style(l.presentation, style);
     const std::string_view mention = style.mentions ? std::string_view(l.presentation.mention) : std::string_view();
@@ -547,10 +559,10 @@ void set_user_color(UiHost& host, int index, std::uint32_t rgb) {
     if (chat_ini.empty()) return;
     std::string base = std::format("User_{}_", index + 1);
     std::string red = base + "Red", green = base + "Green", blue = base + "Blue";
-    if (!save_chat_settings(chat_ini, "TextColors",
-                            {{red, std::to_string((rgb >> 16) & 0xff)},
-                             {green, std::to_string((rgb >> 8) & 0xff)},
-                             {blue, std::to_string(rgb & 0xff)}})) log::warn("cannot write {}", path_utf8(chat_ini));
+    save_chat_settings(chat_ini, "TextColors",
+                       {{red, std::to_string((rgb >> 16) & 0xff)},
+                        {green, std::to_string((rgb >> 8) & 0xff)},
+                        {blue, std::to_string(rgb & 0xff)}});
 }
 
 // CChatWindowManager::GetRGBAFromIndex @0x6508a0: the basic colours below 256, the eqclient.ini user colours from 256
@@ -656,7 +668,8 @@ struct ChatManager {
     std::uint64_t settings_revision = 1; // ManagerState reads the layout without caching or walking chat lines
     std::uint32_t next_serial = 1;
     const ui::ChatView* scanned = nullptr; // what scan_windows last looked at
-    std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_achievement_catalog = 0;
+    std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_class_colors = 0,
+                  scanned_achievement_catalog = 0;
     std::uint64_t scanned_groups = 0;
     std::uint64_t next_gen = 1;                             // ChatWnd::gen's source (never reset)
     ui::UiIni* ini = nullptr;
@@ -1219,8 +1232,9 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     ChatManager& m = manager();
     const auto* h = state().host;
     const auto catalog = h && h->conn ? h->conn->achievements().catalog_token() : 0;
+    const auto class_colors = h ? h->class_colors.revision() : 0;
     bool fresh = m.scanned != &v || m.scanned_serial != m.serial || m.scanned_colors != state().colors ||
-        m.scanned_achievement_catalog != catalog;
+        m.scanned_class_colors != class_colors || m.scanned_achievement_catalog != catalog;
     const bool groups_changed = m.scanned_groups != v.group_revision;
     if (!fresh && !groups_changed && m.scanned_revision == v.revision && wnd(w_asked).gen) return;
     std::array<std::uint64_t, kMaxChatWindows> first{}, last{};
@@ -1260,6 +1274,7 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     m.scanned_revision = v.revision;
     m.scanned_serial = m.serial;
     m.scanned_colors = state().colors;
+    m.scanned_class_colors = class_colors;
     m.scanned_achievement_catalog = catalog; // existing links revalidate after catalog replacement/retirement
     m.scanned_groups = v.group_revision;
 }

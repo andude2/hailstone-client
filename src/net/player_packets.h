@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "net/item_packets.h"
@@ -309,6 +310,13 @@ struct BandolierPacket {
 };
 std::optional<BandolierPacket> decode_bandolier(const AppPacket& p);
 
+// Action 4 updates every saved reference to an item. The name begins after the three 32-bit values.
+struct BandolierItemUpdate {
+    std::uint32_t old_item_id = 0, item_id = 0, icon = 0;
+    std::string name;
+};
+std::optional<BandolierItemUpdate> decode_bandolier_item_update(const AppPacket& p);
+
 // ---------------------------------------------------------------- books
 
 // OP_ReadBook (8216 bytes, BookRequest_Struct) both ways: u32 window
@@ -443,6 +451,24 @@ struct PvPLeaderboard {
     std::vector<PvPLeader> rows; // the named ones
 };
 std::optional<PvPLeaderboard> decode_pvp_leaderboard(const AppPacket& p);
+
+struct PvPLeaderboardDetail {
+    PvPLeader player;
+    std::uint32_t level = 0, race = 0, class_ = 0, guild_id = 0, total_aa = 0;
+};
+AppPacket encode_pvp_leaderboard_detail_request(std::string_view name);
+std::optional<PvPLeaderboardDetail> decode_pvp_leaderboard_detail(const AppPacket& p);
+
+struct ZoneInstanceChoice {
+    std::uint32_t zone_id = 0;
+    std::int32_t players = 0;
+};
+struct ZoneInstanceList {
+    std::uint64_t session_id = 0;
+    std::vector<ZoneInstanceChoice> rows;
+};
+std::optional<ZoneInstanceList> decode_zone_instance_list(const AppPacket& p);
+AppPacket encode_zone_instance_selection(std::uint64_t session_id, std::uint32_t row);
 // OP_CrystalCountUpdate (Z→C, 16 bytes, RoF2 order): radiant now, radiant career, ebon now, ebon career.
 struct CrystalCounts {
     std::uint32_t radiant = 0, radiant_career = 0, ebon = 0, ebon_career = 0;

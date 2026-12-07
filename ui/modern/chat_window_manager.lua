@@ -6,6 +6,8 @@ if not API.Supports("chat", "ManagerState") then return end
 local WINDOW = "ChatWindowManagerWindow"
 local TITLE = "Chat Window Manager"
 local ID = "Chat Window Manager###chat-window-manager"
+local bubbles = API.Supports("chat", "BubbleSettings") and API.Supports("chat", "SetBubbleSetting")
+  and dofile("lib/chat_bubble_manager.lua")
 local pages = { "Filters", "Formatting", "Appearance", "Tab settings" }
 local classLabels = { "Off", "Abbreviation", "Full name" }
 local channelLabels = { "Standard", "Full tags", "Short tags" }
@@ -161,6 +163,7 @@ local function choose(kind, item, nextPage)
   selectedKind, slot, serial = kind, item and item.slot or 0, item and item.serial or 0
   nameDraft, destination, destinationSerial, confirmation = item and item.name or "", nil, nil, nil
   if nextPage then page = nextPage end
+  if kind == "bubbles" then bubbles.Open() end
   filterRev, previewRev = nil, nil
   ui.Invalidate()
 end
@@ -722,6 +725,7 @@ local function drawDetail(x, y, w)
   local item = selectedItem()
   if selectedKind == "global" then
     label(x, y + 3 * s, "Chat-wide settings")
+    if bubbles and button("Chat bubbles", x + w - 104 * s, y, 104 * s, 25 * s) then choose("bubbles") end
     return globalPage(x, y + 35 * s, w)
   end
   if not item then return y end
@@ -779,6 +783,23 @@ local function drawManager(x, y, w, h, displayW, displayH)
     API.windows.Show(WINDOW, false)
   end
   rect(x + s, y + 47 * s, w - 2 * s, s, border)
+
+  if selectedKind == "bubbles" then
+    local crumb = x + w - 245 * s
+    if quietButton("Chat-wide settings", crumb, y + 9 * s, 116 * s, 28 * s, false, muted) then choose("global") end
+    label(crumb + 123 * s, y + 17 * s, "›", accent)
+    label(crumb + 139 * s, y + 17 * s, "Chat bubbles", muted)
+    at(x + s, y + 48 * s)
+    if ui.BeginChild("##chat bubble settings", w - 2 * s, h - 49 * s, false, ui.WindowFlags.NoBackground) then
+      local dx, dy = ui.GetCursorScreenPos()
+      local dw = ui.GetContentRegionAvail() - 26 * s
+      local bottom = bubbles.Draw(dx + 13 * s, dy + 13 * s, dw, s)
+      at(dx + s, bottom + 12 * s)
+      ui.Dummy(1, 1)
+    end
+    ui.EndChild()
+    return
+  end
 
   local cardMargin, listWidth = 13 * s, w - 26 * s
   local cardWidth = listWidth - (cardHeight and cardHeight > 146 * s and 13 * s or 0)
@@ -855,7 +876,8 @@ ui.window(TITLE, function()
     expandedHitModes, hitModeView, hitModeRevision = false, nil, nil
     page = "Formatting"
     local testPage = ui.GetSetting("test.page.ChatWindowManagerWindow")
-    if testPage == "Chat-wide settings" then choose("global")
+    if testPage == "Chat bubbles" and bubbles then choose("bubbles")
+    elseif testPage == "Chat-wide settings" then choose("global")
     else
       selectedKind, slot, serial = "tab", 0, nil
       local i = indexOf(pages, testPage)
@@ -863,10 +885,12 @@ ui.window(TITLE, function()
     end
     ui.SetNextWindowFocus()
   end
-  if not refresh() then return end
+  local editingBubbles = selectedKind == "bubbles"
+  if not editingBubbles and not refresh() then return end
   local io = ui.GetIO()
-  scale = math.min(io.uiScale or 1, io.width / 625)
-  local w, h = math.min(736 * scale, io.width - 16 * scale), math.min(724 * scale, io.height - 16 * scale)
+  scale = math.min(io.uiScale or 1, io.width / (editingBubbles and 980 or 625))
+  local width, height = editingBubbles and 1024 or 736, editingBubbles and 506 or 724
+  local w, h = math.min(width * scale, io.width - 16 * scale), math.min(height * scale, io.height - 16 * scale)
   local x = math.floor(math.max(0, math.min(positionX or (io.width - w) / 2, io.width - w)))
   local y = math.floor(math.max(0, math.min(positionY or (io.height - h) / 2, io.height - h)))
   ui.SetNextWindowPos(x, y, ui.Cond.Always)

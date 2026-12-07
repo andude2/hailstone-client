@@ -97,6 +97,7 @@ game::LeadershipBonuses GameConnection::leadership_bonuses() const {
 game::mechanics::LiveState GameConnection::live_state() const {
     game::mechanics::LiveState live;
     live.leadership = leadership_bonuses();
+    live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
     live.level = pstatus_.level;
     live.pvp_rules = pvp_rules_;
     live.class_mask = server_class_mask(); // the server extension's mask (NMS); 0 = the profile class only

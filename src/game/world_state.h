@@ -32,6 +32,8 @@ inline bool IsNaN(T x) {
 	return std::isnan(x);
 }
 
+namespace hailstone::net { struct CommercePreviewForm; }
+
 namespace hailstone::game {
 
 	// "a_rat01" -> "a rat", "#Guard_Bob00" -> "Guard Bob": leading '#' and trailing digits stripped, underscores to
@@ -2831,6 +2833,7 @@ namespace hailstone::game {
 
 		// EQPlayer::SetHeights(view_offset, anim_scale) for a spawn, from s.heights.height.
 		void set_heights(Spawn& s, float view_offset = 0.0f, float anim_scale = 1.0f) const;
+		Spawn make_preview_actor(const Spawn& base, const net::CommercePreviewForm& form) const;
 		// PlayerZoneClient::ChangeHeight @0x5a4ec0 (OP_ChangeSize): the spawn, then each spawn of its mount chain (its
 		// mount, that one's mount ...) with the same size and SetHeights(0, 1.0).
 		void change_height(Spawn& s, float size, float view_offset, float anim_scale);

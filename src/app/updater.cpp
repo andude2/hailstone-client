@@ -88,6 +88,8 @@ std::optional<Ed25519PublicKey> update_release_key() { return hex_decode<32>(HAI
 
 std::string default_addon_index() { return HAILSTONE_ADDON_INDEX; }
 
+std::string default_server_index() { return HAILSTONE_SERVER_INDEX; }
+
 std::string default_project_page() { return HAILSTONE_PROJECT_PAGE; }
 
 std::string newest_seen_release(const fs::path& data_dir, const std::string& feed) {

@@ -31,6 +31,7 @@ namespace {
 
 constexpr std::uint8_t kClassBanker = 40;
 constexpr float kInteractRange = 20.0f;
+constexpr std::int64_t kBankerChangeReplyMs = 5000;
 
 ItemSlot cursor_slot() { return ItemSlot::possessions(kSlotCursor); }
 
@@ -154,6 +155,28 @@ void GameConnection::update_bank() {
 
 // ---------------------------------------------------------------- coin
 
+bool GameConnection::can_exchange_bank_coins() const {
+    if (!bank_ || !in_zone_before_exit() || zone_change_pending_ || player_down() ||
+        banker_change_deadline_ms_ > session_now_ms()) return false;
+    const auto* me = world_.player();
+    const auto it = world_.spawns.find(bank_->banker_id);
+    if (!me || it == world_.spawns.end() || it->second.class_id != kClassBanker || it->second.is_corpse)
+        return false;
+    const glm::vec3 at = motion_known_ ? position_ : me->position;
+    return game::player_distance(&at, &it->second.position) <= kInteractRange;
+}
+
+bool GameConnection::exchange_bank_coins() {
+    if (!can_exchange_bank_coins()) return false;
+    const auto serial = bank_->serial;
+    const auto current = [this, serial] {
+        return bank_ && bank_->serial == serial && can_exchange_bank_coins();
+    };
+    if (!send_zone(encode_banker_change(), true, current)) return false;
+    banker_change_deadline_ms_ = session_now_ms() + kBankerChangeReplyMs;
+    return true;
+}
+
 std::optional<std::pair<int, std::uint32_t>> GameConnection::held_coin() const {
     for (int type = kCoinPlatinum; type >= kCoinCopper; --type) {
         if (auto amount = cursor_coins_[static_cast<std::size_t>(type)]) return std::pair{type, amount};
@@ -189,6 +212,7 @@ bool GameConnection::move_coin(int from, int to, int from_type, int to_type, std
     // (the server converts again, as EQEmu's OPMoveCoin does).
     if (!in_zone_before_exit() || from_type < 0 || from_type > 3 || to_type < 0 || to_type > 3 ||
         amount > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) return false;
+    if (banker_change_deadline_ms_ > session_now_ms()) return false;
     if (to == kCoinTrade && (from != kCoinCursor || from_type != to_type || !trade_ || !trade_->open)) return false;
     if (from == kCoinTrade) return false;
     // EQEmu keeps only platinum in the shared bank; its other coins have no counter here.

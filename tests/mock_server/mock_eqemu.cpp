@@ -508,6 +508,7 @@ void MockEqServer::send_zone_in(const MockCharacter& c, const MockZone& z) {
     spec.y = z.start_y;
     spec.z = z.start_z;
     spec.heading = z.start_heading;
+    spec.crystals = c.crystals;
     zone.send_reliable(build_player_profile(spec));
 
     Spawn own = make_spawn(c.name, config.own_spawn_id, 0, c.race, z.start_x, z.start_y, z.start_z, z.start_heading);

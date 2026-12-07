@@ -121,11 +121,7 @@ std::uint32_t command_category(int command) {
 
 bool key_command_dropped(int command) {
     using C = KeyCommand;
-    // Real estate: the items, manage and plot search windows and the item placement keys are kept; the trophies and
-    // help windows (none here) and the leave key (its __ExecuteCmd arm not traced) are not.
-    if (command == static_cast<int>(C::CMD_REAL_ESTATE_TROPHIES_WINDOW) ||
-        command == static_cast<int>(C::CMD_REAL_ESTATE_HELP_WINDOW) || command == static_cast<int>(C::CMD_REAL_ESTATE_LEAVE))
-        return true;
+    if (command == static_cast<int>(C::CMD_REAL_ESTATE_LEAVE)) return true;
     switch (static_cast<C>(command)) {
     case C::CMD_TOGGLEVOICEWIN:
     case C::CMD_TOGGLE_AUDIO_TRIGGER_WINDOW:
@@ -133,7 +129,6 @@ bool key_command_dropped(int command) {
     case C::CMD_TOGGLE_CLAIM_WIN:
     case C::CMD_MARKETPLACE_SILVER:
     case C::CMD_MARKETPLACE_GOLD:
-    case C::CMD_VOTE_RESULTS:
     case C::CMD_TOGGLE_TCG:
     case C::CMD_SOCIAL_SHARE:
     // The customer service (ticket) key runs Cmd_petition with no text (__ExecuteCmd case 108, as OPEN_ETN_HELP),

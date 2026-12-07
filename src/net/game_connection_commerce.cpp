@@ -730,8 +730,23 @@ void GameConnection::close_trade(bool completed) {
     trade_.reset();
 }
 
+void GameConnection::reset_commerce_compat() {
+    if (!item_commerce_text_.empty()) {
+        item_commerce_text_.clear();
+        ++item_commerce_revision_;
+    }
+    charity_points_.reset();
+    item_preview_.requested = 0;
+    item_preview_.actor.reset();
+    item_preview_.effect = 0;
+    marketplace_.preview.requested = 0;
+    marketplace_.preview.actor.reset();
+    marketplace_.preview.effect = 0;
+}
+
 void GameConnection::reset_commerce_for_zone() {
     merchant_.reset();
+    reset_commerce_compat();
     bank_.reset();
     quantity_.reset();
     parcel_status_ = ParcelStatus::None;
@@ -1153,7 +1168,13 @@ void GameConnection::point_merchant_purchase(std::uint32_t item_id) {
 void GameConnection::point_merchant_quote(const ItemSlot& slot) {
     if (!in_zone_before_exit() || !point_merchant_.npc || slot.type != kInvPossessions) return;
     point_merchant_.quote.reset();
+    point_merchant_.quoted_item_id = 0;
+    point_merchant_.quoted_serial.clear();
+    const Item* item = inventory_.at(slot);
+    if (!item) return;
     point_merchant_.quoted = slot;
+    point_merchant_.quoted_item_id = item->id;
+    point_merchant_.quoted_serial = item->serial;
     send_zone(encode_alt_currency_select(point_merchant_.npc, slot.slot, slot.sub));
 }
 
@@ -1161,6 +1182,7 @@ void GameConnection::point_merchant_sell() {
     auto& m = point_merchant_;
     if (!in_zone_before_exit() || !m.npc || !m.quote || m.quote->cost == 0) return;
     const Item* item = inventory_.at(m.quoted);
+    if (m.quoted_item_id && (!item || item->id != m.quoted_item_id || item->serial != m.quoted_serial)) return;
     if (!item || refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
     send_zone(encode_alt_currency_sell(m.npc, m.quoted.slot, m.quoted.sub, item->stackable() ? item->stack_count : 1,
                                        m.quote->cost));
@@ -1184,6 +1206,7 @@ std::uint32_t GameConnection::adventure_merchant_type(std::uint8_t class_id) {
     switch (class_id) {
     case 61: return 1; // LDoN
     case 59: return 2; // Discord
+    case 65: return 3; // Charity
     case 67: return 4; // Norrath's Keepers
     case 68: return 5; // Dark Reign
     default: return 0;
@@ -1245,7 +1268,7 @@ bool GameConnection::adventure_merchant_sell(const ItemSlot& slot) {
     const auto& m = adventure_merchant_;
     const Item* item = inventory_.at(slot);
     // EQEmu takes no sales from Discord merchants (nor does the client).
-    if (!in_zone_before_exit() || !m.npc || !item || m.type == 2) return false;
+    if (!in_zone_before_exit() || !m.npc || !item || m.type == 2 || m.type == 3) return false;
     if (refuse_kept(item, "sell")) return false; // Hailstone: game/kept_items.h
     if (!adventure_sell_price(item->ldon_price, item->ldon_sellback_rate, item->ldon_sold)) return false;
     send_zone(encode_adventure_merchant_sell(m.npc, slot.slot, slot.sub, item->stackable() ? item->stack_count : 1));

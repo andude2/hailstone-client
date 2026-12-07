@@ -62,6 +62,9 @@ struct ServerProfile {
     // means the one used last, assets.path. Picking the server on the login screen switches to it, and the Continue as
     // card shows and changes it (core/asset_folder_choice.h, asset_folder_text).
     std::string game_files;
+    // The server index's id for this server (core/server_index.h; "" added by hand): Find servers says it is added,
+    // and offers its new address when the index's changes.
+    std::string index_id;
 };
 
 // A name made safe as one folder name on every file system: characters other than letters, digits, space, '-',
@@ -140,11 +143,12 @@ const SavedAccount* find_account(const ServerProfile& profile, std::string_view 
 
 // Records the character an account entered on a world (SavedAccount::character and world) in
 // servers/<id>/server.ini, read fresh so another Hailstone's changes stay. Only for an account the profile has; false
-// when nothing was written.
+// when nothing changed. The save goes to the file thread without waiting (core/file_writer.h); a load_profile right
+// after reads the new text.
 bool note_account_character(std::string_view id, std::string_view username, std::string_view world,
                             std::string_view character, const std::filesystem::path& servers = platform::servers_dir());
 // Replaces the account's characters on this world with the ones its character select lists (those of other worlds
-// stay); false when nothing changed or the account is not saved.
+// stay); false when nothing changed or the account is not saved. Saved as note_account_character saves.
 bool note_account_characters(std::string_view id, std::string_view username, std::string_view world,
                              const std::vector<SavedCharacter>& characters,
                              const std::filesystem::path& servers = platform::servers_dir());

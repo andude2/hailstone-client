@@ -44,6 +44,8 @@ std::string default_update_feed();
 std::optional<Ed25519PublicKey> update_release_key();
 // The add-on index's address (CMake HAILSTONE_ADDON_INDEX, core/addon_index.h; "" none), signed with the release key.
 std::string default_addon_index();
+// The server index's address (CMake HAILSTONE_SERVER_INDEX, core/server_index.h; "" none), signed with the release key.
+std::string default_server_index();
 // Hailstone's page (CMake HAILSTONE_PROJECT_PAGE), which the login screen links to.
 std::string default_project_page();
 

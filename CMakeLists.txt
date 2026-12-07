@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.4 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.5 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -132,6 +132,7 @@ add_library(hailstone_engine STATIC
   src/core/addon_dependency.cpp
   src/core/addon_manifest.cpp
   src/core/addon_index.cpp
+  src/core/server_index.cpp
   src/core/changelog.cpp
   src/core/addon_source.cpp
   src/core/binary_header.cpp
@@ -221,6 +222,13 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_item_use.cpp
   src/net/game_connection_commerce.cpp
   src/net/game_connection_bank.cpp
+  src/net/game_connection_item_transactions.cpp
+  src/net/item_transaction_packets.cpp
+  src/net/commerce_compat_packets.cpp
+  src/net/game_connection_commerce_compat.cpp
+  src/net/inventory_reconcile_packets.cpp
+  src/net/game_connection_inventory_reconcile.cpp
+  src/net/mercenary_support_packets.cpp
   src/net/game_connection_item_sort.cpp
   src/net/merchant_packets.cpp
   src/net/trade_packets.cpp
@@ -249,6 +257,8 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_soulmarks.cpp
   src/net/game_connection_staff_actions.cpp
   src/net/game_connection_staff_lookup.cpp
+  src/net/game_connection_zone_compatibility.cpp
+  src/net/game_connection_polls.cpp
   src/net/game_connection_progress.cpp
   src/net/game_connection_shroud.cpp
   src/net/game_connection_player.cpp
@@ -339,6 +349,8 @@ add_library(hailstone_engine STATIC
   src/net/world_packets.cpp
   src/net/zone_packets.cpp
   src/net/directed_motion_packets.cpp
+  src/net/zone_compatibility_packets.cpp
+  src/net/neighborhood_poll_packets.cpp
   src/core/game_dir.cpp
   src/core/asset_folder.cpp
   src/core/asset_folder_choice.cpp
@@ -392,6 +404,7 @@ add_library(hailstone_engine STATIC
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_suggest.cpp
+  src/app/server_finder.cpp
   src/app/addon_requirements.cpp
   src/app/connection_frontend.cpp
   src/app/addon_upscaler_policy.cpp
@@ -434,6 +447,7 @@ add_library(hailstone_engine STATIC
   src/assets/zone_flora.cpp
   src/assets/zone_hooks.cpp
   src/assets/item_model_hooks.cpp
+  src/assets/actor_model_hooks.cpp
   src/assets/animation_track.cpp
   src/assets/character_memory.cpp
   src/assets/character.cpp
@@ -671,6 +685,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_tint.cpp
   src/app/lua_ui_customization.cpp
   src/app/lua_ui_dialogs.cpp
+  src/app/class_colors.cpp
   src/app/lua_ui_menu.cpp
   src/app/spawn_interaction.cpp
   src/app/lua_ui_social.cpp
@@ -691,7 +706,10 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_mail.cpp
   src/app/lua_ui_merc.cpp
   src/app/lua_ui_chat.cpp
+  src/app/lua_ui_chat_bubbles.cpp
   src/app/chat_tab_bar.cpp
+  src/app/chat_bubble_feed.cpp
+  src/app/chat_bubble_renderer.cpp
   src/app/chat_tabs_command.cpp
   src/app/lua_ui_spellbook.cpp
   src/app/lua_ui_abilities.cpp
@@ -708,6 +726,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_compare.cpp
   src/app/lua_ui_find.cpp
   src/app/lua_ui_fellowship.cpp
+  src/app/lua_ui_polls.cpp
   src/app/lua_ui_story.cpp
   src/app/lua_ui_journal.cpp
   src/app/lua_ui_login.cpp
@@ -741,6 +760,9 @@ add_library(hailstone_engine STATIC
   src/render/actor_renderer.cpp
   src/render/actor_layers.cpp
   src/render/object_renderer.cpp
+  src/app/debug_hide.cpp
+  src/app/debug_m2_creature.cpp
+  src/app/debug_m2_item.cpp
   src/app/world_objects.cpp
   src/app/world_objects_ladder.cpp
   src/render/vma_impl.cpp
@@ -862,6 +884,9 @@ set(HAILSTONE_UPDATE_FEED "https://github.com/projecthailstone/hailstone-client/
 # The add-on index (core/addon_index.h, docs/addons.md "Suggested add-ons"), signed with the same release key.
 set(HAILSTONE_ADDON_INDEX "https://raw.githubusercontent.com/projecthailstone/hailstone-addon-index/HEAD/hailstone-addon-index.txt"
     CACHE STRING "The add-on index's address; empty: no suggested add-ons")
+# The server index (core/server_index.h, docs/server-index.md), signed with the same release key.
+set(HAILSTONE_SERVER_INDEX "https://raw.githubusercontent.com/projecthailstone/hailstone-server-index/HEAD/hailstone-server-index.txt"
+    CACHE STRING "The server index's address; empty: no Find servers list")
 # Hailstone's page, which the login screen's GitHub button opens (docs/updater.md "What the player sees").
 set(HAILSTONE_PROJECT_PAGE "https://github.com/projecthailstone/hailstone-client" CACHE STRING "Hailstone's web page")
 # A server whose patcher installs Hailstone inside the EverQuest folder (<EverQuest>/hailstone/) builds with this on:
@@ -884,7 +909,8 @@ if(NOT HAILSTONE_UPDATE_KEY STREQUAL HAILSTONE_UPDATE_KEY_DEFAULT)
 endif()
 set_property(SOURCE src/app/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_UPDATE_FEED="${HAILSTONE_UPDATE_FEED}" HAILSTONE_UPDATE_KEY="${HAILSTONE_UPDATE_KEY}"
-             HAILSTONE_ADDON_INDEX="${HAILSTONE_ADDON_INDEX}" HAILSTONE_PROJECT_PAGE="${HAILSTONE_PROJECT_PAGE}")
+             HAILSTONE_ADDON_INDEX="${HAILSTONE_ADDON_INDEX}" HAILSTONE_SERVER_INDEX="${HAILSTONE_SERVER_INDEX}"
+             HAILSTONE_PROJECT_PAGE="${HAILSTONE_PROJECT_PAGE}")
 target_link_libraries(hailstone_engine PUBLIC SDL3::SDL3 Vulkan::Headers volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(hailstone_engine PUBLIC ws2_32 advapi32 dbghelp winhttp ole32 shell32)
@@ -912,6 +938,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/zone.vert
   shaders/zone.frag
   shaders/zone_fog.frag
+  shaders/zone_fog_up.frag
   shaders/zone_depth.frag
   shaders/spawn.vert
   shaders/spawn.frag
@@ -1039,7 +1066,8 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp)
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
 # Windows: a Release (or MinSizeRel) client is a GUI program, so no console window opens beside it; main() stays the
@@ -1280,6 +1308,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_dependency_test.cpp
     tests/addon_manifest_test.cpp
     tests/addon_index_test.cpp
+    tests/server_index_test.cpp
     tests/changelog_test.cpp
     tests/addon_dependency_gate_test.cpp
     tests/addon_install_test.cpp
@@ -1386,6 +1415,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zone_flora_test.cpp
     tests/client_info_commands_test.cpp
     tests/gameplay_commands_test.cpp
+    tests/gameplay_candidates_test.cpp
     tests/mouse_look_test.cpp
     tests/mouse_capture_test.cpp
     tests/asset_picker_test.cpp
@@ -1472,6 +1502,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/chat_filter_routes_test.cpp
     tests/chat_filter_menu_test.cpp
     tests/chat_stock_colors_test.cpp
+    tests/chat_bubble_feed_test.cpp
+    tests/chat_bubble_manager_test.cpp
+    tests/chat_bubble_renderer_test.cpp
+    tests/chat_bubbles_settings_test.cpp
     tests/hot_button_drag_test.cpp
     tests/ui_keyboard_capture_test.cpp
     tests/inventory_hot_button_test.cpp
@@ -1557,9 +1591,16 @@ if(HAILSTONE_BUILD_TESTS)
     tests/passage_of_time_test.cpp
     tests/eye_control_test.cpp
     tests/item_packets_test.cpp
+    tests/commerce_compat_test.cpp
+    tests/inventory_reconcile_test.cpp
+    tests/item_transaction_test.cpp
+    tests/mercenary_trophy_test.cpp
     tests/augments_test.cpp
     tests/evolving_transfer_test.cpp
     tests/item_preview_test.cpp
+    tests/debug_hide_test.cpp
+    tests/debug_m2_creature_test.cpp
+    tests/debug_m2_item_test.cpp
     tests/doors_test.cpp
     tests/touching_switch_test.cpp
     tests/position_tracker_test.cpp
@@ -1771,6 +1812,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/loot_test.cpp
     tests/player_menu_test.cpp
     tests/connection_state_test.cpp
+    tests/zone_compatibility_test.cpp
+    tests/neighborhood_polls_test.cpp
     tests/texpack_test.cpp
     tests/texpack_materials_test.cpp
     tests/gltf_mesh_test.cpp

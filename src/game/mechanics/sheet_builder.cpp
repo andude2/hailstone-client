@@ -14,6 +14,20 @@
 
 namespace hailstone::game::mechanics {
 
+TrophyEffectSlots active_trophy_effect_slots(const net::TrophyTributeState& trophy, std::uint32_t guild_id) {
+    const auto slots = [](const auto& benefits) {
+        std::uint16_t mask = 0;
+        for (std::size_t i = 0; i < benefits.size(); ++i)
+            if (benefits[i].present()) mask |= static_cast<std::uint16_t>(1u << i);
+        return mask;
+    };
+    TrophyEffectSlots result;
+    if (trophy.personal_known && trophy.personal.active) result.personal = slots(trophy.personal.benefits);
+    if (guild_id && guild_id != net::kTributeNone && trophy.guild_known && trophy.guild.guild_id == guild_id &&
+        trophy.guild.active && trophy.guild_opted_in.value_or(true)) result.guild = slots(trophy.guild.benefits);
+    return result;
+}
+
 SpellLookup spell_lookup(const SpellTable& table) {
     return [&table](std::int32_t id) -> const SpellData* {
         return id > 0 ? table.get(static_cast<std::uint32_t>(id)) : nullptr;
@@ -122,6 +136,16 @@ void build_sheet_into(CharacterSheet& s, const net::PlayerProfile& p, const Inve
     for (std::int16_t slot = 0; slot < net::kGuildTributeSlots; ++slot)
         if (const net::Item* item = inventory.at({net::kInvGuildTribute, slot, -1, -1}))
             s.extra_items[15 + static_cast<std::size_t>(slot)] = *item;
+    // A trophy effect requires both the active selection and its corresponding item.
+    const auto copy_trophy_items = [&](std::int16_t type, std::int16_t count, std::size_t offset, std::uint16_t slots) {
+        for (std::int16_t slot = 0; slot < count; ++slot) {
+            if ((slots & (1u << slot)) == 0) continue;
+            if (const net::Item* item = inventory.at({type, slot, -1, -1}))
+                s.extra_items[offset + static_cast<std::size_t>(slot)] = *item;
+        }
+    };
+    copy_trophy_items(net::kInvTrophyTribute, net::kPersonalTrophySlots, 5, live.trophy_effects.personal);
+    copy_trophy_items(net::kInvGuildTrophyTribute, net::kGuildTrophySlots, 17, live.trophy_effects.guild);
 
     s.buffs.assign(kPlayerBuffSlots, SheetBuff{});
     for (std::size_t i = 0; i < s.buffs.size() && i < spells.buffs.size(); ++i) {
@@ -238,6 +262,8 @@ std::uint64_t sheet_inputs_fingerprint(const net::PlayerProfile& p, const Invent
     f.add(live.leadership.mana);
     f.add(live.leadership.hp_regen);
     f.add(live.leadership.offense);
+    f.add(live.trophy_effects.personal);
+    f.add(live.trophy_effects.guild);
     f.add(live.level);
     f.add(live.class_mask);
     f.add(live.focus_classes);

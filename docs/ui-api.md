@@ -296,6 +296,13 @@ Callbacks run as their registered source, under the intersection of captured and
 - Dispatch nesting is limited to eight.
 - A saved function or proxy identity is not a lifecycle token: keep handles and use `IsRegistered`.
 
+## Map label selection
+
+UI API 1.20 adds an optional tenth argument, `selectLabel`, to `hs.UI.map.DrawZone` (`hs.DrawZoneMap`).
+Pass true on a left-button release over the canvas after a click. With the toolbar open on the player's zone,
+the visible saved label under the pointer is selected for the toolbar, or an empty click clears the selection.
+This uses the label's drawn text and dot, respects the canvas clip and map filters, and leaves the return values unchanged.
+
 ## Map overlays
 
 API 1.13 gives `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`) a ninth argument, `hovered`: true while the pointer
@@ -508,6 +515,25 @@ API 1.7 adds `character.ClassName(id[, short])` (flat `hs.ClassName`) and `chara
 it (`set_class_name`, docs/plugins.md), else the stock one. Text the client hands over (labels, rows, `className` at
 character select) already carries these. An interface mapping text back to a class, or with its own class list, asks
 `ClassName` by id and keys caches on `ClassNamesRevision()`.
+
+## Class colors
+
+The `settings` module exposes the same per-character palette used in Options and Raid Options. Playable class IDs
+are `1` through `16`. Class colors apply to class labels and to chat names and bubbles with class coloring enabled.
+
+- `ClassColor(classId)` returns `r, g, b` in the range `0` to `1`, or `nil` for an invalid class ID. The original
+  chat colors supply the defaults.
+- `ClassColorPick(classId)` opens the color picker for the class and returns whether it opened. Accepting the
+  picker saves the color. Canceling keeps the current color.
+- `ClassColorReset([classId])` restores the default for the supplied class, or for every class when the argument
+  is omitted. It returns whether the reset succeeded.
+
+Pick and reset return `false` for an invalid class ID or if the character layout is unavailable. Callers without
+`commands` permission get `nil` from the capability gate.
+
+When a stock `/who` result shows a playable class, `character.WhoResults()` includes `displayClass`,
+`displayClassId`, and `displayClassOffset` (a one-based byte offset into `line`). These fields are absent when
+the class is hidden or a server extension supplies the result text.
 
 ## Zone entries
 
@@ -844,6 +870,25 @@ UI API 1.18 adds `hs.UI.network.Stats()` for compact network meters. The seven r
   A history display can use the epoch to clear old data and the sample number to skip duplicate readings.
 
 Reading the metrics sends no requests. Network values are only available while the zone connection is active.
+
+## Chat bubble settings
+
+UI API 1.19 adds `hs.UI.chat.BubbleSettings([revision[, into]])` and
+`hs.UI.chat.SetBubbleSetting(key, value)`. The reader returns the current revision and, when it differs from the
+argument, a settings record. Pass a retained plain table as `into` to reuse it. The writer requires `commands`
+and an active character layout. It returns false for unknown keys, out-of-range values, or values of the wrong type.
+
+- Boolean keys include `enabled`, `channelSay`, `channelGroup`, `channelGuild`, `channelRaid`, `channelShout`,
+  `channelTell`, `channelEmote`, `channelOOC`, `own`, `players`, `npcs`, `pets`, `showName`, `showBadge`, `tail`,
+  `los` and `combat`.
+  The default sources are `channelSay`, `own`, and `players`. Set `npcs` to opt into attributed nearby NPC dialogue
+  on the Say channel. Pet speech uses `pets`.
+- Numeric keys include `size` and `width` (pixels), `opacity` (percent), `lines`, `offset` (pixels), `duration` and
+  `fade` (seconds), `distance` (world units), and `limit`. The three colors (`background`, `textColor`, `border`)
+  are RGB integers. `lines` ranges from 2 to 6 and `limit` ranges from 1 to 10. Both default to 4.
+- Choice keys include `preset` (`classic`, `color`, `contrast`, `custom`), `colorMode` (`neutral`, `channel`,
+  `class`), `longMode` (`expand`, `wrap`, `clip`), `stack` (`replace`, `stack`), and `overlap` (`shift`, `hide`).
+  Applying a preset changes its appearance fields together. Editing one of those fields selects Custom.
 
 ## Adding a new client feature
 

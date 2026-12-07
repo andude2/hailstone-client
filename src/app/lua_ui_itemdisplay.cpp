@@ -70,7 +70,7 @@ void transfer_item(lua_State* L, const net::Item& item) {
     lua_setfield(L, -2, "maxLevel");
     lua_pushnumber(L, std::isfinite(item.evolving.progress) ? item.evolving.progress : 0.0);
     lua_setfield(L, -2, "progress");
-    lua_pushinteger(L, item.icon);
+    lua_pushinteger(L, game::item_icon(item));
     lua_setfield(L, -2, "icon");
 }
 
@@ -297,6 +297,22 @@ public:
     void child(UiHost& host, std::string_view id, Child& out) override {
         const game::ItemDisplay* d = display(host);
         if (!d) return;
+        if (id == "IDW_ScrollClassLevels") {
+            out.shown = !d->scroll_class_levels.empty();
+            if (*out.shown) out.text = d->scroll_class_levels;
+            return;
+        }
+        if (int n = index_after(id, "IDW_ItemInfoRich"); n >= 1) {
+            out.shown = false;
+            if (n <= static_cast<int>(d->info.size())) {
+                const auto& rich_text = d->info[static_cast<std::size_t>(n - 1)].rich_text;
+                if (!rich_text.empty()) {
+                    out.shown = true;
+                    out.text = rich_text;
+                }
+            }
+            return;
+        }
         if (int n = index_after(id, "IDW_ItemInfo"); n >= 1) {
             if (n > static_cast<int>(d->info.size())) {
                 out.shown = false;
@@ -364,7 +380,7 @@ public:
         }
         if (int n = socket_of(id); n >= 0) {
             const game::AugmentSocketRow& socket_row = sockets_.rows[static_cast<std::size_t>(n)];
-            socket_child(host, id, socket_row, socket_row.shown, out);
+            socket_child(host, id, n, socket_row, socket_row.shown, out);
             return;
         }
         if (id.starts_with("IDW_Appearance_Socket")) {
@@ -373,7 +389,7 @@ public:
                 out.tooltip = sockets_.buy_tooltip;
                 return;
             }
-            socket_child(host, id, sockets_.appearance, sockets_.appearance_shown, out);
+            socket_child(host, id, sockets_.appearance_socket, sockets_.appearance, sockets_.appearance_shown, out);
             return;
         }
         if (id == "IDW_ModButtonLabel") {
@@ -383,7 +399,7 @@ public:
         if (id == "IconButton") {
             const net::Item* it = item(host);
             if (it && host.textures)
-                if (auto cell = host.textures->item_icon(it->icon)) {
+                if (auto cell = host.textures->item_icon(game::item_icon(*it))) {
                     out.decal.kind = ChildArt::Image;
                     out.decal.cell = *cell;
                 }
@@ -533,10 +549,14 @@ private:
     }
 
     // A socket screen's children: the screen shown, the button's decal (the augment's icon) and tooltip, the STML.
-    void socket_child(UiHost& host, std::string_view id, const game::AugmentSocketRow& row, bool shown, Child& out) {
+    void socket_child(UiHost& host, std::string_view id, int socket, const game::AugmentSocketRow& row, bool shown,
+                      Child& out) {
         if (id.ends_with("_Screen")) {
             out.shown = shown;
         } else if (id.ends_with("_Item")) {
+            const net::Item* it = item(host);
+            out.enabled = shown && row.filled && it && host.conn && host.context_menus() &&
+                          game::augment_socket_menu_item(*it, socket, host.conn->augment_context());
             out.tooltip = row.tooltip;
             out.decal.kind = ChildArt::None;
             if (row.filled && host.textures)
@@ -595,19 +615,23 @@ private:
         auto now = net::GameConnection::now_ms();
         const net::GameConnection& c = *host.conn;
         const auto presentation_revision = c.server_ext().item_presentation_revision(c);
+        const auto commerce_revision = c.item_commerce_revision();
         // Spell Slot Details (the QoL tab), as the server's [qol] allows it (app/qol_policy.h), and its colours.
         const bool extended = host.get_option ? host.get_option("show_extended_spell_data") > 0
                                               : c.client_option(game::ClientOption::ShowExtendedSpellData);
         const auto colors = spell_slot_colors(host.slot_colors, host.get_option);
         // The key, compared field by field each frame (no string built): a new key builds again at once.
-        const bool same = cached_ && key_.matches(*it, extended, colors);
-        if (cached_presentation_revision_ != presentation_revision || (cached_ && !same)) {
+        const auto palette_revision = host.class_colors.revision();
+        const bool same = cached_ && key_.matches(*it, extended, colors, palette_revision);
+        const bool presentation_changed =
+            cached_presentation_revision_ != presentation_revision || cached_commerce_revision_ != commerce_revision;
+        if (presentation_changed || (cached_ && !same)) {
             layout_.reset();
             build_flags_ = 1;
         }
         // Otherwise once a second: the display also reads the character (usable, compared), the level, the heading
         // (a compass) and the server plugin's lines, which have no change signal to key on.
-        if (same && cached_presentation_revision_ == presentation_revision && now - built_ms_ < 1000) return &*cached_;
+        if (same && !presentation_changed && now - built_ms_ < 1000) return &*cached_;
         // BuildItemInfo's 0x7b28a0 on the shown item (the stats-disabled bytes: game/augments.h), with
         // GetGameFeature(UseItem) and GetGameFeature(Ornament); the item's header slot is its ItemGlobalIndex.
         net::Item& shown = (*host.item_displays)[static_cast<std::size_t>(n_)];
@@ -620,8 +644,10 @@ private:
         ctx.player_level = c.player_status().level;
         ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
         ctx.player_classes = c.player_class_mask();
+        ctx.class_color = [&host](std::uint32_t id) { return host.class_colors.color(id); };
         ctx.modified = modified_;
         ctx.heading = host.in_game ? host.heading : -1.0f; // a compass item's direction
+        ctx.power_source_drain = host.in_game ? c.power_source_drain(shown) : std::nullopt;
         ctx.show_extended_spell_data = extended;
         ctx.slot_colors = colors;
         const game::mechanics::Character* ch = host.character;
@@ -632,7 +658,15 @@ private:
         ctx.can_use_all = all;
         ctx.level_needed_line = c.server_ext().level_needed_line(c);
         ctx.item_flags = [&c](const net::Item& item, std::string_view flags) { return c.server_ext().item_flags(c, item, flags); };
-        ctx.item_description_append = [&c](const net::Item& item) { return c.server_ext().item_description_append(c, item); };
+        ctx.item_description_append = [&c](const net::Item& item) {
+            auto text = c.server_ext().item_description_append(c, item);
+            auto commerce = c.item_commerce_description(item.id);
+            if (commerce.empty()) return text;
+            if (!text || text->empty()) return std::optional<std::string>(std::move(commerce));
+            *text += '\n';
+            *text += commerce;
+            return text;
+        };
         ctx.can_equip = [ch, classes, all](const net::Item& i) {
             if (!all && !game::can_use_class(i, classes)) return false;
             if (!all && ch && !ch->can_use_item(i, false)) return false;
@@ -644,8 +678,9 @@ private:
         ctx.spells = &c.spell_table();
         ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
         cached_ = game::build_item_display(*it, ctx);
-        key_.store(*it, extended, colors);
+        key_.store(*it, extended, colors, palette_revision);
         cached_presentation_revision_ = presentation_revision;
+        cached_commerce_revision_ = commerce_revision;
         built_ms_ = now;
         return &*cached_;
     }
@@ -716,6 +751,7 @@ private:
         std::string serial;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> augments; // (index, item id)
         std::uint64_t class_names = 0;
+        std::uint64_t palette_revision = 0;
         bool extended = false;
         game::SpellSlotColors colors;
         std::uint8_t evolving = 0;
@@ -725,9 +761,9 @@ private:
             return a.final_item_id == b.final_item_id && a.evolve_level == b.evolve_level &&
                    a.evolve_max_level == b.evolve_max_level && a.progress == b.progress && a.activated == b.activated;
         }
-        bool matches(const net::Item& it, bool ext, const game::SpellSlotColors& c) const {
+        bool matches(const net::Item& it, bool ext, const game::SpellSlotColors& c, std::uint64_t palette) const {
             if (id != it.id || item_class != it.item_class || serial != it.serial || extended != ext || colors != c ||
-                class_names != game::class_names_revision() || evolving != it.is_evolving ||
+                class_names != game::class_names_revision() || palette_revision != palette || evolving != it.is_evolving ||
                 augments.size() != it.contents.size())
                 return false;
             for (std::size_t i = 0; i < augments.size(); ++i)
@@ -735,13 +771,14 @@ private:
                     return false;
             return !evolving || same_evolve(evolve, it.evolving);
         }
-        void store(const net::Item& it, bool ext, const game::SpellSlotColors& c) {
+        void store(const net::Item& it, bool ext, const game::SpellSlotColors& c, std::uint64_t palette) {
             id = it.id;
             item_class = it.item_class;
             serial = it.serial;
             augments.clear();
             for (const auto& child : it.contents) augments.emplace_back(child.index, child.item.id);
             class_names = game::class_names_revision();
+            palette_revision = palette;
             extended = ext;
             colors = c;
             evolving = it.is_evolving;
@@ -749,6 +786,7 @@ private:
         }
     } key_;
     std::uint64_t cached_presentation_revision_ = 0;
+    std::uint64_t cached_commerce_revision_ = 0;
     std::int64_t built_ms_ = 0;
 };
 

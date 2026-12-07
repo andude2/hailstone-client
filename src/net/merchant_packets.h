@@ -143,6 +143,7 @@ struct AltCurrencyEntry {
     // The entry's second word. The original keys its point table (pinstLocalPC + 0x298c) by the first two words
     // (FUN_007f7ef0) and sends both back in OP_AltCurrencyReclaim (0x690820, 0x6905f0).
     std::uint32_t sub_id = 1;
+    std::uint32_t name_id = 0;
 };
 struct AltCurrencyUpdate {
     std::uint32_t id = 0, amount = 0;

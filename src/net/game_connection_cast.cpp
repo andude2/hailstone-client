@@ -45,6 +45,7 @@ public:
         if (c.profile_) {
             game::mechanics::LiveState live;
             live.leadership = c.leadership_bonuses();
+            live.trophy_effects = game::mechanics::active_trophy_effect_slots(c.trophy_tribute_, c.guild_.guild_id);
             live.drunkenness = c.drunkenness_;
             live.owner_status = c.pstatus_.owner_status;
             live.level = c.pstatus_.level;

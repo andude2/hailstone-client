@@ -20,58 +20,15 @@
 #include <zlib.h>
 
 #include "core/byte_io.h"
+#include "core/path_utf8.h"
 #include "fuzz_game_decoders.h"
 #include "fuzz_achievements.h"
 #include "fuzz_support.h"
-#include "net/aa_packets.h"
-#include "net/achievement_packets.h"
-#include "net/ability_packets.h"
-#include "net/adventure_packets.h"
-#include "net/aggro_packets.h"
-#include "net/augment_packets.h"
-#include "net/evolving_packets.h"
-#include "net/chat_server.h"
-#include "net/door_packets.h"
-#include "net/directed_motion_packets.h"
-#include "net/dz_packets.h"
-#include "net/group_packets.h"
-#include "net/fellowship_packets.h"
-#include "net/guild_banner_packets.h"
-#include "net/guild_bank_packets.h"
-#include "net/item_packets.h"
+#include "fuzz_decoder_headers.h"
 #include "net/login.h"
-#include "net/market_packets.h"
-#include "net/marketplace_packets.h"
-#include "net/merchant_packets.h"
-#include "net/movement_packets.h"
-#include "net/notice_packets.h"
-#include "net/quest_npc_packets.h"
-#include "net/settings_packets.h"
-#include "net/server_management_packets.h"
-#include "net/zone_link_packets.h"
-#include "net/zone_guide_packets.h"
 #include "net/opcodes.h"
-#include "net/pet_packets.h"
-#include "net/petition_packets.h"
-#include "net/soulmark_packets.h"
-#include "net/staff_action_packets.h"
-#include "net/staff_lookup_packets.h"
-#include "net/real_estate_packets.h"
-#include "net/reward_packets.h"
-#include "net/player_packets.h"
 #include "net/session.h"
-#include "net/server_files_packets.h"
 #include "net/session_codec.h"
-#include "net/social_packets.h"
-#include "net/spell_packets.h"
-#include "net/task_packets.h"
-#include "net/rename_packets.h"
-#include "net/shroud_packets.h"
-#include "net/trade_packets.h"
-#include "net/training_packets.h"
-#include "net/tribute_packets.h"
-#include "net/world_packets.h"
-#include "net/zone_packets.h"
 #if defined(HAILSTONE_HAS_NMS)
 #include "nms_packets.h"
 #endif
@@ -140,6 +97,9 @@ std::vector<std::uint16_t> all_opcodes() {
     std::set<std::uint16_t> s;
     for (std::uint16_t i = 0; i < 0x40; ++i) s.insert(i);
     for (std::uint16_t i = 0; i < static_cast<std::uint16_t>(Op::Count_); ++i) s.insert(to_wire(static_cast<Op>(i)));
+    s.insert({kOpInventoryRemoval, kOpInventoryQuantity, kOpNamedItemRemoval, kOpCoinBalanceDelta, kOpCoinGain,
+              kOpObservedCoinPile, kOpCoinPilePickup, kOpBankDebit, kOpPurseDebit, kOpSharedBankDebit,
+              kOpCrystalDebit, kOpInventoryReset});
     return {s.begin(), s.end()};
 }
 
@@ -182,6 +142,15 @@ TEST_CASE("fuzz: the decoder list covers every decode_*(const AppPacket&) declar
     for (const auto& lp : login_parsers()) byte_parsers_listed.insert(lp.name);
     int byte_parsers = 0;
     int scanned = 0;
+    // A header declaring one must be in tests/fuzz_decoder_headers.h: the nightly's libFuzzer build sees the
+    // decoders only through it.
+    std::string shared_headers;
+    {
+        std::ifstream f(dir + "../../tests/fuzz_decoder_headers.h");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        shared_headers = ss.str();
+    }
     std::vector<std::filesystem::path> headers;
     std::error_code net_ec;
     for (const auto& entry : std::filesystem::directory_iterator(dir, net_ec))
@@ -194,8 +163,16 @@ TEST_CASE("fuzz: the decoder list covers every decode_*(const AppPacket&) declar
         std::stringstream ss;
         ss << f.rdbuf();
         std::string text = ss.str();
-        for (std::sregex_iterator it(text.begin(), text.end(), decl), end; it != end; ++it)
+        bool declares = false;
+        for (std::sregex_iterator it(text.begin(), text.end(), decl), end; it != end; ++it) {
+            declares = true;
             CHECK_MESSAGE(listed.count((*it)[1]) == 1, (*it)[1].str() << " is missing from tests/fuzz_decoders.inc");
+        }
+        if (declares && !shared_headers.empty()) {
+            const std::string include = "#include \"net/" + hailstone::path_utf8(h.filename()) + "\"";
+            CHECK_MESSAGE(shared_headers.find(include) != std::string::npos,
+                          include << " is missing from tests/fuzz_decoder_headers.h");
+        }
         // The parsers of raw received bytes (the login replies, the session response) are fuzzed too.
         for (std::sregex_iterator it(text.begin(), text.end(), byte_parser_decl), end; it != end; ++it) {
             const std::string name = (*it)[1];
@@ -309,11 +286,14 @@ TEST_CASE("fuzz: decoders that look at the opcode, over every known opcode value
     const auto ops = all_opcodes();
     const auto pats = patterns();
     for (const char* only : {"decode_chat_server_packet", "decode_duel_refusal", "decode_task_select", "decode_skill_timers",
-                             "decode_move_item", "decode_trade_request", "decode_waypoint_list", "decode_server_auth_stats"}) {
+                             "decode_move_item", "decode_trade_request", "decode_waypoint_list", "decode_server_auth_stats",
+                             "decode_inventory_removal", "decode_inventory_quantity", "decode_named_item_removal",
+                             "decode_coin_balance_delta", "decode_coin_gain", "decode_coin_pile_balance", "decode_coin_pile_pickup",
+                             "decode_coin_debit_request", "decode_inventory_reset"}) {
         for (const auto& dec : decoders()) {
             if (std::string(dec.name) != only) continue;
             for (auto op : ops)
-                for (std::size_t n : {0, 1, 4, 9, 12, 33, 64, 300})
+                for (std::size_t n : {0, 1, 4, 8, 9, 12, 16, 33, 64, 72, 76, 112, 300})
                     for (const auto& pat : {pats[0], pats[1], pats[3]}) {
                         Bytes data(pat.begin(), pat.begin() + static_cast<std::ptrdiff_t>(n));
                         AppPacket p(op, data);

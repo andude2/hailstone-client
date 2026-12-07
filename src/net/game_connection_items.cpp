@@ -208,7 +208,9 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
                 }
             };
             retain_tributes(kInvTribute, kTributeSlots);
+            retain_tributes(kInvTrophyTribute, static_cast<int>(kPersonalTrophySlots));
             retain_tributes(kInvGuildTribute, kGuildTributeSlots);
+            retain_tributes(kInvGuildTrophyTribute, static_cast<int>(kGuildTrophySlots));
             inventory_.load(std::move(*items));
             settle_kept_item_recast_timers();
             mark_cursor_origin(CursorOrigin::Unknown); // zone-in contents are not new arrivals
@@ -270,6 +272,11 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
             log::debug("item packet {:#x}: {} at {}/{}/{}", ip->type, item.name, item.slot.type, item.slot.slot, item.slot.sub);
             ItemSlot at = item.slot;
             at.aug = -1;
+            if (const auto* previous = inventory_.at(at); previous && previous->same_instance(item)) {
+                item.current_power = previous->current_power;
+                item.power_drain_rate = previous->power_drain_rate;
+                item.instance_script_index = previous->instance_script_index;
+            }
             // Type 0x67 (Trade): 0x6ae710(item, 0) re-runs SetItem on every display showing this serial (the
             // server keeps the host's serial when it rebuilds it after an augment change, so it refreshes in place).
             if (ip->type == kItemPacketTrade) {

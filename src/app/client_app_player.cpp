@@ -78,8 +78,14 @@ void ClientApp::update_mouse_look() {
         // Nameplate selection consumes a complete real mouse gesture before ordinary world picking. Waiting for
         // release lets a drag, a modal UI or a right-button camera look cancel without targeting anything.
         const glm::vec2 plate_at(in.mouse_x, in.mouse_y);
-        bool plate_left = plate_gesture_.id.has_value();
-        if (left_pressed && !plate_input_blocked()) {
+        if (left_pressed && !chat_bubbles_.empty() && ui_host_.chat_bubble_settings.options().enabled && !plate_input_blocked() &&
+            chat_bubble_renderer_.toggle_at(ImGui::GetIO().MousePos)) {
+            chat_bubble_press_ = true;
+            left_click_pending_.reset();
+        }
+        bool plate_left = plate_gesture_.id.has_value() || chat_bubble_press_;
+        if (left_released) chat_bubble_press_ = false;
+        if (!plate_left && left_pressed && !plate_input_blocked()) {
             if (auto hit = nameplate_at(plate_at)) {
                 const auto observation = std::find_if(plate_hits_.begin(), plate_hits_.end(), [&](const NameplateHit& value) { return value.id == *hit; });
                 if (observation != plate_hits_.end())
@@ -630,8 +636,8 @@ void ClientApp::update_player(float dt) {
         for (std::size_t i = 0; i < key_events_.size(); ++i)
             if (i >= player_keys || key_events_[i].command == static_cast<int>(game::KeyCommand::FULLSCREEN))
                 key_command(key_events_[i]);
+        update_placement();
     }
-    update_placement();
     update_item_input();
     update_iso_clicks(player_moved);
     update_iso_hover();
@@ -915,7 +921,7 @@ void ClientApp::update_player(float dt) {
                             const glm::vec3 aim = help.detour ? help.aim : target_feet;
                             const auto along = help.detour ? std::optional<glm::vec3>(help.along) : std::nullopt;
                             if (step.move) {
-                                if (auto p = nav_->swim_pitch(swim_frame, aim, along)) {
+                                if (auto p = nav_->swim_pitch(swim_frame, aim, along, help.detour && help.shore)) {
                                     pitch_ = *p;
                                     mk.follow_swim = game::mechanics::SwimSteering{*p * 256.0f / glm::pi<float>(), false};
                                 }
@@ -1300,10 +1306,11 @@ void ClientApp::update_player(float dt) {
     // The wheel (CEverQuest::MouseWheelHandler) is __ProcessMouseEvents', which stops at a locked interface. It
     // zooms between first person and the camera behind the player; in the cameras 1..5 it does nothing.
     iso_turn_keys(dt);
-    if (!ui_.wants_mouse() && mouse_wheel_zoom_ && !conn_->interface_locked() && iso()) {
+    const bool wheel_zooms = !conn_->placement().active() && !ui_.wants_mouse() && mouse_wheel_zoom_ &&
+                             !conn_->interface_locked();
+    if (wheel_zooms && iso()) {
         game::iso_zoom(iso_camera_, in.wheel, iso_settings_);
-    } else if (!ui_.wants_mouse() && mouse_wheel_zoom_ && !conn_->interface_locked() &&
-        (camera_type_ == game::kCameraFirstPerson || camera_type_ == game::kCameraWheelFollow)) {
+    } else if (wheel_zooms && (camera_type_ == game::kCameraFirstPerson || camera_type_ == game::kCameraWheelFollow)) {
         camera_distance_ = std::clamp(camera_distance_ - in.wheel * 4.0f, 0.0f, max_camera_distance_);
         camera_type_ = camera_distance_ > 0.0f ? game::kCameraWheelFollow : game::kCameraFirstPerson;
     }
@@ -1318,7 +1325,8 @@ void ClientApp::update_player(float dt) {
                             game::yaw_to_heading(yaw_ - behind * step_turn_));
     camera_.yaw = yaw_ - behind * step_turn_ + (camera_type_ == game::kCameraWheelFollow ? chase_heading_ : 0.0f);
     camera_.pitch = std::clamp(pitch_ - behind * step_pitch_, -1.5f, 1.5f);
-    glm::vec3 eye = eye_position() - (seated ? glm::vec3(0.0f) : behind * step_move_);
+    const glm::vec3 eye = eye_position(camera_type_ == game::kCameraFirstPerson) -
+                          (seated ? glm::vec3(0.0f) : behind * step_move_);
     camera_.position = eye;
     if (iso()) {
         update_iso_camera(feet_ - behind * step_move_, dt);

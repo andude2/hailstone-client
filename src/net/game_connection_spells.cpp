@@ -258,6 +258,7 @@ void GameConnection::update_spells_at(std::int64_t now) {
 void GameConnection::build_character_sheet(game::mechanics::CharacterSheet& sheet) const {
     game::mechanics::LiveState live;
     live.leadership = leadership_bonuses();
+    live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
     live.drunkenness = drunkenness_;
     live.owner_status = pstatus_.owner_status;
     live.pvp_rules = pvp_rules_;
@@ -1622,6 +1623,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     static const game::mechanics::GameTables no_tables;
     game::mechanics::LiveState live;
     live.leadership = leadership_bonuses();
+    live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
     live.drunkenness = drunkenness_;
     live.owner_status = pstatus_.owner_status;
     live.pvp_rules = pvp_rules_;

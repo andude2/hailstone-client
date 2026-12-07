@@ -35,6 +35,13 @@ constexpr std::uint32_t kGreen = 0xff00ff00;
 constexpr std::uint32_t kPurple = 0xffa020f0;   // usable but for the prestige check
 constexpr std::uint32_t kSpellName = 0xff8aa3ff; // the effect names in the description
 
+std::string class_stml(const ItemDisplayContext& ctx, int bit, std::string_view text) {
+    auto escaped = escape_stml(text);
+    if (ctx.class_color)
+        if (auto color = ctx.class_color(static_cast<std::uint32_t>(bit + 1))) return stml_colored(*color, escaped);
+    return escaped;
+}
+
 std::string str(const ItemDisplayContext& ctx, std::uint32_t id) {
     return ctx.strings ? ctx.strings->format(id, {}) : std::string();
 }
@@ -541,7 +548,7 @@ struct EffectsText {
 };
 
 // CItemDisplayWnd_CreateEffectsString @0x6a6810 (what this client keeps of an item).
-EffectsText effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
+EffectsText effects_text(const net::Item& item, const ItemDisplayContext& ctx, std::string& scroll_class_levels) {
     EffectsText out;
     std::string a, b, c, d; // the original's four text buffers
     std::vector<DisplayedItemSpell> described;
@@ -570,12 +577,18 @@ EffectsText effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
             const SpellData* s = sc.present() ? effect_spell(sc, ctx.spells) : nullptr;
             if (s) {
                 std::string levels;
-                for (int k = 0; k < 16; ++k)
-                    if (item.classes & (1u << k))
-                        levels += std::format("{}({}) ", class_abbr(ctx, k), s->class_level[static_cast<std::size_t>(k)]);
+                for (int k = 0; k < 16; ++k) {
+                    if (!(item.classes & (1u << k))) continue;
+                    auto name = class_abbr(ctx, k);
+                    levels += std::format("{}({}) ", class_stml(ctx, k, name), s->class_level[static_cast<std::size_t>(k)]);
+                }
                 if (!levels.empty()) {
                     auto line = ctx.level_needed_line ? ctx.level_needed_line(*s) : std::nullopt;
-                    c += (line ? *line : str_args(ctx, 0xbbc, {levels})) + "<BR>";
+                    if (!line) {
+                        line = str_args(ctx, 0xbbc, {levels});
+                        if (ctx.class_color) scroll_class_levels = *line;
+                    }
+                    c += *line + "<BR>";
                 }
                 if (ctx.show_spell_descriptions)
                     out.spells += spell_details(*s, ctx, net::kEffectScroll, s->is_skill ? 0x16b4 : 0x213b);
@@ -690,8 +703,9 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
     d.title = item.name;
     // SetItem @006ae100 (@006ae245): " (Augmented)" when a valid, visible socket holds an augment.
     if (is_augmented(item)) d.title += " " + str(ctx, 3368);
-    auto info = [&](std::string text, std::uint32_t argb = kWhite) {
-        if (static_cast<int>(d.info.size()) < ItemDisplay::kInfoLines) d.info.push_back({std::move(text), argb});
+    auto info = [&](std::string text, std::uint32_t argb = kWhite, std::string rich_text = {}) {
+        if (static_cast<int>(d.info.size()) < ItemDisplay::kInfoLines)
+            d.info.push_back({std::move(text), argb, std::move(rich_text)});
     };
     // The name, then the flags (both always).
     d.measured[0] = item.name;
@@ -704,16 +718,22 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
     if (item.item_type != 20) {
         TwoLines t;
         t.a = str(ctx, 0xbf8);
+        std::string rich_first, rich_second;
+        const auto class_mask = item.classes & 0xffffu;
+        const bool rich = ctx.class_color && class_mask != 0 && class_mask != 0xffffu;
+        if (rich) rich_first = escape_stml(t.a);
         for (int k = 0; k < 16; ++k)
             if (item.classes & (1u << k)) {
-                (t.count < 8 ? t.a : t.b) += class_abbr(ctx, k) + " ";
+                auto name = class_abbr(ctx, k);
+                (t.count < 8 ? t.a : t.b) += name + " ";
+                if (rich) (t.count < 8 ? rich_first : rich_second) += class_stml(ctx, k, name) + " ";
                 ++t.count;
             }
         if (t.count == 0) t.a += str(ctx, 0x4c0);
         else if (t.count >= 16) t.a = str(ctx, 0xbf8) + "  " + str(ctx, 0x3395), t.b.clear();
         d.measured[3] = t.a, d.measured[4] = t.b;
-        info(t.a);
-        if (!t.b.empty()) info(t.b);
+        info(std::move(t.a), kWhite, std::move(rich_first));
+        if (!t.b.empty()) info(std::move(t.b), kWhite, std::move(rich_second));
     }
     // "Race: ...": the race mask of the item and its augments.
     {
@@ -847,14 +867,12 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
         any2 = true;
     }
     if (item.power > 0) { // MaxPower: "<power * 100 / max>%", the tooltip "<power>/<max>"
-        // The power field this client keeps is the item's maximum; its current power is not sent separately.
-        // Deliberate difference: the original divides an int32 product (instance +0x110 * 100 / GetMaxPower, the
-        // product wrapping, the division signed), which wraps past 21.4 million. With the current power unknown and the
-        // maximum standing in for it, the wrap would only turn the 100% this can show into a meaningless number, so it
-        // multiplies in 64 bits.
-        std::uint32_t cur = item.power, max = item.power;
+        const auto max = item.power;
+        const auto cur = std::min(item.current_power.value_or(max), max);
         g.put(2, str(ctx, 0x340b), std::to_string(static_cast<std::uint64_t>(cur) * 100 / max) + "%", 0, true);
         g.cell(g.row - 1, 2).tooltip = std::to_string(cur) + "/" + std::to_string(max);
+        if (ctx.power_source_drain)
+            g.cell(g.row - 1, 2).tooltip += "\nPower drain per second: " + std::to_string(*ctx.power_source_drain);
         any2 = true;
     }
     int end2 = g.row; // +0x2f4
@@ -986,7 +1004,7 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
     // UpdateStrings: the effects, then the item's own text (the lore text this client has).
     // Keep tribute and appended item metadata before detailed spell blocks so Item IDs sit after item details and
     // before spell descriptions.
-    EffectsText fx = effects_text(item, ctx);
+    EffectsText fx = effects_text(item, ctx, d.scroll_class_levels);
     d.description = std::move(fx.before_spells);
     // Hailstone shows the server's per-item donation values, separately from trophy benefits.
     const char* per_item = item.stackable() ? " each" : "";

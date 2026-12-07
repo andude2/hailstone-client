@@ -116,10 +116,14 @@
 #include "net/server_files.h"
 #include "net/merchant_packets.h"
 #include "net/movement_packets.h"
+#include "net/neighborhood_poll_packets.h"
 #include "net/quest_npc_packets.h"
 #include "net/player_packets.h"
 #include "net/rename_packets.h"
 #include "net/tribute_packets.h"
+#include "net/item_transaction_packets.h"
+#include "net/commerce_compat_packets.h"
+#include "net/inventory_reconcile_packets.h"
 #include "net/marketplace_packets.h"
 #include "net/session.h"
 #include "net/shroud_packets.h"
@@ -127,6 +131,7 @@
 #include "net/spell_packets.h"
 #include "net/world_packets.h"
 #include "net/zone_packets.h"
+#include "net/zone_compatibility_packets.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::game::mechanics { struct GameTables; }
@@ -287,6 +292,14 @@ struct ChatEvent {
     // Hailstone: never hidden by /filter name's texts (its own replies, as MacroQuest's never go through its filter).
     bool unfiltered = false;
     ChatPresentation presentation;
+    // Carried only to the live UI. Chat history and formatters do not retain bubble speech.
+    struct Speech {
+        std::uint32_t speaker = 0;
+        Kind channel = Kind::System;
+        std::string body;
+        bool use_line = false;
+        std::uint64_t incarnation = 0;
+    } speech{};
 };
 
 // Something the client plays a sound for (audio/; the wave each gets is
@@ -304,6 +317,8 @@ struct SoundCue {
         CastInterrupted, // Hailstone: OP_InterruptCast for spawn `source`; it plays nothing of the game's, and ends
                          // an extension's sound for the cast (app::SoundEvents)
         PositionalWave, // server wave-table cue with a fixed hearing radius
+        Death,       // OP_Death: the dead spawn's death animation sound, at `target` (PlayerAnimation_PlayAnimationSound
+                     // case 0x10; a corpse actor built already dead is silent, Death_SoundID +0x1110 cleared)
     };
     Kind kind = Kind::Hit;
     std::uint32_t source = 0, target = 0;
@@ -406,10 +421,17 @@ struct ConnectionOptions {
     std::filesystem::path server_access_dir;
     // How much those files may come to (hailstone.ini's assets.server_files_max_*_mb).
     ServerFileSync::Limits server_files_limits;
+    // The asset folder's file of a name (GameDir::find_below_overlay): a server file it has is not downloaded
+    // (ServerFileSync::set_asset_folder). Empty: every file is compared with the profile's folder alone.
+    ServerFileSync::AssetFolderFile server_files_asset_folder;
+    // The asset folder's file hashes, shared by every server profile (ServerFileSync::set_hash_cache).
+    std::filesystem::path server_files_hash_cache;
     // Hailstone: the bank as last seen is read from and saved to the character's bank.dat (game/bank_snapshot.h).
     // Off: kept for the session only (tests, which share character names).
     bool bank_snapshot_file = false;
     bool diagnostic_chat_log = true; // chat in the application log, separate from /log
+    // Read the current settings when entering a zone with the graphical client.
+    std::function<ZoneAudioSettings()> zone_audio_settings;
 };
 
 // The modifier keys of a click on an item slot (CXWndManager::GetKeyboardFlags: Shift, Ctrl, Alt).
@@ -635,6 +657,7 @@ public:
     // Reads the connection's own game files again (the constructor's: strings, spells, race data; the stat tables).
     void reload_game_files();
     std::optional<ChatEvent> poll_chat();
+    void set_chat_speech_enabled(bool enabled) { chat_speech_enabled_ = enabled; }
     // A line the UI prints (CEverQuest::dsp_chat): `rgb` 0 for the system colour, or a chat colour index (`color`, as
     // MacroQuest's WriteChatColor gives it).
     void ui_message(std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0) {
@@ -1088,6 +1111,8 @@ public:
     void find_map_location(const glm::vec3& at);
     // PlayerPath_FindRealEstatePlot (the plot search window's Go with mode 0): the path to a plot.
     void find_real_estate_plot(std::uint32_t plot);
+    bool can_find_real_estate_item(std::uint32_t estate) const;
+    void find_real_estate_item(std::uint32_t estate, std::uint32_t item);
     // PlayerPath_Stop (the find key / End Find while a path is shown): the path ends with its abort sound unless it
     // is a silent background path or the caller asks for silence.
     void stop_find_path(bool audible = true);
@@ -1162,13 +1187,32 @@ public:
     struct PvP {
         std::optional<PvPStats> stats;
         std::optional<PvPLeaderboard> leaderboard;
+        std::optional<PvPLeaderboardDetail> detail;
+        std::string detail_name;
+        bool detail_pending = false;
         bool stats_open = false, leaderboard_open = false;
     };
     const PvP& pvp() const { return pvp_; }
     void set_pvp_stats_open(bool open) { pvp_.stats_open = open; }
     void set_pvp_leaderboard_open(bool open);
     void pvp_leaderboard_request(std::uint32_t sort);
+    bool pvp_leaderboard_detail_request(std::size_t row);
+    void close_pvp_leaderboard_detail();
+
+    struct ZoneInstancePicker {
+        std::optional<ZoneInstanceList> list;
+        std::uint64_t revision = 0;
+    };
+    const ZoneInstancePicker& zone_instance_picker() const { return zone_instance_picker_; }
+    bool choose_zone_instance(std::size_t row, std::uint64_t revision);
+    void close_zone_instance_picker();
+
     const std::optional<CrystalCounts>& crystals() const { return crystals_; }
+    std::optional<std::uint32_t> power_source_drain(const Item& inspected) const;
+    std::uint32_t crystal_create_limit(CrystalKind kind) const;
+    bool create_crystals(CrystalKind kind, std::uint32_t count);
+    bool can_reclaim_crystals() const;
+    bool reclaim_crystals();
 
     // ---- the alarm (/alarm, CMD_TOGGLE_ALARM: AlarmWnd): a warning once the time set passes (client-side).
     bool alarm_open() const { return alarm_open_; }
@@ -1345,6 +1389,11 @@ public:
         int changes = 0;            // bumped by every real estate packet (the windows refresh on it)
     };
     const game::RealEstateManager& real_estate() const { return real_estate_; }
+    const NeighborhoodPolls& neighborhood_polls() const { return neighborhood_polls_; }
+    bool neighborhood_poll_vote_pending(std::uint32_t poll_id) const;
+    bool can_vote_in_neighborhood_poll(std::uint32_t poll_id, std::uint32_t response_id, bool enabled) const;
+    bool vote_in_neighborhood_poll(std::uint32_t poll_id, std::uint32_t response_id, bool enabled);
+    void dismiss_neighborhood_polls();
     const RealEstateUi& real_estate_ui() const { return re_ui_; }
     enum class ReWindow { Items, Manage, Neighborhood, PlotSearch, Purchase };
     void set_real_estate_window(ReWindow w, bool open);
@@ -1367,16 +1416,22 @@ public:
     // as it is at the Yes.
     void re_transfer(std::uint32_t target, const std::string& name);
     void re_opt_out(bool opt_out);
+    bool re_can_deposit() const;
     void re_escrow(ReEscrowAction action, std::vector<ReEscrow::Entry> entries = {});
     void re_save_access(std::uint32_t re, const ReAccess& access);
     // The item's serial as its key (net::Item::serial), its estate and id; the destination re_container_index's.
     void re_to_storage(std::string_view key, std::uint32_t re, std::uint32_t item, std::uint32_t destination);
+    bool re_can_store_cursor(std::uint32_t destination) const;
+    bool re_store_cursor(std::uint32_t destination, std::uint32_t quantity = 0);
     void re_to_inventory(std::string_view key, std::uint32_t re, std::uint32_t item);
     // The upkeep combo's choice (CRealEstatePurchaseWnd / ManageWnd notification on the combo): escrow action 2 for
     // the yard with the entry's key at +8.
     void re_set_upkeep(std::uint32_t key);
     // The item menu's other requests (net::encode_re_item_op / encode_re_menu5).
     void re_item_op(std::uint16_t op, std::uint32_t re, std::uint32_t item, std::uint32_t param);
+    // A house swap identifies the current installed house and its stored replacement by estate and item.
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> re_house_swap_source(std::uint32_t re, std::uint32_t item) const;
+    void re_swap_houses(std::pair<std::uint32_t, std::uint32_t> source, std::uint32_t re, std::uint32_t item);
     void re_store_all();
     void re_pack_crate(bool pack);
     void re_inspect(std::uint32_t re, std::uint32_t item);
@@ -1399,12 +1454,14 @@ public:
     // CEverQuest::LMouseUp with a placeable item on the cursor: true when it asked to place it (0x626e) and the drop
     // must not happen. Not while a request is pending (the click is used up) or while placing.
     bool re_place_cursor_item(std::int32_t x, std::int32_t y);
-    // The items window's Place on a row: an item already in an estate ({re, item}, the index left at -1s).
-    void re_place_row(const std::string& serial, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y);
+    // Start placement for an estate item using the item menu's operation or the Items window's default.
+    void re_place_row(const std::string& serial, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y,
+                      std::uint32_t operation = 1);
     // The placement keys (CMD_REAL_ESTATE_ITEM_PLACEMENT_*): ItemPlacement_SetMode (-1 toggles), the resets, the
     // 90-degree turns, the scale (the mouse with the size modifier).
     void placement_set_mode(int mode);
     void placement_rotate(float heading, float pitch, float roll) { placement_.rotate(heading, pitch, roll); }
+    void placement_align_to_wall(const glm::vec3& normal) { placement_.align_to_wall(normal); }
     void placement_reset_rotation(bool x, bool y, bool wheel) { placement_.reset_rotation(x, y, wheel); }
     void placement_adjust_scale(float delta) { placement_.adjust_scale(delta); }
     void placement_reset_scale() { placement_.reset_scale(); }
@@ -1489,7 +1546,13 @@ public:
         std::int64_t time_left(std::int64_t now) const;
     };
     const GuildTribute& guild_tribute() const { return guild_tribute_; }
-    void close_guild_tribute_master() { guild_tribute_.master_id = 0; }
+    const TrophyTributeState& trophy_tribute() const { return trophy_tribute_; }
+    bool toggle_trophy_tribute(bool guild);
+    bool set_trophy_benefit(std::uint32_t index, const TrophyBenefit& benefit);
+    bool can_edit_trophy_tribute() const;
+    bool edit_guild_trophy_tribute(bool editing);
+    bool save_guild_trophy_tribute(const std::array<TrophyBenefit, kGuildTrophySlots>& benefits);
+    void close_guild_tribute_master();
     void guild_tribute_describe(std::uint32_t tribute_id, std::uint32_t tier = 0);
     bool can_change_guild_tribute() const;
     // Saves the guild's two benefits (OP_GuildSaveActiveTributes, then OP_GuildModifyBenefits).
@@ -1538,8 +1601,13 @@ public:
         PointMerchantList list;          // the server's answer
         std::optional<AltCurrencyQuote> quote; // what the selected inventory item would fetch
         ItemSlot quoted = ItemSlot::invalid();
+        std::uint32_t quoted_item_id = 0;
+        std::string quoted_serial;
     };
     const PointMerchant& point_merchant() const { return point_merchant_; }
+    std::string item_commerce_description(std::uint32_t item_id) const;
+    std::uint64_t item_commerce_revision() const { return item_commerce_revision_; }
+    const std::optional<CharityPointCounts>& charity_points() const { return charity_points_; }
     bool open_point_merchant(std::uint32_t npc);
     void close_point_merchant();
     // Adventure merchants (classes 59, 61, 67, 68: NewPointMerchantWnd), paid in LDoN points, PvP points or crystals.
@@ -1738,6 +1806,8 @@ public:
 
     // ---- spells (game/spells.h; net/game_connection_spells.cpp) ----
     const game::SpellTable& spell_table() const { return *spell_table_; }
+    const std::optional<ZoneSpellRequirements>& zone_spell_requirements() const { return spell_requirements_; }
+    void report_zone_view_distances(const ZoneViewDistances& settings);
     std::uint32_t spell_id_limit() const { return spell_id_limit_; }
     bool spell_data_ready() const {
         return spell_id_limit_ > game::kRof2StockMaxSpellId && spell_table_->compatible_with_wire_limit(spell_id_limit_);
@@ -2335,6 +2405,9 @@ public:
     // Changes when bank_live() or bank_seen() does (a window's cache).
     std::uint64_t bank_view_revision() const { return bank_view_revision_; }
     const game::BankCoins& bank_coins() const { return bank_coins_; }
+    bool can_exchange_bank_coins() const;
+    bool exchange_bank_coins();
+    void notify_container_opened(const ItemSlot& slot);
     // Coin on the cursor by wire type (0 copper .. 3 platinum).
     const std::array<std::uint32_t, 4>& cursor_coins() const { return cursor_coins_; }
     std::optional<std::pair<int, std::uint32_t>> held_coin() const;
@@ -2587,13 +2660,19 @@ public:
         bool on_player = false;     // on a copy of the player (preview_appearance), else the item's own model
         std::optional<Item> item;   // the reply's item
         std::uint32_t serial = 0;   // counts the replies (and the requests without an item)
+        std::uint32_t requested = 0;
+        std::optional<game::Spawn> actor;
+        std::uint32_t effect = 0;
     };
     const ItemPreview& item_preview() const { return item_preview_; }
     // Send_OP_ItemPreviewRequest @0x6fff10 for an item (null: the view hides, nothing is sent) and the window shown;
     // @0x6ffc20 by item id (0: the same as a null item).
     void preview_item(const Item* item);
     void preview_item_id(std::uint32_t item_id);
-    void set_item_preview_open(bool open) { item_preview_.open = open; }
+    void set_item_preview_open(bool open) {
+        item_preview_.open = open;
+        if (!open) item_preview_.requested = 0;
+    }
 
     // ---- the marketplace (CMarketplaceWnd; game/marketplace.h; net/game_connection_marketplace.cpp) ----
     struct Marketplace {
@@ -2899,6 +2978,7 @@ public:
     // The last OP_WhoAllResponse as it came (its lines went to the chat window) and how many have come: the
     // gamepad pack's Who window lists it (a client extension: RoF2 has only the chat lines).
     const WhoResponse* last_who() const { return last_who_ ? &*last_who_ : nullptr; }
+    bool last_who_used_extension() const { return last_who_used_extension_; }
     std::uint32_t who_count() const { return who_count_; }
     // A member's public note (Send_OP_GuildPublicNote; the window checks permission 12, the server too).
     void guild_set_public_note(const std::string& member, const std::string& note);
@@ -3419,6 +3499,16 @@ private:
     std::optional<bool> staff_approval_;
     PetitionDesk petitions_;
     SoulmarkState soulmarks_;
+    bool handle_neighborhood_poll(const AppPacket& p);
+    void reset_neighborhood_polls();
+    NeighborhoodPolls neighborhood_polls_;
+    bool handle_zone_compatibility(const AppPacket& p);
+    bool handle_item_transactions(const AppPacket& p);
+    void reset_item_transactions();
+    bool handle_inventory_reconcile(const AppPacket& p);
+    void reset_inventory_reconcile();
+    bool handle_commerce_compat(const AppPacket& p);
+    void reset_commerce_compat();
     void request_pending_zone_assignment();
     void finish_pending_zone_assignment();
     void reject_zone_admission(std::string message);
@@ -3442,11 +3532,15 @@ private:
     // `client_codes`: the client's own line keeps the MQ colour codes it wrote (client_message).
     void chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0,
               std::string peer = {}, std::optional<std::string> display_text = std::nullopt, bool filter = true,
-              bool client_codes = false, std::uint32_t string_id = 0, ChatPresentation presentation = {});
+              bool client_codes = false, std::uint32_t string_id = 0, ChatPresentation presentation = {},
+              ChatEvent::Speech speech = {});
     void echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color, int channel = -1,
-                           std::string_view speaker = {});
+                           std::string_view speaker = {}, std::string_view speech_body = {}, bool speech_uses_line = false);
     ChatPresentation chat_presentation(int channel, std::string_view identity, std::string_view shown,
                                        std::string_view body, const game::Spawn* spawn, bool local_identity = true) const;
+    const game::Spawn* speech_spawn(std::string_view name) const;
+    ChatEvent::Speech make_chat_speech(const game::Spawn* spawn, ChatEvent::Kind kind, std::string_view body = {},
+                                      bool use_line = false) const;
     bool prepare_chat(ChatEvent& event, std::optional<std::string> display_text, bool filter,
                       bool group_member = false, bool client_codes = false);
     void enqueue_chat(ChatEvent event);
@@ -3794,6 +3888,9 @@ private:
     float distance_to(std::uint32_t spawn_id) const;
     bool is_ignored(const std::string& name) const;
     void reset_player_for_zone();
+    void handle_zone_instance_list(const AppPacket& p);
+    void handle_pvp_leaderboard_detail(const AppPacket& p);
+    void gameplay_offer_tick();
     void handle_player(Op op, const AppPacket& p);
     void handle_duel_request(std::uint32_t challenger);
     void handle_duel_refusal(const DuelRefusal& r);
@@ -3896,6 +3993,7 @@ private:
     void update_merc();
     // Mail (net/game_connection_mail.cpp).
     bool mail_send_command(const std::string& text);
+    void expect_mail_count_notice();
     void handle_mail_event(const ChatServerEvent& e);
 
     const GameDir& game_;
@@ -4007,6 +4105,7 @@ private:
     bool server_files_changed_ = false;
     void finish_server_files();
     std::deque<ChatEvent> chat_;
+    bool chat_speech_enabled_ = false;
     struct ZoneClientNotice {
         std::string text, subject;
         bool stop = false;
@@ -4131,6 +4230,7 @@ private:
     std::shared_ptr<const game::SpellTable> spell_table_;
     std::shared_ptr<const game::SpellTable> file_spell_table_;
     std::optional<std::array<std::int32_t, 3>> regen_divisors_;
+    std::optional<ZoneSpellRequirements> spell_requirements_;
     std::uint32_t spell_id_limit_ = game::kRof2StockMaxSpellId;
     void select_zone_spell_limit();
     game::HitModes hit_modes_{};
@@ -4340,6 +4440,8 @@ private:
     void load_bank_snapshot();
     std::int64_t bank_check_ms_ = 0; // CBankWnd::NextRefreshTime
     game::BankCoins bank_coins_;
+    std::int64_t banker_change_deadline_ms_ = 0;
+    std::int64_t crystal_reply_deadline_ms_ = 0;
     std::array<std::uint32_t, 4> cursor_coins_{};
     std::optional<QuantityRequest> quantity_;
     struct ItemJob {
@@ -4410,6 +4512,7 @@ private:
     std::uint64_t fellowship_revision_ = 0;
     std::int64_t fellowship_invite_expires_ = 0;
     std::optional<WhoResponse> last_who_;
+    bool last_who_used_extension_ = false;
     std::uint32_t who_count_ = 0;
     std::unique_ptr<ChatServer> chat_server_;
     std::optional<ChatServerInfo> chat_server_info_; // OP_SetChatServer2, until the zone is up
@@ -4565,12 +4668,17 @@ private:
     void send_lfg(const LfgCommand& v); // Send_OP_LFGCommand: also the local player's LFG flag
     std::map<std::uint32_t, AltCurrency> alt_currencies_;
     PointMerchant point_merchant_;
+    std::unordered_map<std::uint32_t, ItemCommerceText> item_commerce_text_;
+    std::uint64_t item_commerce_revision_ = 0;
+    std::optional<CharityPointCounts> charity_points_;
+    std::unordered_map<std::uint32_t, Coins> loose_coin_balances_;
     std::array<std::vector<std::int32_t>, 2> blocked_buffs_; // player, pet
     void save_blocked_buffs(bool pet) const;
     void remove_newly_blocked(bool pet, std::int32_t spell_id);
     void resend_blocked_buffs();
     Tribute tribute_;
     GuildTribute guild_tribute_;
+    TrophyTributeState trophy_tribute_;
     struct PendingTributeDonation {
         bool guild = false;
         ItemSlot slot;
@@ -4681,7 +4789,7 @@ private:
     game::RealEstateManager real_estate_;
     RealEstateUi re_ui_;
     game::Placement placement_;
-    std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> re_npc_items_; // spawn -> {re, item}
+    std::unordered_map<std::uint32_t, ReNpcItem> re_npc_items_;
     Aggro aggro_;
     bool bug_report_open_ = false;
     bool feedback_open_ = false;
@@ -4768,8 +4876,12 @@ private:
     // would, but nothing is sent. The next waiting question that stays takes the screen.
     void discard_questions(const std::function<bool(const Confirmation&)>& which = {});
     void unwind_question(const Confirmation& c);
+    void answer_augment_confirmation(const Confirmation& c);
     void auto_consume();
     PvP pvp_;
+    ZoneInstancePicker zone_instance_picker_;
+    std::int64_t zone_instance_deadline_ms_ = 0;
+    std::int64_t pvp_detail_deadline_ms_ = 0;
     LFGuild lfguild_;
     std::optional<CrystalCounts> crystals_;
     std::vector<AuraUpdate> auras_;
@@ -4787,6 +4899,7 @@ private:
     std::vector<std::uint32_t> eligible_poll_ids_;
     void real_estate_tick();
     void reset_real_estate_for_zone();
+    std::optional<ReEscrow::Entry> re_cursor_deposit() const;
     void server_coin(Op op, const AppPacket& p); // begging and pick-pocket coin (net/game_connection_abilities.cpp)
     void handle_adventure(Op op, const AppPacket& p);
     bool handle_adventure_status(const AppPacket& p);
@@ -4800,7 +4913,14 @@ private:
 
     // Mail.
     game::MailState mail_;
+    struct PendingMailCountNotice {
+        int mailbox;
+        std::int64_t expires_ms;
+    };
+    std::optional<PendingMailCountNotice> pending_mail_count_notice_;
     game::MercManager merc_;
+    bool answer_merc_offer(const Confirmation& choice, bool yes);
+    std::uint64_t merc_offer_deadline_ = 0;
     std::array<bool, 3> merc_windows_{}; // merchant, manage, info
     std::uint32_t merc_list_serial_ = 0;
     // catch_all_packets: per whole second (steady clock), the wire opcodes that bumped every area.

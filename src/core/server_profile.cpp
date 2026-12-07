@@ -165,6 +165,7 @@ std::optional<ServerProfile> load_profile(std::string_view id, const std::filesy
     p.remember = ini.get_int("Server", "remember", 1) != 0;
     p.ui = ini.get_string("Server", "ui");
     p.game_files = ini.get_string("Server", "game_files");
+    p.index_id = ini.get_string("Server", "index");
     for (const std::string& section : ini.sections()) {
         if (!section.starts_with(kAccountPrefix) || section.size() == kAccountPrefix.size()) continue;
         SavedAccount a;
@@ -191,7 +192,9 @@ std::optional<ServerProfile> load_profile(std::string_view id, const std::filesy
     return p;
 }
 
-bool save_profile(const ServerProfile& profile, const std::filesystem::path& servers) {
+// `wait`: for the save (save_profile), or not (the notes at character select, which the frame makes while it loads:
+// the file thread logs a failure and tries again).
+static bool write_profile(const ServerProfile& profile, const std::filesystem::path& servers, bool wait) {
     if (profile.id.empty()) return false;
     const auto path = profile_ini(profile.id, servers);
     IniFile ini;
@@ -206,6 +209,8 @@ bool save_profile(const ServerProfile& profile, const std::filesystem::path& ser
     else ini.erase("Server", "ui");
     if (!profile.game_files.empty()) ini.set("Server", "game_files", profile.game_files);
     else ini.erase("Server", "game_files");
+    if (!profile.index_id.empty()) ini.set("Server", "index", profile.index_id);
+    else ini.erase("Server", "index");
     for (const std::string& section : ini.sections())
         if (section.starts_with(kAccountPrefix)) ini.erase_section(section);
     for (const SavedAccount& a : profile.accounts) {
@@ -221,7 +226,13 @@ bool save_profile(const ServerProfile& profile, const std::filesystem::path& ser
     }
     std::error_code ec;
     std::filesystem::create_directories(profile_assets_dir(profile.id, servers), ec);
-    return ini.save(path);
+    if (wait) return ini.save(path);
+    ini.save_later(path);
+    return true;
+}
+
+bool save_profile(const ServerProfile& profile, const std::filesystem::path& servers) {
+    return write_profile(profile, servers, true);
 }
 
 bool remove_profile(std::string_view id, const std::filesystem::path& servers) {
@@ -250,7 +261,7 @@ bool note_account_character(std::string_view id, std::string_view username, std:
     if (!a || (a->character == character && a->world == world)) return false;
     a->character = std::string(character);
     a->world = std::string(world);
-    return save_profile(*p, servers);
+    return write_profile(*p, servers, false);
 }
 
 std::string saved_character_key_part(std::string_view name) {
@@ -279,7 +290,7 @@ bool note_account_characters(std::string_view id, std::string_view username, std
     };
     if (std::equal(list.begin(), list.end(), a->characters.begin(), a->characters.end(), same)) return false;
     a->characters = std::move(list);
-    return save_profile(*p, servers);
+    return write_profile(*p, servers, false);
 }
 
 SavedAccount* find_account(ServerProfile& profile, std::string_view username) {

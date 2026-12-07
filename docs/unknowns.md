@@ -563,10 +563,25 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - The safe drop (20) is ApplyFallDamage's for a character carrying nothing, falling from rest at the default gravity
     in continuous time. Weight shortens it, the zone's gravity can differ, and the physics' own steps were not simulated.
   - The climb of 4 is read from the sweep's lift, not measured per race (a gnome's lift is smaller).
-  - Ours: the swim jump's ledge height (5); link spacing (5 along a ledge, 15 between swims); the steep swim pitch (80
-    degrees); a swimmer's aim ahead along the path (4); the strafe's ledge test (4 to the side, a drop over 5).
+  - The climb out of the water (4 over the surface) is measured with the movement rules over a test pool: every body
+    (avatar heights 3 to 7, 8 ms frames) climbed out onto 4, none onto 5. Not checked against the original or live.
+  - Ours: link spacing (5 along a ledge, 15 between swims); the steep swim pitch (80 degrees); a swimmer's aim ahead
+    along the path (4); the strafe's ledge test (4 to the side, a drop over 5).
   - Jumps up onto ledges and lifts are not linked.
   - Walked offline in Old Sebilis (no monsters, no breath); not yet tried live.
+- **Ladders on a walk** `player` (docs/navigation.md "Links: drops, swims and ladders"). A Hailstone addition: the
+  original has no navigation.
+  - Ours: where a ladder is stood at (1 past the agent's radius), how far past it its top floor is looked for (up to
+    6) and how far under its top that floor may lie (6), the link's reach onto the mesh (4), the look pitch while
+    climbing (1.2 radians), and when a walk counts as off the ladder (within 2 of the far end's floor).
+  - Every side of a ladder is tried, since walking into any side of one climbs it and zones place them both ways
+    against their ledges; a link is made where a foot and a top floor are found.
+  - Walked offline over the zones' collision with the movement rules, up and down each link, a human-sized and a big
+    body: 261 of 372 walks in 15 classic zones arrived. Not walked: Cabilis East's towers (ladders through holes in
+    stacked floors) and some of its canal ladders, Ak'Anon (ladders up into a covering floor, onto ramps), Lake Rathe,
+    Permafrost and a few in the Guks. A human-sized body climbs ladders out of the water slowly and sometimes not at
+    all (Oggok); a bigger one climbs them. A ladder a walk gets stuck on is left out until the mesh is built again.
+  - Settle: live walks up and down those ladders; why the small body's climb out of the water stalls.
 - **Stacked floors** `player` (docs/navigation.md "Floors over floors"). A corner or the end counts as reached within 8
   in height; a goal's floor is chosen with height weighing four times distance across (our numbers). Floors closer than
   8 apart could still be confused. Not yet tried live.
@@ -575,6 +590,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   pitch and roll channels still need in-game coverage.
 - **Loose coin pickup.** `trace` Piles appear and disappear on zone messages. The pickup request and cursor-coin
   transfer await a complete send/receive capture. The removal message's recipient field is parsed for that follow-up.
+- **A point straight over or under a walk.** `player` (docs/navigation.md "Getting unstuck"). The heading is held
+  within a corner's reach across (2), forward for 1 past the point, and a levitating walk holds the move-down key
+  from 12 over its path: our numbers. The swim jump out of the water under a ledge still turns about. Not yet tried
+  live; which of these a player's reported spinning was is not known (a trace of one, `/afollow debug on`, would say).
 - **Doors on a walk.** `player` A walk clicks a closed door it stalls in front of. RoF2's door record has no teleport
   destination (the server decides on the click), so a door that zones the player would be clicked too;
   `/nav option doors off` stops it. Not tried live.
@@ -773,6 +792,50 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: the server's assets bringing RoF2's `eqstr_us.txt`. Open: whether to refuse a live file's reworded ids instead.
 
 ## Items, inventory and commerce
+
+- **Pending item completion variants (`0x1E3A`, `0x360F`, `0x69D0`).** `trace`
+  - These incoming messages advance a shared pending queue and record a completion marker. A trace pairing each completion with its initiating action is needed to associate it with the correct pending operation.
+
+- **Zone resource and timed reports (`0x3A02`, `0x40CF`).** `trace`
+  - The resource report carries a renderer-specific memory mode. The timed status field still needs a verified meaning and source.
+
+- **Client integrity reports and challenges (`0x0BFA`, `0x214A`, `0x259F`, `0x26C0`, `0x2AFF`, `0x475E`, `0x49E2`, `0x56FE`, `0x7D39`).** `server`
+  - A server-defined verification contract is needed for measurements from this client's own build and runtime.
+
+- **Instance picker and PvP leaderboard server data.** `server`
+  - End-to-end acceptance needs a server that supplies selectable instances and processes their selection, and returns populated leaderboard details.
+
+### Future commerce packet investigation
+
+- **Merchant recovery row removal (`0x1409`).** `server`
+  - The packet removes a Recover-tab row by its 64-bit key. A recover-list sender would establish how the client receives the key.
+- **Point-merchant data (`0x3926`).** `trace`
+  - A complete record is needed to establish the item list representation.
+- **Lost-item recovery (`0x6292`).** `server`
+  - Capture a successful request and response with the matching Recover-tab row to verify selection, cost and confirmation.
+- **Trainer and corpse interaction state (`0x01D7`).** `server`
+  - The packet carries an interaction-state record. The server's use of the record is unverified.
+- **Coordinate record (`0x4714`).** `trace`
+  - The packet carries two strings and position data. A gameplay trigger remains unverified.
+- **Parcel coin notification (`0x2DE2`).** `server`
+  - Confirming the parcel coin quantity with Send Money hidden sends an empty notification. The server action is unverified.
+- **Pending request completion (`0x51EB`).** `trace`
+  - Identify the action that adds a request and item operation to the queues this packet advances.
+- **Pending item update (`0x7331`).** `trace`
+  - Capture the starting item record and a matching reply to establish the identity fields and returned values.
+- **Pending wait dialog (`0x7786`).** `trace`
+  - Identify the workflow that opens the dialog and when client and server send the notification.
+- **Pending action report (`0x57C6`).** `trace`
+  - Establish the pending action IDs, reason codes and conditions that trigger the report.
+- **Item definition refresh (`0x2C4E`).** `trace`
+  - A complete record layout and sample would establish how to apply the counted stream of definitions while preserving instance state.
+
+### Related implementation limits
+
+- **Server-directed item removal (`0x084E`).** `server`
+  - Local inventory reconciliation is supported. The server's expectations for an inventory-mutation reply remain unverified.
+- **Ground coin pickup (`0x3DB3`).** `player`
+  - The pickup reconciles the coin cursor and consumes the known pile ID. Rendering and pickup controls require the corresponding scene support.
 
 - **A tradeskill window whose bag left its slot.** `player`
   - Now: a tradeskill window showing a bag closes once the slot no longer holds that bag (picked up or swapped), as
@@ -1118,8 +1181,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: a packet capture at the native handler boundary.
 - **The own model's ornaments after a gear change** `player` (`game::worn_look`). Follow PcClient_RefreshWornSlotVisual @0x4919b0.
   - Not traced: whether the original redraws its own model at zone-in from the spawn record or from its inventory.
-  - Not traced: whether ItemDefinition+0x11a (which makes ItemBase_HasDisabledOrnamentAug @0x7b2ea0 return at once) is
-    in the item packet. Hailstone treats it as unset.
   - The original's material override from ItemBase+0xf0 is not used: stock EQEmu always sends -1 there.
 - **Armour colours under an illusion of a race without per-slot armour.** `player`
   - The RoF2 client draws a player under a skeleton illusion in dyed armour with undyed bones (seen by the user), so
@@ -1565,19 +1626,14 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   (0x66bf), which 0x7dbd10 builds.
 - **Transfer.** `server` 0x5b50b0's look-up in the PC's table at +0x64 (0x57bfb0) is read as "the plot is the player's";
   what that table holds is not traced.
-- **Item-move checks.** `server` The checks the original runs before Inventory / Closet / Shed / Crate / Place
-  (0x5b5ff0, 0x5b69b0, 0x5b6eb0, 0x5b72c0, 0x5af1e0, 0x5aee70) are not built; the buttons send and the server answers
-  with a result code.
-- **Deposits.** `server` Coin only. The original can also deposit an alternate-currency item from the cursor (0x7f7f50's
-  walk of the PC's currency list); not built.
-- **Dropped packets.** `server` 0x1097 (a summary's update, 0x5ab4b0) is read and dropped. Of 0x21ea only the spawn's
-  {estate, item} is kept (for its right-click menu).
-- **Placement mode.** `server`
-  - Follows the original's modes, keys and area check, but the ghost only sits on the zone's surface under the mouse.
-  - ItemPlacement_UpdatePosition is not built: no wall fit (CollideWithWorld), no box resting on a surface, no
-    mouse-delta moves in free mode. The surface-flatness 0x1d test (normal ±0.2) is not built either.
-  - Not traced: the start mode (Hailstone starts in cursor mode or the next one allowed); the wall mode's wheel reset
-    (0x5043e0); 0x558820 (wrapping the angles to 0..512 is a guess).
+- **Item-move checks.** `server` The item window checks row identity, location, item state and whether a request is
+  pending. The server applies the remaining role, item property, and container checks before a transfer.
+- **Placement fidelity.** `server` Collision movement uses a sphere sweep and a ground or ceiling probe. Confirm
+  edge contacts, wall rotation and reset defaults, and placement bounds for NPC items in live multi-level housing.
+  The preview starts in cursor mode or the next available mode.
+- **Saved layouts.** `server` Saving named layouts, reconciling items for a scoped restore, and undoing a restore
+  are open. Restore sends one bulk operation after creating an undo snapshot. A matching server handler or a
+  request and reply fixture is needed to verify success, rejection, and partial application.
 - **Placement's area check and reply.** `server`
   - Uses the areas in the server's axis order, as occupancy does. The original asks with the actor's position and box;
     the axis order there is not confirmed.
@@ -1585,22 +1641,17 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - The placement shares the manager's 5 s pending timeout; whether it has its own is not traced.
 - **Placed objects.** `server`
   - Whether an existing actor moves when an update for it arrives is not traced; Hailstone moves it to the new data.
-  - The right click on a real estate NPC item always asks for the menu. The original first checks the spawn's own
-    right-click action within 20 (0x59eee0 / 0x59ef30, not traced).
-  - The 0x21ea binding of an NPC item to a placement session (ItemPlacement +0x24 / +0x28) is not built.
-- **`/outputfile`.** `server` `/outputfile realestate` writes only the header: the rows (0x5b3600) are not in the
-  analysis. `/outputfile guildhall`'s file is not traced either (5439 always).
-- **Neighborhood polling.** `server` Poll listings use the catalog, status and eligibility updates. The voting and results flows still need the remaining poll messages (0x3311, 0x52b5, 0x6860, 0x593a).
+  - The nearby NPC service click and housing-menu override need live checks for pets, merchants, and other services.
+- **Housing exports.** `server` Files use the records and summaries that have reached the client. Verify the loaded
+  roster and guild access groups on a live housing server, including guild rank rules for edit permissions.
 - **Housing item text.** `server` The text-entry callback sends 352 bytes on 0x3c8b with action 2, the estate and item IDs at 8 and 12, a u32 value of 2 at 28 and text at 32. A server implementation is needed to confirm the action before connecting it to the Items window.
 - **The windows.** `server`
   - Access edits are sent at once as the whole table on 0x3146; the original queues them (SendQueuedUpdates @0x747ed0, not traced).
   - "May manage" (0x4ff6c0 with 0xc) is read as "your own plot, or a GM". The opt-out and upkeep checks (0x5b09d0,
     0x5aee30) are left to the server.
 - **Item menu (0x21ec).** `server`
-  - Entry types 2 (placement), 0xc / 0xd (target the item's spawn), 0xe (window 0x4b) and 0x11 (dialog 0x67, eqstr
-    0x14d9) do nothing.
-  - What the item operations 0x050c, 0x51e3, 0x64a3 and 0x7ad1 do is not known; the menu sends them as the original lays them out.
-  - The request's +0x2f8 is sent as the item's id. The original reads item definition +0xec, not confirmed to be the id.
+  - The menu forwards action codes and parameters. Server-side behavior for individual items needs live confirmation.
+  - The request includes the item definition ID at +0x2f8. Confirm what servers use from this field.
 - **Wording.** `server`
   - The text of the Store All / Pack / Unpack questions is not traced, so the windows use their own wording.
   - The access groups' and permissions' names are this client's labels.
@@ -1608,8 +1659,8 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - An alternate currency's name is dbstr type 0x12 of its id, as the inventory's and the point merchant's lists read
     it; whether real estate passes the same id is not traced.
   - The plot window's title (the address, plus " (id)" for a GM) is a guess.
-- **The items window.** `server` Its button greying (005aee70 / 005af1e0 / 005b0c60) and its show filters are not built.
-  The buttons are enabled when a row is selected and no request is pending.
+- **The items window.** `server` Verify capacity counters and permission-based button states in a full yard,
+  house, and crate, including when the estate contains items owned by different players.
 - **Guild halls.** `server` An instanced guild hall is the one whose zone word has bit 15 set, as the original tests it.
   Whether EQEmu-based servers ever set that bit is not known; without it every guild hall zone allows the bank, as on
   stock EQEmu.
@@ -1852,3 +1903,56 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Unknown: the alpha below which an M2's alpha-key texel (blend 1) is cut.
   - Now: Masked's, 0.5.
   - Settle: the original's alpha reference for that blend.
+- **An M2 creature's size.** `player` (`assets/m2/m2_creatures.h` kM2ToEqScale)
+  - Unknown: what scale makes a reference data folder's creature the size of EQ's model of the race.
+  - Now: 3 times its size (an M2 human some 2 tall, an EQ one 6), times its rows' and the block's scales, then EQ's
+    height rules for the spawn.
+  - Settle: a few races side by side with their EQ models in the model viewer; then perhaps a scale a race.
+- **M2 item sizes.** `player` (`assets/m2/m2_models.h` kM2ItemToEqScale)
+  - Unknown: what scale makes an archive folder's weapon or shield the size of EQ's items in EQ's hands.
+  - Now: 2 times its size (every item tried by eye needed it), times the block's `scale`; a pack's `item_scale`
+    (m2/assets.txt) in place of the 2.
+  - Settle: a few of EQ's own weapons beside M2 ones of the same kind in the model viewer.
+- **An M2 fallback held.** `player` (`assets/m2/m2_creatures.cpp` m2_choose_sequence)
+  - Unknown: what `SequenceFallbackById` @0x00826350's modes 2 and 3 (a fallback reached through a row of flag 0x20)
+    play: thought to hold the end or the start of the sequence.
+  - Now: played forward; mode 1 (flag 0x10) plays it backwards.
+  - Settle: what the reference client's callers do with the mode.
+- **An M2 creature attacking while it moves.** `player` (`assets/m2/m2_creatures.cpp`)
+  - Unknown: how the reference client splits an M2 body to attack over a run.
+  - Now: every bone is in EQ's upper group, so a one-shot plays on the whole body and the legs stop under an attack.
+  - Settle: the reference client's bone split; then the bones below the spine's key bone in the lower group.
+- **An M2 creature's particles and ribbons.** `player` (`game/m2_effects.cpp` make_m2_spawn_effect,
+  `app/actor_glows.cpp`)
+  - Unknown: nothing; not done yet. The reference client animates an emitter's tracks on the sequence the model plays,
+    the bone's own (an upper body's over the legs).
+  - Now: they play the M2 sequence of the clip the spawn's whole body plays, at its time, blended from the clip it
+    leaves; an upper-body clip over the legs is not followed. A creature out of view (as a held item's glow) emits
+    nothing and its particles wait. Global sequences run on the effect's own clock.
+  - Settle: with the bone split for attacks while moving (the row above), each emitter on its bone's group's clip.
+- **An M2 creature's parts seen in one animation.** `player` (`assets/m2/m2_creatures.cpp`, `render/actor_renderer.cpp`
+  prepare)
+  - Unknown: nothing; not drawn yet. The reference client animates a batch's colour, alpha and texture motion on the
+    root bone's sequence, blended into the next.
+  - Now: each clip names the parts whose look it changes from the stand, and a spawn playing it, or blending out of
+    it, gets surface records of its own, those parts sampled on the clip's sequence and mixed with the one it leaves
+    (the rest share one set, on the stand's keys). Not followed yet:
+    - an upper-body clip over the legs (the whole body's clip gives the look; `M2AnimateTrack` reads the root
+      bone's);
+    - a frame whose surface table (`kMaxActorSurfaces`) is full: a spawn past it shares its mesh's records, the
+      stand's look.
+  - Settle: measure the frame time of a crowd of walking creatures whose walk changes a part's look
+    (`ActorRenderStats::own_surface_tables` counts the spawns with records of their own).
+- **EQ's items in an M2 creature's hands.** `player` (`assets/m2/m2_creatures.cpp`)
+  - Unknown: how an EQ item, made for EQ's grip bones, should turn in an M2 hand (attachments 1, 2 and 0 have a place
+    and no turn).
+  - Now: held in the model's own axes at the attachment, turned and moved by the race's grip keys
+    (docs/m2-models.md "Grips"), which a pack chooses by eye; none given, not turned.
+  - Settle: grips for common races in the docs' examples, once seen in game; a rule (a model's hand bone's axes, say)
+    if one turns up that fits most models.
+- **A new race on a server.** `player` (`game/race_models.h` rules_race, docs/m2-models.md "New races")
+  - Unknown: whether every EQEmu path takes a race RoF2 has no row for (pets, `#race`, illusion spells; the spawn's
+    `model` column and `#feature race` are checked), and what a stock RoF2 client names one (Hailstone: the pack's
+    `name`, else "Race <n>").
+  - Now: a new race is any number the race table has no row for; `like` gives it an EQ race's rules.
+  - Settle: such an NPC on a test server, seen by a stock client and by Hailstone.

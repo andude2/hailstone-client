@@ -16,6 +16,7 @@ void PathFollower::start(std::vector<glm::vec3> points, float arrive, bool check
     stuck_ = false;
     arrive_ = std::max(arrive, 0.5f);
     arrive_height_ = -1.0f;
+    have_yaw_ = false;
     failure_.clear();
     replace(std::move(points), check_height);
 }
@@ -42,6 +43,7 @@ void PathFollower::stop() {
     points_.clear();
     next_ = 0;
     stuck_ = false;
+    have_yaw_ = false;
 }
 
 void PathFollower::forgive(double now) {
@@ -119,7 +121,8 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
     const glm::vec3& target = points_[next_];
     float d = flat(feet, target);
     const float end_reach = arrive_height_ >= 0.0f ? arrive_height_ : tune_.vertical_reach;
-    if (next_ + 1 == points_.size() && d <= arrive_ && within(target, end_reach)) {
+    const bool held = hold_arrival_ && hold_arrival_(feet);
+    if (!held && next_ + 1 == points_.size() && d <= arrive_ && within(target, end_reach)) {
         state_ = FollowState::Arrived;
         return out;
     }
@@ -127,7 +130,7 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
     // corner (a /nav distance=45 stops 45 short, however the path bends round the goal). Along the path, never
     // straight across: a goal behind a wall is not reached through it. In height the end may be as far off as the
     // distance itself, or the end's height allowance (vertical_reach, set_arrive_height) when that is more.
-    if (next_ + 1 < points_.size() && remaining(feet) <= arrive_ &&
+    if (!held && next_ + 1 < points_.size() && remaining(feet) <= arrive_ &&
         within(points_.back(), std::max(end_reach, arrive_))) {
         state_ = FollowState::Arrived;
         return out;
@@ -145,8 +148,25 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
         stuck_ = false;
     }
     out.active = true;
-    out.yaw = std::atan2(target.y - feet.y, target.x - feet.x);
     out.forward = true;
+    // Straight over or under the feet (within reach across, out of reach in height: a drop's landing, the top of a
+    // column of water, a floor the character fell off): the heading it had is kept. Aimed at the point, it turned
+    // about with every step taken across it. Forward goes on a little past the point (a ledge is walked off), then
+    // ends: there is nothing further that way.
+    const bool last = next_ + 1 == points_.size();
+    const bool over = tune_.hold_over_point && d <= tune_.corner_reach &&
+                      !within(target, last ? end_reach : tune_.vertical_reach);
+    if (!over || !have_yaw_) {
+        yaw_ = std::atan2(target.y - feet.y, target.x - feet.x);
+        have_yaw_ = true;
+    }
+    out.yaw = yaw_;
+    if (over) {
+        const float to_go = (target.x - feet.x) * std::cos(yaw_) + (target.y - feet.y) * std::sin(yaw_);
+        out.over_point = true;
+        out.beside_point = to_go <= 0.0f;
+        out.forward = to_go > -tune_.over_point_past;
+    }
 
     if (now < unstick_until_) {
         out.strafe = unstick_side_;

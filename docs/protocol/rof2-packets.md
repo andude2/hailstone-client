@@ -33,12 +33,25 @@ While zoning (`LoginInfo::zoning = true`), world skips the guild list and charac
 3. The client waits for its own spawn and `OP_Weather` (`OP_Weather` is ignored until its own spawn arrived), then sends `OP_ReqClientSpawn` (empty).
    - First come `OP_SendAATable` / `OP_UpdateAA` (empty; the server answers with AA data).
    - On the **first zone-in of the session only**: `OP_SendTributes` then `OP_RequestGuildTributes` (4 bytes each, unused; the guild list is asked for in a guild or not). Later zone-ins keep the lists. EQEmu answers both only while the client is connecting (`ConnectingOpcodes`).
-   - RoF2 clients also send 0x2b8e, 0x3a02 (10 B), 0x4f05 (18 B) and 0x7273 around them; none is in EQEmu's RoF2 table, and this client sends none.
+   - The stock opcode table omits zone entry variants `0x2B8E`, `0x3A02` (8-byte payload), `0x4F05` and `0x7273`.
    - **`OP_ReqNewZone` is never sent by the RoF2 client.**
 4. Z→C (`Handle_Connect_OP_ReqClientSpawn`): doors, objects, zone points, `OP_SendAAStats`, `OP_SendExpZonein`, `OP_ClientReady`, `OP_WorldObjectsSent` (all empty). `OP_ZoneServerReady` has no RoF2 opcode and is dropped.
 5. C→Z echo `OP_SendExpZonein` (empty) on receiving it, and echo `OP_WorldObjectsSent` (empty) on receiving it. The second echo makes the server send the zone-in packets (`SendZoneInPackets`: appearance, HP, mana, etc.).
 6. C→Z `OP_ClientReady` (empty), once `OP_SendExpZonein` was seen; the server finishes the connect (`CompleteConnect`) and sends an HP update. The client then waits for the server's `OP_ClientReady` (sent in step 4). Neither wait has a timeout.
 7. In zone: `OP_ClientUpdate` (46 B) when moving.
+
+### Zone compatibility and optional windows
+
+| Wire | Direction | Client behavior |
+| --- | --- | --- |
+| `0x4F05` | C→Z | After zone readiness, the graphical client sends its environment and combat-music switches in two bytes, two reserved bytes, and three percentage values for audio realism, music volume and effects volume. |
+| `0x6CD0` | Z→C | Receives the expected association-file checksum and counted groups of requirement entries. A checksum mismatch is logged against the loaded file. |
+| `0x74F4` | C→Z | On graphical entry, reports the effective actor and zone draw distances and the avatar proximity override flag. |
+| `0x7B32` | Z⇄C | Compares the supplied spell record checksums in descending spell ID order from 45000 through zero. The reply contains a bit count, a 64-bit word count and the mismatching spell IDs as bits. |
+| `0x72D8`, `0xAABA` | Z→C, C→Z | Shows an offered instance list and sends the selected row with its session identifier. The server controls the resulting zone change. |
+| `0x3707`, `0x25B7` | C→Z, Z→C | Requests and displays details for a selected PvP leaderboard character. |
+| `0x7677` action 4 | Z→C | Updates matching item entries in saved Bandolier sets. |
+| `0x3311`, `0x52B5`, `0x593A`, `0x6860` | Z→C | Apply neighborhood poll results, vote receipts, availability and option text. The poll window allows voting when the server supplies a catalog, current state and eligibility. |
 
 ### Zoning, camp
 
@@ -477,6 +490,23 @@ EQEmu server, `playprobe --shop/--hail/--handin/--trade-with/--trade-accept`, So
 - **Player trade:** the partner gets OP_TradeRequest, acknowledges, receives the offer as item packet 0x65 and coin as OP_TradeCoins. Both OP_TradeAcceptClick, then OP_MoneyUpdate, the item as 0x67, OP_FinishTrade. A client that disconnects with an open give window gets its item back.
 - **Camp:** on every camp the server sends OP_CancelTrade {own id, action 7}; with no trade open it is ignored.
 
+### Item and commerce packet support
+
+| Workflow | Wire opcodes | Client behavior |
+| --- | --- | --- |
+| Crystal conversion and banker change | `7AEE`, `2439`, `791E` | Create sends currency kind and quantity. Reclaim sends an empty request. Banker change requests a denomination exchange and reads separate purse and bank totals. |
+| Item and merchant notices | `023B`, `4223`, `5F68`, `7485`, `11F5`, `3899`, `6D10` | Update item description text, display augmentation and temporary-item notices, show the parcel limit status, and report alternate-currency purchases. |
+| Item and character previews | `6B5C`, `02B4`, `3BD3` | Apply the fixed appearance record to the appropriate active preview. Play the effect in the item preview. |
+| Merchant catalogs and quotes | `62D6`, `0D68`, `1CE1`, `6858`, `1EBA` | Accept catalog and quote variants, refresh the matching listing, show charity totals, and display the purchase breakdown. |
+| Container interaction | `06C8` | Notify the zone with the carried container's slot when the client opens it. |
+| Inventory reconciliation | `084E`, `0D25`, `2710`, `1C53` | Apply targeted removal, quantity adjustment, item batch updates and named-character removal. |
+| Item instance updates | `4C89`, `1A9E`, `73AC`, `006A` | Update current item power, equipped power source drain, item-only recast timers and the instance script index. |
+| Coin updates and debit exchanges | `2651`, `2818`, `3DB3`, `190C`/`5067`, `3541`/`3CBA`, `50C2`/`4E25`, `172B`/`1888` | Apply purse changes and place the matching ground pickup on an empty local coin cursor. Answer named-character debit requests with the actual amount available. |
+| Named inventory reset | `3E57`, `2022` | Clear carried and equipped slots for the active character and acknowledge the reset. |
+| Mercenary notices and offers | `29EC`, `5DF8`, `4333`, `69CA` | Display notifications and current offers. Send the selected action and wait for the server to confirm its result. |
+| Personal trophies | `7697`, `08BF`, `4B65`, `51AE`, `756A` | Update personal trophy slots, active state and timer. Send slot and toggle actions when the server advertises support. |
+| Guild trophies | `7DB5`, `7DD2`, `7A41`, `039D`, `7C1D`, `378D` | Read the catalog and active benefits, coordinate the edit lock and save, send toggle requests, and report closure of the master window. |
+
 ### Evolving items (`net/evolving_packets.h`, `net/game_connection_evolving.cpp`)
 
 `OP_EvolveItem` is `0x7cfb`. Actions 0 (progress) and 4 (Final Result) are in the item table above. Checked: EQEmu's RoF2 serializer; native handlers `0x6af8e0` (details), `0x6b0230` (selection/confirmation), `0x6b00b0` (confirmed transfer).
@@ -496,7 +526,7 @@ There is no request nonce, so two replies for the same pair cannot be told apart
 
 ### Bank, coin moves and stack splits (`GameConnection` in `net/game_connection_bank.cpp` and `net/game_connection_items.cpp`, rules in `game/bank.{h,cpp}`)
 
-The bank window has no packets of its own.
+The bank window opens locally. Its denomination exchange uses the banker change request and reply.
 
 - A right click on a banker (class 40) within 20 units opens the bank window locally (1465 "%1 tells you, 'Welcome to my bank!'"); it closes with "Come back soon!" (12143) when a 500 ms check finds the banker gone or beyond 20 units.
 - Bank items arrive with the inventory (InventorySlot type 1, slots 0..23; shared bank type 2, slots 0..1).
@@ -604,7 +634,7 @@ Server side: zone `Handle_OP_Group*` (client_packet.cpp), `Group::*` (groups.cpp
 | GroupAcknowledge | Z→C | 0x7323 | 4 B: "You have joined the group." (12004). Sent to both sides when a group forms |
 | GroupLeadershipAAUpdate | Z→C | 0x02cf | leadership AAs; sent after every group update; the group leader's ability ranks and NPC marker are kept (`GameConnection::handle_leadership_ability`) |
 | Group member index | Z→C | 0x063a | 68 B: `char[64]` member, i32 index. Updates member metadata in the current roster |
-| AssistGroup | Z→C | 0x27f8 | 4 B: u32 spawn ID. Selects the spawn locally if present |
+| AssistGroup | C↔Z | 0x27f8 | 4 B: u32 target spawn ID. `/assist group` and `/assist raid` request the cached target. EQEmu validates it and answers with `Assist`. An inbound `AssistGroup` selects the spawn locally if present |
 | Raid assist target | Z→C | 0x4c9d | 8 B: u32 spawn ID (0 clears), u32 raid assist slot (0–2) |
 | Leadership delegation denied | Z→C | 0x0eb4 | 8 B: 4 B, u32 reason (0–6). Displays a local notice |
 | Raid / group leadership rank tables | Z→C | 0x4015 / 0x6261 | 320 B: 64 B, 64 × u32 ranks. The raid table updates ranks 16–31 and the group table updates ranks 0–15 for the current roster |
@@ -1545,6 +1575,9 @@ Mail commands go on the chat session as OP_Mail with the mail command text, the 
 | MailNew | UCS→C | 0x10 | strings: mailbox, id, time, status, from, subject → 4547 (another mailbox: 4533) |
 | MailDeliveryStatus | UCS→C | 0x12 | strings: sequence, recipient (failure), subject, "1" sent / "0" failed → 4530 / 4531 |
 
+- Background header counts update mailbox state silently. The first valid count for the current mailbox within
+  30 seconds of a client header request reports the result in chat. UCS replies carry the mailbox number and
+  no request identifier, so a background count for that mailbox can provide the result while a check is pending.
 - A mail packet with more than 64 strings is dropped (Hailstone's limit; the longest stock layout, MailHeader, has 8), so a packet of NULs cannot become one string per byte.
 - Delete in the inbox sends TRASH, in the trash DELETED. Purge sends DELETED for the trash.
 - The composition window's From is the current mailbox's address as MailLogin listed it.
@@ -1711,7 +1744,8 @@ Layouts come from NMS-Release-Extras' research headers (`Housing.h`, `HousingNpc
 | 0x2698 | Z→C | u32 n definitions {u32 id, f01 (the area id that links an estate to an area), price group, upkeep group, capacity, vault, f06..f08, type, category; str name; f11, pet capacity, f13..f16; u32 m × u32}; u32 k cost sets {u32 id, u32 e × {u32 key, u32 l × {u32 currency, u32 sub, u64 amount}}} | the catalog, replaced |
 | 0x63fd / 0x6fd0 / 0x4f09 | Z→C | one record: u32 id, f18, parent, definition, guild (-1), f28; str address; str owner; u32 f34; u32 child count; str name; u32 children[count]; u8 n × {u32 currency, f64 balance}; u32 upkeep set, f40; u8 opt out | add / set current (the root) and add / remove |
 | 0x3968 / 0x485d | Z→C | u32 re; 7 × {u32 group, u32 bits}; u32 n × {str name, u32 group}; 0x3968 then an optional u32 | an estate's access table |
-| 0x087f / 0x1cef / 0x2cf7 | Z→C | u32 re; [0x087f: str name]; u32 n (0x2cf7: one) × item row {u32 re, u32 item, u8 placed, u32, 7 × u32 counters, str, str name, the item as in OP_ItemPacket after its type} | an estate's item rows |
+| 0x087f / 0x1cef / 0x2cf7 | Z→C | u32 re; [0x087f: str name]; u32 n (implicit one for 0x2cf7), then item rows {u32 re, u32 item, u8 placed, u32, 7 × u32, str owner, str name, serialized item} | an estate's item rows |
+| 0x1097 | Z→C | u32 summary estate, then one complete item row | replaces an existing row and updates a placement session for the same item serial |
 | 0x1967 / 0x1baf / 0x7d28 | Z→C | {u32 re, cstr name} / {u32 re, u32 item} / u32 re | rename / an item gone / forget the rows |
 | 0x1228 / 0x66bf / 0x68ba | Z→C | i32 code | result / sell / transfer: the code's eqstr in colour 13 (an unlisted 0x1228 code prints 5223; 0 and -1 print nothing) |
 | 0x2691 | both | see note 1 | searches and their answers |
@@ -1721,10 +1755,11 @@ Layouts come from NMS-Release-Extras' research headers (`Housing.h`, `HousingNpc
 | 0x2aa7 / 0x3e00 / 0x66df, 0x76c6 / 0x0c13 | Z→C | u32 n × u32 / {u32 id, the byte at +0x68} | the character's owned-estate lists A, B, C, replaced; A and B toggled |
 | 0x5a63 | both | the 0xbc-byte body (+0x0c the giver) | "Do you wish to accept %1 from %2?" (7636, 5 min); the answer echoes it with +0xb9 = yes (a no also prints 7638) |
 | 0x1045 / 0x2a9e | Z→C | EQPlacedItem {cstr tag, u8 NPC item, u32, u32, cstr key, u32 re, u32 item, f32 scale, heading, pitch, roll, x, y, z, u8 no collision, u8 wall only, u8 no free mode, u32 wall allowed, 7 × u32} / ≥ 0x28 B with re at +0x20, item at +0x24 | a placed object added or updated / removed |
-| 0x21ea | Z→C | u32 spawn id, cstr guid at +4 (16 characters), u32 estate at +0x18, u32 item at +0x1c | marks a spawn as a placed NPC item (a merchant, a pet); a right click on it within 60, or with its estate the current one, asks for the item's menu (0x21ec) |
+| 0x21ea | Z→C | u32 spawn id, cstr item serial at +4 (16 characters), u32 estate at +0x18, u32 item at +0x1c | marks a placed NPC and binds a matching placement session to its visual actor |
 | 0x49df | Z→C | u32 n × {u32 id, f32[16] row-major local → world, 5 × i32} | the areas, replaced |
 | 0x21ec | both | 768 B: cstr key, slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x2c name (reply), 40 entries at +0x6c of {type, parameter, text id, sub-menu parameter} (request: 0xff), +0x2ec a filter byte (request: 1), +0x2f0 / +0x2f4 the click, +0x2f8 one more field | an estate item's context menu (ShowItemContextMenu @0x7375f0, 0x542a90) |
-| 0x050c / 0x51e3 / 0x64a3 / 0x7ad1 | C→Z | {re, item, the entry's parameter} / 0x7ad1 {re, item, 140 zero bytes} | the menu's entry types 8, 9, 0x13 and 5; meaning not known |
+| 0x050c / 0x51e3 / 0x64a3 / 0x7ad1 | C→Z | {re, item, the entry's parameter} / 0x7ad1 {re, item, 140 zero bytes} | dispatches menu entry types 8, 9, 0x13 and 5 |
+| 0x21ba | C→Z | six u32 values: -1, 0, installed estate and item IDs, replacement estate and item IDs | swaps an installed house with the selected one after confirmation |
 | 0x58c7 | both | C→Z {re, item}; Z→C an item | inspect |
 | 0x2b35 | Z→C | u8 mode | toggles the plot search window (only in a neighborhood: 8078 otherwise) |
 | 0x218c / 0x796c / 0x6573 / 0x3146 / 0x3424 / 0x2036 / 0x6917 / 0x613d | C→Z | {id, secondary, 0} / u32 plot / {re, u32} / {re, access table} / {char[18] key, slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x28 0, +0x2c dest: 3 yard (shed), 2 house (closet), 6 crate} / the same without the destination / empty / u8 pack | travel, plot select, opt out, save access, to storage / inventory, store all, pack the crate |
@@ -1768,7 +1803,15 @@ Placement mode (`game/placement.{h,cpp}`; modes collision, wall, cursor, free, a
 
 A 0x1228 {0} or 0x6213 ends it, and so does a zone change. Escape cancelling it is Hailstone's own.
 
-Not built: the ghost's fit to walls and surfaces (ItemPlacement_UpdatePosition), free mode's mouse moves, the binding of a placement session to the 0x21ea NPC item whose guid it is, the polls, `/outputfile realestate`'s rows.
+The preview fits a rotated, scaled item box to the support plane. Non-free modes check the surface normal and
+report 0x1d for an unsuitable surface. Collision and free modes use relative mouse movement. The 0x21ea serial
+can bind an active NPC placement to its spawn whether the mark arrived before or after the placement reply.
+Removing the row that is being placed cancels the preview.
+
+Menu type 9 uses database string type 28 and dispatches the item's action parameter. It may appear as a standalone
+entry or under a matching type 10 group. For cursor-to-storage requests on 0x3424, the slot is {0,33,-1,-1},
+both estate and item IDs are -1, and +0x28 holds the selected stack quantity (0 for a single item).
+Escrow deposit entries for alternate currency use the server's currency ID, sub-ID, and cursor stack count.
 
 ### Zone environment
 

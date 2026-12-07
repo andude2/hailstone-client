@@ -214,6 +214,14 @@ void GameConnection::fail(std::string message) {
     reset_server_movement();
     reset_staff_tools();
     clear_zone_environment();
+    reset_neighborhood_polls();
+    close_zone_instance_picker();
+    close_pvp_leaderboard_detail();
+    spell_requirements_.reset();
+    reset_item_transactions();
+    reset_inventory_reconcile();
+    reset_commerce_compat();
+    crystals_.reset();
     close_server_management();
     close_evolving_transfer();
     reset_fellowship();
@@ -249,7 +257,8 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
     // theirs.
     event.from_code = !plugin::caller_name().empty();
     if (!event.from_code && !client_codes) {
-        std::erase(event.text, game::kMqColorCode);
+        // Removing a code byte can shift a /who class span's offsets.
+        if (std::erase(event.text, game::kMqColorCode) != 0) event.presentation.who_class.reset();
         if (display_text) std::erase(*display_text, game::kMqColorCode);
         std::erase(event.presentation.body, game::kMqColorCode);
     }
@@ -263,6 +272,7 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
         // A hook's replacement is authoritative; a precomputed abbreviation no longer describes it.
         if (line.text != event.text) {
             display_text.reset();
+            event.speech = {}; // The speaker's prior words do not describe the replacement.
             const int channel = event.presentation.channel;
             const int number = event.presentation.channel_number;
             auto name = std::move(event.presentation.channel_name);
@@ -299,17 +309,18 @@ void GameConnection::enqueue_chat(ChatEvent event) {
 
 void GameConnection::chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb, std::uint32_t color,
                           std::string peer, std::optional<std::string> display_text, bool filter, bool client_codes,
-                          std::uint32_t string_id, ChatPresentation presentation) {
+                          std::uint32_t string_id, ChatPresentation presentation, ChatEvent::Speech speech) {
     ChatEvent event{kind, std::move(text), rgb, color, std::move(peer), {}, false, string_id, false,
-                    std::move(presentation)};
+                    std::move(presentation), std::move(speech)};
     if (!prepare_chat(event, std::move(display_text), filter, false, client_codes)) return;
     enqueue_chat(std::move(event));
 }
 
 void GameConnection::echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color, int channel,
-                                       std::string_view speaker) {
+                                       std::string_view speaker, std::string_view speech_body, bool speech_uses_line) {
     ChatEvent event{kind, std::move(text), 0, color, {}, {}};
     event.presentation = chat_presentation(channel, character_, speaker, {}, world_.player());
+    event.speech = make_chat_speech(world_.player(), kind, speech_body, speech_uses_line);
     if (!prepare_chat(event, std::nullopt, true)) return;
     // Hooks see the command's caller. The client writes the echo and routes it by its channel colour.
     event.from_code = false;
@@ -386,6 +397,14 @@ void GameConnection::start(const WorldTicket& ticket) {
     reset_vehicle_session();
     vehicle_transfer_name_.clear();
     reset_staff_tools();
+    reset_neighborhood_polls();
+    close_zone_instance_picker();
+    close_pvp_leaderboard_detail();
+    spell_requirements_.reset();
+    reset_item_transactions();
+    reset_inventory_reconcile();
+    reset_commerce_compat();
+    crystals_.reset();
     service_endpoint_text_ = {};
     reset_identity_for_character();
     server_feature_rules_ = false;
@@ -1126,6 +1145,10 @@ void GameConnection::update() {
                 server_files_ = std::make_unique<ServerFileSync>(
                     files_dir, [this](AppPacket p) { send_zone(std::move(p)); }, options_.server_files_limits,
                     access_only ? ServerFileSync::Scope::ConfigOnly : ServerFileSync::Scope::All);
+                if (!access_only) {
+                    server_files_->set_asset_folder(options_.server_files_asset_folder);
+                    server_files_->set_hash_cache(options_.server_files_hash_cache);
+                }
                 zone_session_->set_no_hold(true); // the pieces asked and acknowledged without the 150 ms hold
                 server_files_->start(ServerFileSync::Clock::now());
             }
@@ -1242,6 +1265,7 @@ void GameConnection::update() {
     update_shroud_bank();
     real_estate_tick();
     adventure_frame();
+    gameplay_offer_tick();
     if (alarm_due_ms_ && now_ms() >= alarm_due_ms_) {
         alarm_due_ms_ = 0;
         ui_message("Your alarm has gone off."); // this client's line (the original's is not decoded)
@@ -1786,6 +1810,8 @@ void GameConnection::handle_world(const AppPacket& p) {
         // closes it on OP_WorldComplete). The fresh zone connection replaces any old one.
         zone_session_.reset();
         reset_staff_tools();
+        reset_item_transactions();
+        reset_inventory_reconcile();
         idle_status_sent_ = false;
         invalidate_interaction_context();
         server_management_offered_ = false;
@@ -2546,6 +2572,7 @@ void GameConnection::lfguild_search_guilds(std::uint32_t level, std::uint32_t aa
 
 void GameConnection::set_pvp_leaderboard_open(bool open) {
     pvp_.leaderboard_open = open;
+    if (!open) close_pvp_leaderboard_detail();
     if (open && !pvp_.leaderboard) pvp_leaderboard_request(0);
 }
 
@@ -2719,6 +2746,8 @@ std::optional<TimeOfDay> GameConnection::current_time_of_day(double* subminute_r
 
 void GameConnection::remove_zone_spawn(std::uint32_t id, bool decayed) {
     remove_spline_attachment(id);
+    re_npc_items_.erase(id);
+    placement_.forget_npc(id);
     if (findable_npcs_.erase(id)) ++findable_npcs_revision_;
     duel_spawn_removed(id, decayed);
     if (trade_ && trade_->partner_id == id) trade_cancel();
@@ -2884,7 +2913,14 @@ void GameConnection::handle_zone(const AppPacket& p) {
         }
     }
     if (options_.zone_packet_tap) options_.zone_packet_tap(p);
+    // The poll catalog, update and eligibility opcodes feed both the neighborhood poll window and the plain poll list
+    // (kOpPollList, handle_optional_ui_packet), which keep state of their own.
+    if (p.opcode == kOpPollCatalog || p.opcode == kOpPollUpdate || p.opcode == kOpPollEligibility)
+        handle_optional_ui_packet(p);
+    if (handle_neighborhood_poll(p)) return;
     if (handle_zone_session_control(p)) return;
+    if (handle_item_transactions(p)) return;
+    if (handle_inventory_reconcile(p) || handle_commerce_compat(p)) return;
     if (handle_find_location_data(p)) return;
     switch (p.opcode) {
     case kZoneEnvironmentOverrides:
@@ -2914,6 +2950,15 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case kWelcomeScreenUrl:
         if (auto value = decode_welcome_screen_url(p)) welcome_screen_url_ = std::move(*value);
         return;
+    case kOpTrophyTributeReset:
+    case kOpTrophyTributeUpdate:
+    case kOpTrophyTributeSlot:
+    case kOpTrophyTributeTimer:
+    case kOpGuildTrophyCatalog:
+    case kOpGuildTrophyActive:
+    case kOpGuildTrophyEdit:
+        handle_tribute(Op{}, p);
+        return;
     default:
         break;
     }
@@ -2921,6 +2966,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     if (handle_movement_packet(p)) return;
     if (handle_alternate_combat(p) || handle_spell_updates(p)) return;
     if (handle_petitions(p) || handle_soulmark_packet(p) || handle_staff_action(p) || handle_staff_lookup(p)) return;
+    if (handle_zone_compatibility(p)) return;
     if (handle_identity_packet(p, false) || handle_race_change_packet(p)) return;
     if (p.opcode == kOpHsGroupVitals) {
         handle_group_vitals(p);
@@ -3100,6 +3146,8 @@ void GameConnection::handle_zone(const AppPacket& p) {
             bank_coins_ = {profile_->platinum_bank, profile_->gold_bank, profile_->silver_bank, profile_->copper_bank,
                            profile_->platinum_shared};
             cursor_coins_ = {profile_->copper_cursor, profile_->silver_cursor, profile_->gold_cursor, profile_->platinum_cursor};
+            crystals_ = CrystalCounts{profile_->radiant_crystals, profile_->radiant_crystal_career,
+                                      profile_->ebon_crystals, profile_->ebon_crystal_career};
             leadership_.group_exp = profile_->group_leadership_exp;
             leadership_.raid_exp = profile_->raid_leadership_exp;
             leadership_.group_points = profile_->group_leadership_points;
@@ -3269,6 +3317,8 @@ void GameConnection::handle_zone(const AppPacket& p) {
         finish_zone_in();
         send_server_filter(); // the Options' chat filters, for the zone to apply
         send_target_group_buff_setting();
+        if (options_.zone_audio_settings)
+            send_zone(encode_zone_audio_settings(options_.zone_audio_settings()));
         merc_zone_in(); // CDisplay::StartWorldDisplay → Merc_RequestTimerAndData
         chat(ChatEvent::Kind::System, "You have entered " +
                                           (world_.zone_long_name.empty() ? world_.zone_short_name : world_.zone_long_name) + ".");
@@ -3826,8 +3876,17 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::PVPLeaderBoardReply:
         if (auto v = decode_pvp_leaderboard(p)) pvp_.leaderboard = std::move(*v);
         break;
+    case Op::PVPLeaderBoardDetailsReply:
+        handle_pvp_leaderboard_detail(p);
+        break;
+    case Op::PickZoneWindow:
+        handle_zone_instance_list(p);
+        break;
     case Op::CrystalCountUpdate:
-        if (auto v = decode_crystal_counts(p)) crystals_ = *v;
+        if (auto v = decode_crystal_counts(p)) {
+            crystals_ = *v;
+            crystal_reply_deadline_ms_ = 0;
+        }
         break;
     case Op::VetRewardsAvaliable:
         if (auto v = decode_vet_rewards(p)) claims_.rewards = std::move(*v);
@@ -4315,6 +4374,13 @@ void GameConnection::send_eye_position(bool force) {
 void GameConnection::leave_zone_dropped() {
     reset_server_movement();
     reset_staff_tools();
+    reset_neighborhood_polls();
+    close_zone_instance_picker();
+    close_pvp_leaderboard_detail();
+    spell_requirements_.reset();
+    reset_item_transactions();
+    reset_inventory_reconcile();
+    reset_commerce_compat();
     close_race_change();
     race_change_.pending = false;
     discard_questions([](const Confirmation& c) {
@@ -4391,6 +4457,14 @@ void GameConnection::disconnect() {
     reset_vehicle_session();
     vehicle_transfer_name_.clear();
     reset_staff_tools();
+    reset_neighborhood_polls();
+    close_zone_instance_picker();
+    close_pvp_leaderboard_detail();
+    spell_requirements_.reset();
+    reset_item_transactions();
+    reset_inventory_reconcile();
+    reset_commerce_compat();
+    crystals_.reset();
     clear_chat_copy();
     reset_identity_for_character();
     clear_zone_environment();

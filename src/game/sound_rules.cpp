@@ -1,6 +1,7 @@
 #include "game/sound_rules.h"
 
 #include "assets/item_model_hooks.h"
+#include "game/race_models.h"
 
 namespace hailstone::game {
 
@@ -51,7 +52,9 @@ std::int32_t pick_swing(std::int32_t r) {
 SpawnSounds spawn_sounds(const std::unordered_map<std::int32_t, assets::RaceSoundIds>& races, std::int32_t race,
                          std::uint8_t gender) {
     const assets::RaceSoundIds* row = nullptr;
-    if (auto it = races.find(sound_race(race)); it != races.end()) row = &it->second;
+    // A new race sounds as the race it is like (rules_race).
+    const std::int32_t own = race > 0 ? static_cast<std::int32_t>(rules_race(static_cast<std::uint32_t>(race))) : race;
+    if (auto it = races.find(sound_race(own)); it != races.end()) row = &it->second;
     // RaceManager_GetSoundID(race, gender, kind, default).
     auto get = [&](std::int64_t kind, std::int32_t fallback) {
         if (!row || kind < 0 || kind >= static_cast<std::int64_t>(kSoundKinds)) return fallback;
@@ -200,6 +203,14 @@ bool is_movement_animation(std::int32_t action) {
     }
 }
 
+std::int32_t death_sound(const SpawnSounds& s, std::uint8_t spawn_type, std::uint8_t stand_state, std::int32_t hp,
+                         std::int32_t race) {
+    if (race == 0x7f) return 0; // SetSounds: this race makes no animation sounds
+    if (spawn_type == 0 && stand_state != 0x78 && hp <= 0) return 0;
+    const std::int32_t sound = s[SoundKind::Death];
+    return sound > 0x1f ? sound : 0; // PlayAnimationSound's CHECK: a shared low wave is not played
+}
+
 AnimationSounds animation_sounds(const SpawnSounds& s, const AnimationSoundInput& in, AnimationSoundState& st,
                                  std::uint32_t now_ms, const RandomLowHigh& random) {
     AnimationSounds out;
@@ -287,12 +298,7 @@ AnimationSounds animation_sounds(const SpawnSounds& s, const AnimationSoundInput
         case 0x21: if (!in.sneaking) sound = in.race == 0x3c ? 0x1d0 : 0x62; break;
         case 0x24: if (!in.sneaking) sound = 0x62; break;
         case 0x0f: sound = s[SoundKind::Drown]; check = true; break;
-        case 0x10:
-            if (in.spawn_type == 0 ? (in.stand_state == 0x78 || in.hp > 0) : true) {
-                sound = s[SoundKind::Death];
-                check = true;
-            }
-            break;
+        case 0x10: sound = death_sound(s, in.spawn_type, in.stand_state, in.hp, in.race); break;
         case 1: sound = 0x7e; break;
         case 2: sound = in.right_holding == 5 ? 0x96 : 0x7a; break;
         case 3: sound = in.right_holding == 5 ? 0x96 : 0x77; break;

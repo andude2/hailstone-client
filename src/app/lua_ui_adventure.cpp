@@ -7,6 +7,8 @@
 #include <string>
 
 #include "app/lua_ui_windows.h"
+#include "game/eq_names.h"
+#include "game/zone_names.h"
 #include "net/game_connection.h"
 
 namespace hailstone::app {
@@ -190,6 +192,69 @@ private:
     int selected_ = -1;
 };
 
+
+class ZoneInstanceWindow : public StockWindow {
+public:
+    ZoneInstanceWindow() : StockWindow("MIZoneSelectWnd", false) {}
+
+    bool shown(UiHost& host) override { return host.conn && host.conn->zone_instance_picker().list.has_value(); }
+    void set_shown(UiHost& host, bool show) override {
+        if (!show && host.conn) host.conn->close_zone_instance_picker();
+    }
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id == "SelectButton") out.enabled = host.conn && selection_is_current(*host.conn);
+    }
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "ZoneList") return nullptr;
+        const auto& picker = host.conn->zone_instance_picker();
+        list_ = {};
+        list_.columns = 3;
+        list_.labels = {"Choice", "Zone", "Players"};
+        list_.widths = {55, 185, 65};
+        if (picker.list) {
+            std::size_t number = 0;
+            for (const auto& row : picker.list->rows) {
+                auto zone = game::zone_long_name(row.zone_id);
+                if (zone.empty()) zone = std::format("Zone {}", row.zone_id);
+                list_.rows.push_back(ListRow{{std::to_string(++number), std::move(zone), std::to_string(row.players)}});
+            }
+        }
+        list_.selected = selection_is_current(*host.conn) ? selected_row_ : -1;
+        return &list_;
+    }
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (right || id != "ZoneList" || !host.conn || row < 0) return false;
+        const auto& picker = host.conn->zone_instance_picker();
+        if (!picker.list || static_cast<std::size_t>(row) >= picker.list->rows.size()) return false;
+        selected_row_ = row;
+        selected_revision_ = picker.revision;
+        return true;
+    }
+    bool list_double_click(UiHost& host, std::string_view id, int row, int) override {
+        return list_click(host, id, row, false, 0) && select(*host.conn);
+    }
+    bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
+        if (!host.conn || button != "left") return false;
+        if (id == "SelectButton") return select(*host.conn);
+        if (id != "CancelButton") return false;
+        host.conn->close_zone_instance_picker();
+        return true;
+    }
+
+private:
+    bool selection_is_current(const net::GameConnection& conn) const {
+        const auto& picker = conn.zone_instance_picker();
+        return picker.list && selected_revision_ == picker.revision && selected_row_ >= 0 &&
+               static_cast<std::size_t>(selected_row_) < picker.list->rows.size();
+    }
+    bool select(net::GameConnection& conn) const {
+        return selection_is_current(conn) &&
+               conn.choose_zone_instance(static_cast<std::size_t>(selected_row_), selected_revision_);
+    }
+    ListData list_;
+    std::uint64_t selected_revision_ = 0;
+    int selected_row_ = -1;
+};
 
 constexpr const char* kAdventureThemes[net::kAdventureThemes] = {"All Themes", "Deepest Guk", "Miragul's Menagerie",
                                                                  "Mistmoore Catacombs", "Rujarkian Hills", "Takish-Hiz"};
@@ -585,7 +650,10 @@ public:
         }
         return &list_;
     }
-    bool list_click(UiHost&, std::string_view id, int, bool, int) override { return id == "PvpLeaderboard_LeaderList"; }
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (!host.conn || id != "PvpLeaderboard_LeaderList" || row < 0) return false;
+        return !right || host.conn->pvp_leaderboard_detail_request(static_cast<std::size_t>(row));
+    }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn || button != "left") return false;
         if (id == "PvpLeaderboard_RefreshButton") host.conn->pvp_leaderboard_request(static_cast<std::uint32_t>(std::max(sort_.selected, 0)));
@@ -599,16 +667,73 @@ private:
     ListData list_;
 };
 
+class PvPLeaderboardDetailsWindow : public StockWindow {
+public:
+    PvPLeaderboardDetailsWindow() : StockWindow("PvpLeaderboardDetailsWnd", false) {}
+
+    bool shown(UiHost& host) override {
+        return host.conn && host.conn->pvp().leaderboard_open && !host.conn->pvp().detail_name.empty();
+    }
+    void set_shown(UiHost& host, bool show) override {
+        if (!show && host.conn) host.conn->close_pvp_leaderboard_detail();
+    }
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (!host.conn) return;
+        const auto& pvp = host.conn->pvp();
+        if (id == "DetailName") out.text = pvp.detail_name;
+        else if (id == "Status" && !pvp.detail)
+            out.text = pvp.detail_pending ? "Requesting details…" : "Details are unavailable for this player.";
+    }
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "Details") return nullptr;
+        list_ = {};
+        list_.columns = 2;
+        list_.labels = {"Field", "Value"};
+        list_.widths = {100, 210};
+        const auto& view = host.conn->pvp().detail;
+        if (!view) return &list_;
+        auto add = [&](std::string field, std::string value) {
+            list_.rows.push_back(ListRow{{std::move(field), std::move(value)}});
+        };
+        if (view->level != 0) add("Level", std::to_string(view->level));
+        if (view->race != 0) add("Race", game::race_name(view->race));
+        if (view->class_ != 0) {
+            add("Class", game::class_name(view->class_));
+            list_.rows.back().cell_colors = {std::nullopt, class_rgb(host, view->class_)};
+        }
+        if (view->guild_id != 0 && view->guild_id != 0xffffffffu) {
+            const auto& names = host.conn->guild().names;
+            auto it = names.find(view->guild_id);
+            if (it != names.end()) add("Guild", it->second);
+        }
+        add("AA points", std::to_string(view->total_aa));
+        add("Kills", std::to_string(view->player.kills));
+        add("Deaths", std::to_string(view->player.deaths));
+        add("Infamy", std::to_string(view->player.infamy));
+        add("Points", std::to_string(view->player.points));
+        return &list_;
+    }
+    bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
+        if (!host.conn || id != "CloseButton" || button != "left") return false;
+        host.conn->close_pvp_leaderboard_detail();
+        return true;
+    }
+private:
+    ListData list_;
+};
+
 } // namespace
 
 void add_adventure_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     out.push_back(std::make_unique<DynamicZoneWindow>());
     out.push_back(std::make_unique<DzSwitchListWindow>());
+    out.push_back(std::make_unique<ZoneInstanceWindow>());
     out.push_back(std::make_unique<AdventureRequestWindow>());
     out.push_back(std::make_unique<AdventureStatsWindow>());
     out.push_back(std::make_unique<AdventureLeaderboardWindow>());
     out.push_back(std::make_unique<PvPStatsWindow>());
     out.push_back(std::make_unique<PvPLeaderboardWindow>());
+    out.push_back(std::make_unique<PvPLeaderboardDetailsWindow>());
 }
 
 } // namespace hailstone::app

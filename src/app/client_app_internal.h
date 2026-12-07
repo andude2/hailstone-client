@@ -9,6 +9,9 @@
 #include "app/updater.h"
 #include "app/frame_pace.h"
 #include "app/config_save_debounce.h"
+#include "app/debug_hide.h"
+#include "app/debug_m2_creature.h"
+#include "app/debug_m2_item.h"
 #include "app/device_loss.h"
 #include "app/hud_refresh.h"
 #include "platform/process.h"
@@ -18,6 +21,7 @@
 #include "app/addon_manager.h"
 #include "app/addon_requirements.h"
 #include "app/addon_suggest.h"
+#include "app/server_finder.h"
 #include "app/ability_bulk.h"
 #include "app/window_icon.h"
 #include "app/box_launcher.h"
@@ -26,6 +30,8 @@
 #include "app/progress_ui.h"
 #include "app/market_ui.h"
 #include "app/client_app.h"
+#include "app/chat_bubble_feed.h"
+#include "app/chat_bubble_renderer.h"
 #include "app/close_camp.h"
 #include "app/drive_client.h"
 #include "app/drive_control.h"
@@ -67,7 +73,9 @@
 #include "core/character_import_source.h"
 #include "game/character_import.h"
 
+#include "assets/actor_model_hooks.h"
 #include "assets/character.h"
+#include "assets/item_model_hooks.h"
 #include "assets/sky.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
@@ -174,6 +182,7 @@
 #include "audio/audio_system.h"
 #include "audio/listener.h"
 #include "game/server_ext.h"
+#include "game/spawn_heights.h"
 #include "game/tracking.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
@@ -830,6 +839,150 @@ public:
             if (conn_) conn_->ui_message("[debug_gpulost] The GPU device is taken as lost; the renderer is made again.");
             vk_.simulate_device_lost();
         });
+        // /debug_hide: doors or ground objects of a type taken out of the world and put back (app/debug_hide.h), to
+        // find which one causes a problem in a zone. The player's alone.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_hide", [this](std::string_view args) {
+            if (!conn_) return;
+            if (!plugin::caller_name().empty()) {
+                conn_->ui_message(std::format("[MQ] {}: /debug_hide is the player's", plugin::caller_name()));
+                return;
+            }
+            ObjectTypeCounts present;
+            for (const auto& d : conn_->doors()) ++present.doors[d.type];
+            for (const auto& o : conn_->ground_objects()) ++present.ground[o.type];
+            for (const auto& line : run_debug_hide(hidden_objects_, args, present)) {
+                log::info("/debug_hide: {}", line);
+                conn_->ui_message(line);
+            }
+        });
+        // /debug_m2_creature_change: the target (else yourself) drawn as an M2 creature, a CreatureDisplayInfo row at a
+        // scale, to try one before writing it in m2/eq_race_model_overrides.txt (app/debug_m2_creature.h).
+        automation_->hooks().add_command(
+            plugin::Hooks::kClient, "/debug_m2_creature_change", [this](std::string_view args) {
+            if (!conn_) return;
+            constexpr std::string_view kPrefix = "[debug_m2_creature_change] ";
+            std::string error;
+            const auto change = parse_creature_change(args, &error);
+            if (!change) return conn_->ui_message(std::string(kPrefix) + error);
+            const auto& w = conn_->world();
+            const std::uint32_t id = w.target_id ? w.target_id : w.player_id;
+            const auto it = w.spawns.find(id);
+            if (it == w.spawns.end() || !actor_renderer_) return conn_->ui_message(std::string(kPrefix) + "no target");
+            const game::Spawn& s = it->second;
+            if (change->show) {
+                // The block that draws it as it is drawn now: its look, scale and grips (a change or grip tried, or
+                // the race's own block).
+                const auto model = actor_renderer_->model_for(s);
+                const auto lines = model ? race_block_lines(s.race, s.appearance.texture, *model)
+                                         : std::vector<std::string>{};
+                if (lines.empty())
+                    return conn_->ui_message(std::format("{}{} (race {}) is not drawn as an M2 creature; "
+                                                         "/debug_m2_creature_change <creaturedisplay> [scale] "
+                                                         "tries one",
+                                                         kPrefix, s.name, s.race));
+                conn_->ui_message(std::format("{}{}: for m2/eq_race_model_overrides.txt (the race's block's "
+                                              "other keys, such as its animations, as they are):",
+                                              kPrefix, s.name));
+                for (const std::string& line : lines) {
+                    log::info("/debug_m2_creature_change: {}: {}", s.name, line);
+                    conn_->ui_message(std::string(kPrefix) + line);
+                }
+                return;
+            }
+            if (change->off) {
+                actor_renderer_->set_spawn_model(id, nullptr);
+                return conn_->ui_message(std::format("{}{}: drawn as its own model again", kPrefix, s.name));
+            }
+            // The EQ model's code, whose ROffset lowers the M2's feet to the ground (an EQG model's rule).
+            const std::string_view eq_code = game::height_model_code(s.race, s.gender);
+            auto model = assets::find_extra_actor_look(change->display, change->scale, s.race, eq_code, &error);
+            if (!model)
+                return conn_->ui_message(std::format("{}{}: no model for creaturedisplay {}: {}", kPrefix, s.name,
+                                                     change->display, error));
+            const std::size_t clips = model->clips.size() - (model->clips.contains("") ? 1 : 0);
+            log::info("/debug_m2_creature_change: {} (race {}) as creaturedisplay {} at scale {} ({}, {} clips)",
+                      s.name, s.race, change->display, change->scale, model->source, clips);
+            actor_renderer_->set_spawn_model(id, std::move(model));
+            conn_->ui_message(std::format("{}{} (race {}): creaturedisplay {} at scale {}, {} clips; "
+                                          "/debug_m2_creature_change off puts its own back",
+                                          kPrefix, s.name, s.race, change->display, change->scale, clips));
+        });
+        // /debug_m2_creature_grip: how EQ's items sit in the target's (else your own) hands, when it is drawn as an M2
+        // creature, to try a grip before writing it in its race's block (app/debug_m2_creature.h).
+        automation_->hooks().add_command(
+            plugin::Hooks::kClient, "/debug_m2_creature_grip", [this](std::string_view args) {
+            if (!conn_) return;
+            constexpr std::string_view kPrefix = "[debug_m2_creature_grip] ";
+            std::string error;
+            const auto change = parse_creature_grip(args, &error);
+            if (!change) return conn_->ui_message(std::string(kPrefix) + error);
+            const auto& w = conn_->world();
+            const std::uint32_t id = w.target_id ? w.target_id : w.player_id;
+            const auto it = w.spawns.find(id);
+            if (it == w.spawns.end() || !actor_renderer_) return conn_->ui_message(std::string(kPrefix) + "no target");
+            const game::Spawn& s = it->second;
+            const auto model = actor_renderer_->model_for(s);
+            if (!model || std::all_of(model->grip_bones.begin(), model->grip_bones.end(),
+                                      [](std::int32_t b) { return b < 0; }))
+                return conn_->ui_message(
+                    std::format("{}{}: not drawn as an M2 creature with hand points", kPrefix, s.name));
+            assets::HandGrips grips = model->grips;
+            if (change->none) grips = {};
+            for (std::size_t i = 0; i < grips.size(); ++i)
+                if (change->points[i]) grips[i] = change->grip;
+            if (!change->show)
+                actor_renderer_->set_spawn_model(
+                    id, std::make_shared<const assets::CharacterModel>(assets::with_grips(*model, grips)));
+            for (const std::string& line : grip_lines(grips)) {
+                log::info("/debug_m2_creature_grip: {}: {}", s.name, line);
+                conn_->ui_message(std::format("{}{}: {}", kPrefix, s.name, line));
+            }
+        });
+        // /debug_m2_item_change: an item model number drawn as an M2 look on every spawn holding it, to try one before
+        // writing it in m2/eq_item_model_overrides.txt (app/debug_m2_item.h).
+        automation_->hooks().add_command(
+            plugin::Hooks::kClient, "/debug_m2_item_change", [this](std::string_view args) {
+            if (!conn_) return;
+            constexpr std::string_view kPrefix = "[debug_m2_item_change] ";
+            std::string error;
+            const auto change = parse_item_change(args, &error);
+            if (!change) return conn_->ui_message(std::string(kPrefix) + error);
+            if (!actor_renderer_) return;
+            if (change->which == ItemChange::Which::All) {
+                actor_renderer_->clear_item_swaps();
+                return conn_->ui_message(std::string(kPrefix) + "every item drawn as its own again");
+            }
+            std::uint32_t number = change->number;
+            if (change->which != ItemChange::Which::Number) {
+                // What the target (else you) holds in that hand.
+                const auto& w = conn_->world();
+                const std::uint32_t id = w.target_id ? w.target_id : w.player_id;
+                const auto it = w.spawns.find(id);
+                if (it == w.spawns.end()) return conn_->ui_message(std::string(kPrefix) + "no target");
+                const bool primary = change->which == ItemChange::Which::Primary;
+                number = it->second.appearance.material[primary ? 7 : 8];
+                if (number == 0)
+                    return conn_->ui_message(std::format("{}{} holds nothing in its {} hand", kPrefix,
+                                                         it->second.name, primary ? "primary" : "secondary"));
+            }
+            if (change->off) {
+                actor_renderer_->set_item_swap(number, 0);
+                return conn_->ui_message(std::format("{}IT{} drawn as its own again", kPrefix, number));
+            }
+            const std::uint32_t look = assets::try_extra_item_look(change->keys, &error);
+            if (!look) return conn_->ui_message(std::format("{}IT{}: {}", kPrefix, number, error));
+            actor_renderer_->set_item_swap(number, look);
+            log::info("/debug_m2_item_change: IT{} drawn as tried look {}: {}", number, look, change->keys);
+            conn_->ui_message(std::format("{}IT{} drawn as the look below on every spawn holding it; "
+                                          "/debug_m2_item_change {} off puts it back. Its block:",
+                                          kPrefix, number, number));
+            conn_->ui_message(std::format("{}[model {}]", kPrefix, number));
+            for (std::size_t at = 0; at < change->keys.size();) {
+                const std::size_t end = std::min(change->keys.find('\n', at), change->keys.size());
+                if (end > at) conn_->ui_message(std::string(kPrefix) + change->keys.substr(at, end - at));
+                at = end + 1;
+            }
+        });
         // /debug_hudstats: the HUD's last seconds (docs/dev-ui.md "Kept windows"), in chat and the log: how often it was
         // drawn and why, the routine refreshes skipped, the windows drawn and kept per paint, the Lua windows drawn
         // every refresh with the call that makes them, and the other windows (the client's, plugins', scripts') drawn
@@ -927,9 +1080,9 @@ public:
                 const auto files = core::file_writer().stats();
                 const auto frame = core::frame_thread_writes();
                 lines.push_back(std::format("file thread: {} saved, {} unchanged (not written), {} superseded, {} failed, "
-                                            "{} KB appended, {} jobs; saves on the frame's thread: {}{}",
+                                            "{} KB appended, {} jobs, {} reads; saves on the frame's thread: {}{}",
                                             files.replaced, files.unchanged, files.coalesced, files.failed,
-                                            files.appended / 1024, files.jobs, frame.count,
+                                            files.appended / 1024, files.jobs, files.reads, frame.count,
                                             frame.last.empty() ? "" : " (last " + frame.last + ")"));
             }
             for (const auto& line : lines) {
@@ -1138,6 +1291,11 @@ private:
     void start_addons();
     void update_addons();
     void addons_login_action(ui::LoginAction action);
+    // Find servers (app/client_app_server_index.cpp, docs/server-index.md): the view, from the add-on manager's
+    // status as update_addons() has it, and its buttons.
+    void update_server_index_view(const AddonsStatus& st);
+    void server_index_login_action(ui::LoginAction action);
+    std::vector<ServerFinderEntry> server_finder_; // what the view shows, with the add-on index's sources and keys
     std::vector<RequiredAddonCandidate> addon_requirement_candidates(const plugin::Rules& rules,
                                                                      bool verify_files = true) const;
     // The opted-in add-on policy (docs/plugins.md "Opt-in add-on policies"), each frame of a connection
@@ -1335,8 +1493,8 @@ private:
     void update_game_camera(const glm::vec3& feet);
     // unk_EQCamera_SetPosition's sweep for the cameras 1..6 (game/cameras.h).
     game::CameraSweep camera_sweep() const;
-    // The player's eye: its z plus PlayerClient_GetEyeHeight (game/spawn_heights.h).
-    glm::vec3 eye_position() const;
+    // The view actor's eye. The rendered first-person view follows the actor's crouch.
+    glm::vec3 eye_position(bool first_person_view = false) const;
     void draw_ui(float fps, const AbilityView& ability);
     bool update_in_game_ui(AbilityView& ability);
     // The listener's place, environment and room (audio/listener.h) and the global music selections
@@ -1351,12 +1509,17 @@ private:
     std::optional<float> grounding_floor(const glm::vec3& p) const;
     void draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
                          VkExtent2D extent, float far_plane, float dt, double seconds);
+    glm::vec3 actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const;
+    void receive_chat_bubble(const net::ChatEvent& event);
+    void draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now);
+    void clear_chat_bubbles();
     // The 3D target indicator (app/target_ring.cpp, game/target_indicator.h): the ring at the target's feet, drawn
     // over the scene's depth (render/target_ring_renderer.h), so in the scene after begin_translucent (the classic
-    // lighting, which has no other use for the copy, takes it when target_ring_shown).
+    // lighting, which has no other use for the copy, takes it when target_rings_shown).
     void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
                           double seconds);
-    bool target_ring_shown() const; // the option on and a target in the world
+    bool target_rings_shown() const; // the option on and a personal or raid assist target in the world
+    std::array<std::uint32_t, 3> raid_assist_ring_targets() const;
     mutable std::optional<game::TargetIndicatorSettings> target_indicator_; // TargetIndicator.ini, read on first use
     // Hailstone's look (game::target_ring_look): the target it last showed and since when, the dashes' turn.
     std::uint32_t ring_target_ = 0;
@@ -1566,6 +1729,7 @@ private:
     // lighting and none with the classic), display.exposure (EV), display.shadows (the shadow map's size per cascade,
     // 0 off; the modern lighting only), display.ao (screen-space ambient occlusion, the modern lighting only),
     // display.distance_blur, display.depth_prepass (the zone's depth pre-pass, the modern lighting only; switched from the next frame),
+    // display.shadow_keep (the far sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
     // tonemap), display.render_scale (percent, 33..100: below 100 the upscaler upscales), display.sharpness (0..1) and
     // display.upscaler (off, the default | fsr1 | taa | fsr3, read at start-up: render/temporal.h). The Options window's Display page sets them
@@ -1596,6 +1760,7 @@ private:
         scene.ambient_occlusion = config_.get_bool("display.ao", true);
         scene.distance_blur = config_.get_bool("display.distance_blur", true);
         scene.depth_prepass = config_.get_bool("display.depth_prepass", false);
+        scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
         scene.color_grade = config_.get_bool("display.color_grade", true);
         scene.bloom = std::clamp(config_float("display.bloom", 0.5f), 0.0f, 1.0f);
         scene.brightness = config_float("display.brightness", 0.0f);
@@ -1668,6 +1833,7 @@ private:
     bool world_placement_input_allowed() const;
     std::optional<plugin::WorldPlacementPoint> world_placement_point_at(float x, float y) const;
     // Item placement mode (game/placement.h) each frame: the ghost under the mouse, re-validated.
+    std::pair<glm::vec3, glm::vec3> housing_placement_bounds() const;
     void update_placement();
     // `why` names the pick in the log; null picks quietly.
     PickTarget pick_at(float x, float y, std::uint32_t required, std::uint32_t skip, const char* why);
@@ -1730,6 +1896,16 @@ private:
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
     std::unique_ptr<SplashLayer> splash_layer_;   // splash_fx_for, made at its first splash; after vk_, as plate_layer_
+    ChatBubbleFeed chat_bubbles_;
+    ChatBubbleRenderer chat_bubble_renderer_;
+    struct ChatBubbleSight {
+        std::uint64_t incarnation = 0, checked_ms = 0;
+        std::uint32_t revision = 0;
+        glm::vec3 camera{0.0f}, head{0.0f};
+        bool visible = false;
+    };
+    std::array<ChatBubbleSight, ChatBubbleFeed::capacity> chat_bubble_sight_{};
+    bool chat_bubble_press_ = false;
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
     // run(); after vk_, so it goes before the device.
     std::unique_ptr<render::SceneRecorder> scene_recorder_;
@@ -1809,8 +1985,8 @@ private:
     std::string box_server_id_;
     std::filesystem::path box_dir_;
     Clock::time_point box_poll_at_{};
-    // The other windows' status files, read on the file thread: the launch's, the login screen's running accounts,
-    // and the in-game box set window's.
+    // The other windows' status files, read on the reader thread (core/file_writer.h): the launch's, the login
+    // screen's running accounts, and the in-game box set window's.
     BoxStatusWatch box_launch_watch_, box_online_watch_, box_pick_watch_;
     ui::BoxLaunchView box_launch_view_;
     ui::BoxPickView box_pick_view_;
@@ -1825,7 +2001,7 @@ private:
     BoxStatus box_self_last_;
     platform::HeldLock box_self_lock_;
     // A box window's own side (--box-child --account): its status file and what it wrote last, its account's lock,
-    // when it last looked for a command (and the look under way on the file thread), and its login's retries when the
+    // when it last looked for a command (and the look under way on the reader thread), and its login's retries when the
     // login server does not answer.
     std::filesystem::path box_child_dir_;
     BoxStatus box_child_written_;
@@ -1949,7 +2125,7 @@ private:
     std::string plugin_ui_pack_;          // filesystem fallback is rescanned with the UI, not on every frame
     std::vector<std::pair<std::string, std::filesystem::path>> plugin_ui_sources_;
     std::chrono::steady_clock::time_point plugin_ui_rescan_{};
-    // The plugins' UI folders being worked out on the file thread (sync_plugin_windows), for that pack and sources.
+    // The plugins' UI folders being worked out on the reader thread (sync_plugin_windows), for that pack and sources.
     std::future<std::vector<ui::lua::LuaUi::Folder>> plugin_ui_resolving_;
     std::string plugin_ui_resolving_pack_;
     std::vector<std::pair<std::string, std::filesystem::path>> plugin_ui_resolving_sources_;
@@ -2099,6 +2275,7 @@ private:
     bool browser_tried_ = false;
     bool web_text_input_ = false;                    // a page has the keyboard this frame
     std::unique_ptr<WorldObjects> world_objects_;           // doors and ground objects (app/world_objects.h)
+    HiddenObjectTypes hidden_objects_; // /debug_hide: door and ground object types left out (app/debug_hide.h)
     std::uint32_t grounded_doors_ = 0;                      // world_objects_' floor_generation the spawns were grounded on
     // The land round an outdoor zone in the modern lighting (render/horizon.h); display.horizon_hills.
     bool horizon_hills_ = true;
@@ -2210,6 +2387,8 @@ private:
     render::CoverMap cover_;                                // this frame's cover map (render/cover_map.h)
     bool cover_drawn_ = false;
     render::CoverMapState cover_state_, water_state_; // what the cover and water maps last showed
+    render::ShadowCascadeCache shadow_cache_;              // the far sun cascades kept between frames
+    std::uint32_t shadow_cascades_drawn_ = 0;              // this frame's cascades to draw, a bit each (shadow_cache_)
     render::PointShadows point_shadows_;                    // the zone lights' shadow cubes (render/point_shadows.h)
     float moon_phase_ = 0.5f;                               // game::SkyClock::moon_phase (or --moon)
     float blood_moon_ = 0.0f;                               // game::SkyClock::blood_moon (or --blood-moon)

@@ -24,6 +24,7 @@ namespace hailstone::render { class ActorRenderer; }
 namespace hailstone::app {
 
 class ActorEmitters;
+class SpellParticles;
 
 class ItemPreviewView {
 public:
@@ -43,6 +44,7 @@ public:
     // The item alone: its model `number` (IT<n>) on a one-bone stand-in; false when the item has no model.
     bool set_item_subject(std::uint32_t number);
     void clear_subject();
+    void play_spell_effect(std::uint32_t id, float height);
     // The clip the preview actor plays: standing, its idle.
     static const assets::AnimationClip& shown_clip(const assets::CharacterModel& model);
     // The model-space bounds the camera fits (before the subject's scale): the model's own, or for a body-less
@@ -85,9 +87,14 @@ private:
     std::pair<glm::vec3, glm::vec3> camera() const; // eye, target
 
     render::VkContext& vk_;
+    const GameDir& game_;
+    std::filesystem::path shader_dir_;
     std::shared_ptr<const assets::CharacterLibrary> library_;
     std::unique_ptr<render::ActorRenderer> actors_;
     std::unique_ptr<ActorEmitters> emitters_;
+    std::unique_ptr<SpellParticles> spell_effects_;
+    std::uint32_t effect_pending_ = 0;
+    float effect_height_ = 0.0f;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout resolve_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool resolve_pool_ = VK_NULL_HANDLE;

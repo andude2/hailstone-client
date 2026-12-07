@@ -152,6 +152,14 @@ local function currencyList(x0, y, x1, y1, holding)
   local _, missing = API.windows.ChildState(INV, "AltCurr_DisplayMissingButton")
   if (missing == true) ~= holding then API.windows.ClickChild(INV, "AltCurr_DisplayMissingButton", "left") end
   local list = API.character.AltCurrencies(holding) or {}
+  local _, crystals = API.windows.ChildState(INV, "IW_CrystalBalances")
+  if crystals then
+    local radiant = API.windows.Text(INV, "IW_GoodPoints")
+    local ebon = API.windows.Text(INV, "IW_EvilPoints")
+    list[#list + 1] = { name = "Radiant Crystals", count = tonumber(radiant), crystal = "IW_CreateRadiant" }
+    list[#list + 1] = { name = "Ebon Crystals", count = tonumber(ebon), crystal = "IW_CreateEbon" }
+    list[#list + 1] = { name = "Reclaim All Crystals", action = "IW_ReclaimCrystals" }
+  end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x0 - wx, y - wy)
   T.heading("Currencies")
@@ -164,8 +172,25 @@ local function currencyList(x0, y, x1, y1, holding)
   local rowH = 56
   local _, ly = ui.GetCursorScreenPos()
   local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(rowH) + T.px(10))))
+  local function act(i, reclaim)
+    local entry = list[i]
+    if entry.action then
+      API.windows.ClickChild(INV, entry.action, "left")
+    elseif entry.crystal then
+      if not reclaim then API.windows.ClickChild(INV, entry.crystal, "left") end
+    else
+      API.windows.ListClick(INV, CURRENCY_LIST, i - 1, "left")
+      API.windows.ClickChild(INV, reclaim and "AltCurr_ReclaimButton" or "AltCurr_CreateItemButton", "left")
+    end
+  end
   local focused = W.list("##currency", currencies, #list, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1)
     local c = list[i]
+    if c.action then
+      T.font(19)
+      T.textIn(rx0 + T.px(14), ry0, rx1 - T.px(14), ry1, c.name, C.text, 0)
+      T.unfont()
+      return
+    end
     local none = (c.count or 0) == 0
     local s = ry1 - ry0 - T.px(12)
     T.itemIcon(c.icon or 0, rx0 + T.px(8), ry0 + T.px(6), rx0 + T.px(8) + s, ry0 + T.px(6) + s, none and 0.4 or 1)
@@ -177,13 +202,11 @@ local function currencyList(x0, y, x1, y1, holding)
     T.textIn(rx1 - cw - T.px(14), ry0, rx1 - T.px(14), ry1, count, none and C.faint or C.gold, 1)
     T.unfont()
   end, function(i)
-    API.windows.ListClick(INV, CURRENCY_LIST, i - 1, "left")
-    API.windows.ClickChild(INV, holding and "AltCurr_ReclaimButton" or "AltCurr_CreateItemButton", "left")
+    act(i, holding)
   end)
   -- X: Reclaim with nothing held, every item of the focused currency carried (the window refuses one with no item)
-  if focused and not holding and W.pressed("x") then
-    API.windows.ListClick(INV, CURRENCY_LIST, focused - 1, "left")
-    API.windows.ClickChild(INV, "AltCurr_ReclaimButton", "left")
+  if focused and not holding and not list[focused].action and W.pressed("x") then
+    act(focused, true)
   end
   return focused ~= nil
 end

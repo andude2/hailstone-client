@@ -17,6 +17,7 @@
 namespace hailstone::net {
 struct PlayerProfile;
 struct NewZone;
+struct TrophyTributeState;
 }
 
 namespace hailstone::game {
@@ -26,8 +27,15 @@ struct WorldState;
 
 namespace mechanics {
 
+struct TrophyEffectSlots {
+    std::uint16_t personal = 0, guild = 0;
+};
+
+TrophyEffectSlots active_trophy_effect_slots(const net::TrophyTributeState& trophy, std::uint32_t guild_id);
+
 struct LiveState {
     LeadershipBonuses leadership;
+    TrophyEffectSlots trophy_effects;
     std::int32_t level = 0;            // the current level (OP_LevelUpdate), 0 = the profile's
     std::uint32_t class_mask = 0;      // the server extension's class mask (bit c-1 = class c; 0 = the profile's)
     std::uint32_t focus_classes = 0;   // GameConnection::focus_class_mask (bit c-1; 0 = the stock focus class rules)

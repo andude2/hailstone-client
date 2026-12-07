@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "assets/actor_model_hooks.h"
+
 namespace hailstone::game {
 
 namespace {
@@ -120,6 +122,8 @@ std::string race_name(std::uint32_t race_id) {
     if (race_id >= 1 && race_id <= std::size(kRaces)) return std::string(kRaces[race_id - 1]);
     for (const auto& [id, name] : kSparseRaces)
         if (id == race_id) return std::string(name);
+    // A new race's name from the extension that gives it (assets/actor_model_hooks.h), else the number.
+    if (std::string extra = assets::extra_race_name(race_id); !extra.empty()) return extra;
     return "Race " + std::to_string(race_id);
 }
 
@@ -146,6 +150,13 @@ std::string class_name(std::uint32_t class_id) {
         return class_name(class_id - kGmClassFirst + 1) + " Guildmaster";
     if (auto o = override_of(class_id); o && !o->first.empty()) return std::move(o->first);
     return stock_class_name(class_id);
+}
+
+std::uint32_t chat_class_color(std::uint32_t class_id) {
+    constexpr std::array<std::uint32_t, 16> palette{
+        0xdba774, 0xe9d1a8, 0xbfa6fa, 0xc788b1, 0x9dca8b, 0xebba89, 0xe3d677, 0xc4a4f1,
+        0xf3ac72, 0x85c8c2, 0xbf9bdb, 0xa1b4f5, 0xf3a49c, 0xe0a5ee, 0x87d8ad, 0xeb975b};
+    return class_id > 0 && class_id <= palette.size() ? palette[class_id - 1] : 0;
 }
 
 std::string class_short_name(std::uint32_t class_id) {

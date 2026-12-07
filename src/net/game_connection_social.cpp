@@ -75,6 +75,28 @@ std::string base_name(std::string n) {
     return n;
 }
 
+std::uint32_t nearest_raid_assist_target(const game::WorldState& world,
+                                         const std::array<std::uint32_t, 4>& assist_targets) {
+    const auto* player = world.player();
+    if (!player) return 0;
+    std::uint32_t nearest = 0;
+    float best_distance = 1'000'000.0f;
+    // RoF2 @0x55e8b0 checks raid slots in order and uses horizontal Manhattan distance, keeping the first tie.
+    for (std::size_t slot = 1; slot < assist_targets.size(); ++slot) {
+        const auto id = assist_targets[slot];
+        if (!id) continue;
+        const auto target = world.spawns.find(id);
+        if (target == world.spawns.end()) continue;
+        const auto delta = target->second.position - player->position;
+        const float distance = std::abs(delta.x) + std::abs(delta.y);
+        if (distance < best_distance) {
+            best_distance = distance;
+            nearest = id;
+        }
+    }
+    return nearest;
+}
+
 // "short.Name" (UCS senders and ignore entries) -> "Name".
 std::string after_last_dot(const std::string& s) {
     auto dot = s.rfind('.');
@@ -812,7 +834,8 @@ void GameConnection::say_to_channel(std::uint32_t channel, const std::string& te
     std::uint32_t c = color_of_channel(channel);
     std::uint32_t echo_color = c == 256 ? 307 : c >= 258 && c <= 262 ? c + 51 : c;
     if (std::uint32_t echo = game::own_chat_echo(channel))
-        echo_channel_chat(kind_of_channel(channel), fmt_eq(strings_, echo, {said}), echo_color, static_cast<int>(channel));
+        echo_channel_chat(kind_of_channel(channel), fmt_eq(strings_, echo, {said}), echo_color,
+                          static_cast<int>(channel), {}, said);
 }
 
 void GameConnection::say_command(const std::string& text) {
@@ -836,7 +859,7 @@ void GameConnection::say_command(const std::string& text) {
     send_channel(8, t->second.name, said);
     std::int32_t graft = 0;
     with_character([&](game::mechanics::Character& ch) { graft = ch.total_effect(0x4b, true, 0, true, true); });
-    if (graft == 0) echo_channel_chat(ChatEvent::Kind::Say, fmt_eq(strings_, 13086, {said}), 0x133, 8);
+    if (graft == 0) echo_channel_chat(ChatEvent::Kind::Say, fmt_eq(strings_, 13086, {said}), 0x133, 8, {}, said);
 }
 
 void GameConnection::send_tell(const std::string& name, const std::string& text) {
@@ -880,9 +903,10 @@ void GameConnection::emote_command(const std::string& args) {
     if (std::isalnum(static_cast<unsigned char>(text.back()))) text += '.';
     // CEverQuest::Emote @0x51f400: channel 22 (SendNewText converts the codes), echoed as "<name> <text>" (colour
     // 0x13a), which dsp_chat converts as a whole line.
-    send_channel(22, {}, expand_chat_text(text));
+    const auto spoken = expand_chat_text(text);
+    send_channel(22, {}, spoken);
     // An add-on's /emote echoes as a typed one does: hooks see the caller, the chat windows route it as an emote.
-    echo_channel_chat(ChatEvent::Kind::Emote, expand_chat_text(character_ + " " + text, false), 0x13a, 22, character_);
+    echo_channel_chat(ChatEvent::Kind::Emote, expand_chat_text(character_ + " " + text, false), 0x13a, 22, character_, spoken);
 }
 
 void GameConnection::social_emote(const game::SocialEmote& e, const std::string& args) {
@@ -928,7 +952,7 @@ void GameConnection::social_emote(const game::SocialEmote& e, const std::string&
         a.speed = 10;
         send_zone(encode(a));
     }
-    if (!text.echo.empty()) echo_channel_chat(ChatEvent::Kind::Emote, text.echo, 0, 22); // as /emote's echo
+    if (!text.echo.empty()) echo_channel_chat(ChatEvent::Kind::Emote, text.echo, 0, 22, {}, {}, true);
 }
 
 // ---------------------------------------------------------------- chat in
@@ -974,7 +998,20 @@ void GameConnection::handle_special_message(const SpecialMessage& m) {
             display = game::report_spell_hit_line(*hit, line, mode);
         }
     }
-    chat(ChatEvent::Kind::System, line, 0, type, {}, std::move(display));
+    ChatEvent::Speech speech;
+    if (chat_speech_enabled_ && !m.sayer.empty()) {
+        using K = ChatEvent::Kind;
+        K channel = K::System;
+        switch (m.speak_mode) {
+        case 0: if (type == 0x100) channel = K::Say; break;
+        case 1: channel = K::Say; break;
+        case 2: channel = K::Shout; break;
+        case 4: channel = K::Emote; break;
+        case 5: channel = K::Group; break;
+        }
+        if (channel != K::System) speech = make_chat_speech(speech_spawn(m.sayer), channel, text);
+    }
+    chat(ChatEvent::Kind::System, line, 0, type, {}, std::move(display), true, false, 0, {}, std::move(speech));
     if (!garbled && !m.sayer.empty() && (m.journal_mode == 2 || (m.journal_mode == 1 && at_me))) {
         if (journal_lines_.size() < 256)
             journal_lines_.push_back({m.sayer, zone_id(), static_cast<float>(static_cast<std::int32_t>(m.loc[0])),
@@ -1030,7 +1067,7 @@ bool GameConnection::handle_zone_chat_notice(const AppPacket& p) {
                 auto presentation = chat_presentation(2, actor.name, name, message->text, &actor);
                 presentation.body = message->text;
                 chat(ChatEvent::Kind::Group, std::move(line), 0, 0x102, std::move(name), std::nullopt, true, false, 0,
-                     std::move(presentation));
+                     std::move(presentation), make_chat_speech(&actor, ChatEvent::Kind::Group));
             }
             break;
         }
@@ -1049,6 +1086,31 @@ bool GameConnection::handle_zone_chat_notice(const AppPacket& p) {
         return false;
     }
     return true;
+}
+
+const game::Spawn* GameConnection::speech_spawn(std::string_view name) const {
+    if (name.empty()) return nullptr;
+    for (const auto& [id, spawn] : world_.spawns)
+        if (!spawn.is_corpse && iequals(name, spawn.name)) return &spawn;
+    const game::Spawn* match = nullptr;
+    for (const auto& [id, spawn] : world_.spawns) {
+        if (spawn.is_corpse || !spawn.is_npc || !game::display_name_iequals(spawn.name, name)) continue;
+        // The server can send a display name for an NPC or pet rather than its numbered spawn name.
+        if (match) return nullptr;
+        match = &spawn;
+    }
+    return match;
+}
+
+ChatEvent::Speech GameConnection::make_chat_speech(const game::Spawn* spawn, ChatEvent::Kind kind, std::string_view body,
+                                                  bool use_line) const {
+    if (!chat_speech_enabled_ || !spawn || spawn->is_corpse) return {};
+    using K = ChatEvent::Kind;
+    switch (kind) {
+    case K::Say: case K::Group: case K::Guild: case K::Raid: case K::Tell: case K::OOC: case K::Shout: case K::Emote:
+        return {spawn->id, kind, std::string(body), use_line, spawn->incarnation};
+    default: return {};
+    }
 }
 
 ChatPresentation GameConnection::chat_presentation(int channel, std::string_view identity,
@@ -1105,8 +1167,10 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
             bool digit = !m.target.empty() && std::isdigit(static_cast<unsigned char>(m.target.back()));
             std::string to = digit ? game::display_name(m.target) : m.target;
             auto presentation = chat_presentation(7, character_, {}, {}, world_.player());
-            chat(ChatEvent::Kind::Tell, fmt_eq(strings_, 1400, {to, digit ? game::display_name(m.message) : m.message}),
-                 0, 308, digit ? std::string() : to, std::nullopt, true, false, 0, std::move(presentation));
+            const std::string body = digit ? game::display_name(m.message) : m.message;
+            chat(ChatEvent::Kind::Tell, fmt_eq(strings_, 1400, {to, body}),
+                 0, 308, digit ? std::string() : to, std::nullopt, true, false, 0, std::move(presentation),
+                 make_chat_speech(world_.player(), ChatEvent::Kind::Tell, body));
         }
         return;
     }
@@ -1176,10 +1240,15 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
     std::string line = fmt.has_language_slot ? fmt_eq(strings_, fmt.eqstr, {sender_name, language, text})
                                              : fmt_eq(strings_, fmt.eqstr, {sender_name, text});
     auto presentation = chat_presentation(static_cast<int>(m.channel), m.sender, sender_name, text, sender);
-    if (language.empty() && (game::own_chat_echo(m.channel) != 0 || m.channel == 7 || m.channel == 14 || m.channel == 17))
-        presentation.body = std::move(text);
-    chat(kind_of_channel(m.channel), std::move(line), 0, color_of_channel(m.channel), std::move(sender_name),
-         std::nullopt, true, false, 0, std::move(presentation));
+    const auto kind = kind_of_channel(m.channel);
+    const bool shares_body = language.empty() && (game::own_chat_echo(m.channel) != 0 || m.channel == 7 || m.channel == 14 || m.channel == 17);
+    const auto* visible_speaker = sender;
+    if (chat_speech_enabled_ && !visible_speaker && (kind == ChatEvent::Kind::Say || kind == ChatEvent::Kind::Emote))
+        visible_speaker = speech_spawn(m.sender);
+    auto speech = make_chat_speech(visible_speaker, kind, shares_body ? std::string_view{} : std::string_view(text));
+    if (shares_body) presentation.body = std::move(text);
+    chat(kind, std::move(line), 0, color_of_channel(m.channel), std::move(sender_name),
+         std::nullopt, true, false, 0, std::move(presentation), std::move(speech));
 }
 
 void GameConnection::away_reply(const ChannelMessage& m) {
@@ -1390,6 +1459,21 @@ void GameConnection::assist_command(const std::string& args) {
         social_.attack_on_assist = args == on;
         return system(social_.attack_on_assist ? 13263 : 13264);
     }
+    if (!args.empty() && has_gates_of_discord()) {
+        std::uint32_t target = 0;
+        if (iequals(args, strings_.has(8786) ? fmt_eq(strings_, 8786) : "group")) {
+            const auto id = leadership_.assist_targets[0];
+            if (world_.spawns.contains(id)) target = id;
+        } else if (iequals(args, strings_.has(8787) ? fmt_eq(strings_, 8787) : "raid")) {
+            target = nearest_raid_assist_target(world_, leadership_.assist_targets);
+        }
+        // Both modes send the assist's target to the zone for validation, then the normal OP_Assist reply selects it.
+        // Keep the player-name fallback when the slot is empty or the cached spawn has not loaded.
+        if (target) {
+            send_zone(encode_assist(target, /*group=*/true));
+            return;
+        }
+    }
     std::uint32_t who = 0;
     if (args.empty()) {
         if (world_.target_id == 0 || !world_.spawns.count(world_.target_id)) {
@@ -1546,10 +1630,9 @@ void GameConnection::change_chat_filter(int filter, std::int32_t value) {
     set_chat_filter(filter, value);
     // The original writes eqclient.ini [Options]; here the character's chat.ini (the asset folder is only read).
     std::filesystem::path chat_ini = own_files().chat_ini();
-    if (!chat_ini.empty() &&
-        !save_chat_setting(chat_ini, "Options", game::ChatFilters::ini_key(filter),
-                           std::to_string(chat_filters_.settings[static_cast<std::size_t>(filter)])))
-        log::warn("cannot write {}", chat_ini.string());
+    if (!chat_ini.empty())
+        save_chat_setting(chat_ini, "Options", game::ChatFilters::ini_key(filter),
+                          std::to_string(chat_filters_.settings[static_cast<std::size_t>(filter)]));
     send_server_filter();
 }
 
@@ -1826,8 +1909,7 @@ void GameConnection::set_autosplit(bool checked, std::uint32_t message, std::uin
     const SpawnAppearance appearance{static_cast<std::uint16_t>(world_.player_id), 28, checked ? 1u : 0u};
     if (!send_zone(encode(appearance))) return;
     const auto path = own_files().options_ini();
-    if (!save_chat_setting(path, kAutosplitSection, kAutosplitKey, checked ? "1" : "0"))
-        log::warn("cannot write {}", path.string());
+    save_chat_setting(path, kAutosplitSection, kAutosplitKey, checked ? "1" : "0");
 }
 
 bool GameConnection::set_character_setting(std::string_view name, int value) {
@@ -2495,7 +2577,9 @@ void GameConnection::send_chat_server_message(const std::string& text, bool via_
             m.message.resize(body);
             m.message += game::encode_chat_percents(std::string_view(text).substr(body), kChannelMessageMaxText - body);
         }
-        send_zone(encode(m));
+        if (send_zone(encode(m)) && chat_server_connected() &&
+            iequals(std::string_view(text).substr(0, separator), "[getheaders"))
+            expect_mail_count_notice();
         return;
     }
     if (!chat_server_ || chat_server_->failed()) return system(4529); // Please wait until we reconnect you ...
@@ -2711,8 +2795,10 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
             } else if (color == 0x134) {
                 presentation = chat_presentation(7, character_, {}, {}, world_.player());
             }
+            auto speech = color == 0x101 ? make_chat_speech(spawn, ChatEvent::Kind::Tell) : ChatEvent::Speech{};
+            if (color == 0x134 && me) speech = make_chat_speech(world_.player(), ChatEvent::Kind::Tell, text);
             chat(ChatEvent::Kind::Other, std::move(line), 0, color, {}, std::nullopt, true, false, 0,
-                 std::move(presentation));
+                 std::move(presentation), std::move(speech));
         }
         break;
     }
@@ -2844,15 +2930,38 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
         break;
     case Op::Emote:
         // Handle_OP_Emote @0x4b89f0.
-        if (auto e = decode_emote(p)) chat(ChatEvent::Kind::Emote, game::decode_chat_percents(e->text));
+        if (auto e = decode_emote(p)) {
+            auto line = game::decode_chat_percents(e->text);
+            ChatEvent::Speech speech;
+            if (chat_speech_enabled_) {
+                const auto separator = line.find(' ');
+                if (separator != std::string::npos) {
+                    const std::string_view plain(line);
+                    speech = make_chat_speech(speech_spawn(plain.substr(0, separator)), ChatEvent::Kind::Emote,
+                                              plain.substr(separator + 1));
+                }
+            }
+            chat(ChatEvent::Kind::Emote, std::move(line), 0, 0, {}, std::nullopt, true, false, 0, {}, std::move(speech));
+        }
         break;
     case Op::WhoAllResponse:
         if (auto r = decode_who_response(p)) {
             // A server's client may replace the whole reply with its own lines (the NMS patch: 0x10198eb0).
             auto ext_lines = server_ext().who_lines(*this, *r);
-            auto lines = ext_lines ? std::move(*ext_lines) : game::format_who_response(*r, strings_, false);
-            for (auto& line : lines)
-                chat(ChatEvent::Kind::System, std::move(line), 0, 281); // the Who filter
+            if (ext_lines) {
+                for (auto& line : *ext_lines)
+                    chat(ChatEvent::Kind::System, std::move(line), 0, 281); // the Who filter
+            } else {
+                std::vector<std::optional<WhoClassSpan>> class_spans;
+                auto lines = game::format_who_response(*r, strings_, false, &class_spans);
+                for (std::size_t i = 0; i < lines.size(); ++i) {
+                    ChatPresentation presentation;
+                    presentation.who_class = class_spans[i];
+                    chat(ChatEvent::Kind::System, std::move(lines[i]), 0, 281, {}, std::nullopt, true, false, 0,
+                         std::move(presentation));
+                }
+            }
+            last_who_used_extension_ = ext_lines.has_value();
             last_who_ = std::move(*r);
             ++who_count_;
         } else {

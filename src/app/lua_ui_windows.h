@@ -32,6 +32,11 @@ namespace hailstone::app {
 using Rgb = std::array<float, 3>;
 Rgb argb_to_rgb(std::uint32_t argb);
 
+inline std::optional<Rgb> class_rgb(const UiHost& host, std::uint32_t class_id) {
+    if (auto color = host.class_colors.color(class_id)) return argb_to_rgb(*color);
+    return std::nullopt;
+}
+
 // A Lua number as an int: a plain cast is undefined for NaN, the infinities and values past int's range, which a
 // script can pass. NaN is 0; the rest is truncated as the cast would, then held to int's range.
 constexpr int number_to_int(double v) {
@@ -435,6 +440,7 @@ void add_help_windows(std::vector<std::unique_ptr<StockWindow>>& out);         /
 void add_layout_windows(std::vector<std::unique_ptr<StockWindow>>& out);       // app/lua_ui_layout.cpp
 void add_video_windows(std::vector<std::unique_ptr<StockWindow>>& out);        // app/lua_ui_video.cpp
 void add_zone_guide_windows(std::vector<std::unique_ptr<StockWindow>>& out);   // app/lua_ui_zoneguide.cpp
+void add_neighborhood_poll_window(std::vector<std::unique_ptr<StockWindow>>& out); // app/lua_ui_polls.cpp
 void add_fellowship_windows(std::vector<std::unique_ptr<StockWindow>>& out);   // app/lua_ui_fellowship.cpp
 void add_story_windows(std::vector<std::unique_ptr<StockWindow>>& out);        // app/lua_ui_story.cpp
 void add_journal_windows(std::vector<std::unique_ptr<StockWindow>>& out);      // app/lua_ui_journal.cpp

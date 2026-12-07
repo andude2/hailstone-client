@@ -255,6 +255,26 @@ end
 -- carried (worn, packs and bags, the cursor) back into the count (both OP_AltCurrencyReclaim).
 local CURRENCY_LIST = "AltCurr_PointList"
 local function currencyPage(x, y, s, w, h)
+  local _, crystals = API.windows.ChildState(WINDOW, "IW_CrystalBalances")
+  if crystals then
+    local radiant = API.windows.Text(WINDOW, "IW_GoodPoints")
+    local ebon = API.windows.Text(WINDOW, "IW_EvilPoints")
+    local actions = {
+      { "IW_CreateRadiant", "Radiant: " .. T.Thousands(tonumber(radiant) or 0), "Create Radiant Crystal items" },
+      { "IW_CreateEbon", "Ebon: " .. T.Thousands(tonumber(ebon) or 0), "Create Ebon Crystal items" },
+      { "IW_ReclaimCrystals", "Reclaim All", "Reclaim all carried Radiant and Ebon Crystals" },
+    }
+    local cw = (w - 12 * s) / #actions
+    for i, action in ipairs(actions) do
+      local left = x + (i - 1) * (cw + 6 * s)
+      local enabled = API.windows.ChildState(WINDOW, action[1])
+      if T.Button("##" .. action[1], left, y, left + cw, y + 26 * s, s, action[2],
+          { enabled = enabled == true, tooltip = action[3] }) then
+        API.windows.ClickChild(WINDOW, action[1], "left")
+      end
+    end
+    y, h = y + 34 * s, h - 34 * s
+  end
   local _, gameMissing = API.windows.ChildState(WINDOW, "AltCurr_DisplayMissingButton")
   if (gameMissing == true) ~= showMissing then API.windows.ClickChild(WINDOW, "AltCurr_DisplayMissingButton", "left") end
   local list = API.character.AltCurrencies(showMissing) or {}
@@ -274,7 +294,7 @@ local function currencyPage(x, y, s, w, h)
   local _, _, sel = API.windows.ListInfo(WINDOW, CURRENCY_LIST)
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, y + 30 * s - wy)
-  ui.BeginChild("##currencies", w, h - 84 * s, false)
+  ui.BeginChild("##currencies", w, math.max(1, h - 84 * s), false)
   local cw = ui.GetContentRegionAvail()
   local cols = 2
   local cardW = (cw - (cols - 1) * 8 * s) / cols

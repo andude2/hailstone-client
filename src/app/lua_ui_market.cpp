@@ -319,6 +319,10 @@ public:
             out.enabled = row;
         }
         else if (id == "BZR_QueryButton") out.enabled = !s.searching;
+        else if (int index = index_after(id, "BZR_ClassChoice");
+                 index >= 1 && index <= static_cast<int>(std::size(kClasses))) {
+            out.color = class_rgb(host, kClasses[static_cast<std::size_t>(index - 1)].value);
+        }
     }
     bool set_text(UiHost& host, std::string_view id, const std::string& text) override {
         shown(host);
@@ -1342,6 +1346,7 @@ public:
         std::int64_t have = -1;
         if (m.type == 1) have = host.conn->adventure().points.available;
         else if (m.type == 2 && host.conn->pvp().stats) have = host.conn->pvp().stats->points;
+        else if (m.type == 3 && host.conn->charity_points()) have = host.conn->charity_points()->available;
         else if (m.type == 4 && host.conn->crystals()) have = host.conn->crystals()->radiant;
         else if (m.type == 5 && host.conn->crystals()) have = host.conn->crystals()->ebon;
         if (id == "NewPointMerchant_NameLabel") {
@@ -1351,12 +1356,14 @@ public:
             out.text = currency_name(m.type);
         } else if (id == "NewPointMerchant_PointsAvailableValue") {
             out.text = have >= 0 ? std::to_string(have) : std::string("-");
+            if (m.type == 3 && host.conn->charity_points())
+                out.tooltip = std::format("{} points earned", host.conn->charity_points()->earned);
         } else if (id == "NewPointMerchant_PurchaseButton") {
             const auto* item = selected(m);
             out.enabled = item && (have < 0 || item->cost <= have);
         } else if (id == "NewPointMerchant_SellButton") {
             const net::Item* held = host.conn->inventory().cursor();
-            std::uint32_t price = held && m.type != 2
+            std::uint32_t price = held && m.type != 2 && m.type != 3
                                       ? net::adventure_sell_price(held->ldon_price, held->ldon_sellback_rate, held->ldon_sold)
                                       : 0;
             out.enabled = price > 0;
@@ -1404,6 +1411,7 @@ private:
         switch (type) {
         case 1: return "LDoN Points";
         case 2: return "PvP Points";
+        case 3: return "Charity Points";
         case 4: return "Radiant Crystals";
         case 5: return "Ebon Crystals";
         default: return {};
