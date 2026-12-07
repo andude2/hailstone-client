@@ -94,7 +94,7 @@ void ClientApp::update_screen_picture() {
     // drawn last in draw_ui (draw_screen_picture_behind).
     if (screen_ == Screen::InGame || (screen_ == Screen::Loading && loading_view_.waiting)) {
         if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
-            loading_view_.picture = {t->id, t->width, t->height};
+            loading_view_.picture = {t->id, t->width, t->height, splash_fx_for(picture_)};
     } else {
         picture_behind_ = true;
     }
@@ -106,7 +106,15 @@ void ClientApp::draw_screen_picture_behind() {
     // texture before then would be rendered with it freed (a crash in the Vulkan driver).
     if (!picture_behind_ || !ui_textures_) return;
     if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
-        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(), {t->id, t->width, t->height});
+        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(),
+                                {t->id, t->width, t->height, splash_fx_for(picture_)});
+}
+
+const ui::SplashFx* ClientApp::splash_fx_for(const std::filesystem::path& picture) {
+    const auto sidecars = ui::splash_sidecars(picture);
+    if (!sidecars) return nullptr;
+    if (!splash_layer_) splash_layer_ = std::make_unique<SplashLayer>(vk_, shader_dir_);
+    return splash_layer_->fx_for(*sidecars);
 }
 
 bool ClientApp::update_in_game_ui(AbilityView& ability) {

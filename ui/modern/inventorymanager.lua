@@ -593,19 +593,38 @@ local function sortLabel(m)
   if m == "Stat" then return STAT_LABEL[cfg.stat] or "Stat" end
   return m
 end
-local function toolbar(x, y, w, s, v)
+-- The search field and the x inside it that empties it. The x's hit box goes in before the field, with no
+-- overlap allowed: after it, the x would lie over the field, and the field (the active item while it is being
+-- typed in, and the one a click there would make active) keeps every press for itself, so the x could never be
+-- clicked; before it but allowing overlap, the field takes the hover back every frame and the x is never the
+-- hovered item two frames running, which an overlapping item must be. The x is drawn after the field, on top
+-- of it, in T.Button's look.
+local function searchField(x, y, s, hint)
   local wx, wy = ui.GetWindowPos()
+  local clear, hov, held = false, false, false
+  if search ~= "" then
+    clear = T.Hit("##advclear", x + 236 * s, y + 7 * s, x + 256 * s, y + 25 * s, false)
+    hov, held = ui.IsItemHovered(), ui.IsItemActive()
+  end
   ui.SetCursorPos(x - wx, y - wy + 3 * s)
   ui.SetNextItemWidth(260 * s)
   ui.PushStyleVar(ui.StyleVar.FramePadding, 10 * s, 6 * s)
   ui.PushStyleVar(ui.StyleVar.FrameRounding, 14 * s)
-  search = ui.InputTextWithHint("##advsearch", "Search your items", search, 64)
+  search = ui.InputTextWithHint("##advsearch", hint, search, 64)
   ui.PopStyleVar(2)
   if search ~= "" then
-    if T.Button("##advclear", x + 236 * s, y + 7 * s, x + 256 * s, y + 25 * s, s, "x", { tooltip = "Clear the search" }) then
-      search = ""
-    end
+    local x0, y0, x1, y1 = x + 236 * s, y + 7 * s, x + 256 * s, y + 25 * s
+    ui.DrawRectFilled(x0, y0, x1, y1, C.ink[1], C.ink[2], C.ink[3], held and 0.16 or hov and 0.12 or 0.06, 5 * s)
+    ui.DrawRect(x0, y0, x1, y1, C.ink[1], C.ink[2], C.ink[3], hov and 0.55 or 0.22, 5 * s, 1)
+    local _, th = T.TextSize("Ag", T.font.small)
+    T.Text((x0 + x1) / 2, y0 + (y1 - y0 - th) / 2, "x", C.text, T.font.small, "center")
+    if hov then ui.SetTooltip("Clear the search") end
   end
+  if clear then search = "" end
+end
+local function toolbar(x, y, w, s, v)
+  local wx, wy = ui.GetWindowPos()
+  searchField(x, y, s, "Search your items")
   local _, th = T.TextSize("Ag", T.font.small)
   local cx = x + 270 * s
   local any = filtersOn() or search ~= ""
@@ -1629,17 +1648,7 @@ local function crewHeader(x, y, w, s)
 end
 
 local function crewToolbar(x, y, w, s, shown, total)
-  local wx, wy = ui.GetWindowPos()
-  ui.SetCursorPos(x - wx, y - wy + 3 * s)
-  ui.SetNextItemWidth(260 * s)
-  ui.PushStyleVar(ui.StyleVar.FramePadding, 10 * s, 6 * s)
-  ui.PushStyleVar(ui.StyleVar.FrameRounding, 14 * s)
-  search = ui.InputTextWithHint("##advsearch", "Search items and augments", search, 64)
-  ui.PopStyleVar(2)
-  if search ~= "" then
-    if T.Button("##advclear", x + 236 * s, y + 7 * s, x + 256 * s, y + 25 * s, s, "x",
-        { tooltip = "Clear the search" }) then search = "" end
-  end
+  searchField(x, y, s, "Search items and augments")
   local cx = x + 270 * s
   local any = crewCfg.place ~= "all" or crewCfg.kind ~= "all" or crewCfg.minValue or crewCfg.maxValue
     or crewCfg.minTribute or search ~= ""

@@ -883,6 +883,12 @@ TEST_CASE("Automation: hailstone.item exposes stats, flags, augment sockets, and
     gear.heroic_str = 5;
     gear.mr = 15;
     gear.heroic_mr = 3;
+    gear.regen = 7;
+    gear.mana_regen = 8;
+    gear.end_regen = 9;
+    gear.magic = 1;
+    gear.size = 2;
+    gear.purity = 25;
     gear.no_drop = 0;
     gear.lore = "*Lore";
     gear.tradeskills = 1;
@@ -897,6 +903,8 @@ TEST_CASE("Automation: hailstone.item exposes stats, flags, augment sockets, and
     aug0.name = "Gem of Testing";
     aug0.ac = 10;
     gear.contents.push_back({0, std::move(aug0)});
+    gear.effects[net::kEffectProc].effect = 4444;
+    gear.effects[net::kEffectProc].name = "Proc Test";
     gear.effects[net::kEffectFocus].effect = 2222;
     gear.effects[net::kEffectFocus].name = "Focus Test";
     gear.effects[net::kEffectWorn].effect = 3333;
@@ -911,6 +919,8 @@ print(string.format('[meta] %s %s %s %.1f %d %d %d', tostring(it.no_drop), tostr
   it.weight, it.value, it.tribute, it.equip_slots))
 print(string.format('[augs] %d %s %d %s', it.aug_slots[1].type, tostring(it.aug_slots[1].visible),
   it.aug_slots[2].type, tostring(it.aug_slots[2].visible)))
+print(string.format('[card] %s %d %d %d %d %d %d:%s [%s]', tostring(it.magic), it.size, it.regen, it.mana_regen, it.end_regen,
+  it.purity, it.proc_spell, it.proc_spell_name, tostring(it.aug_slots[1].type_name)))
 local aug0 = hs.item{type = 0, slot = 13, sub = -1, aug = 0}
 local aug1 = hs.item{type = 0, slot = 13, sub = -1, aug = 1}
 print(string.format('[aug0] %d %s %d %s', aug0.id, aug0.name, aug0.ac, tostring(aug1)))
@@ -923,6 +933,8 @@ print(string.format('[spells] %d:%s %d:%s', it.focus_spell, it.focus_spell_name,
     CHECK(has("[stats] 35 250 120 12 5 15 3"));
     CHECK(has("[meta] true true true 4.5 50000 400 8192"));
     CHECK(has("[augs] 4 true 7 false"));
+    // No game strings in the test world: the socket's database name is empty, the fields are the item's.
+    CHECK(has("[card] true 2 7 8 9 25 4444:Proc Test []"));
     CHECK(has("[aug0] 8888 Gem of Testing 10 nil"));
     CHECK(has("[spells] 2222:Focus Test 3333:Worn Test"));
 }
@@ -970,4 +982,82 @@ TEST_CASE("Automation: an add-on waits for the one it requires, starts with it a
     std::string why;
     CHECK_FALSE(h.automation->scripts().run("app", {}, &why));
     CHECK(why == "app waits: it needs core 2.0.0 or later");
+}
+
+TEST_CASE("Automation: hailstone tradeskill helpers load, combine, clear, and stow") {
+    AutomationHost h;
+    using A = net::GameConnectionTestAccess;
+    net::Item bowl;
+    bowl.id = 19000;
+    bowl.name = "Mixing Bowl";
+    bowl.item_class = 1;
+    bowl.bag_type = 0x0a;
+    bowl.bag_slots = 10;
+    bowl.bag_size = 4;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral10), bowl);
+
+    net::Item pack;
+    pack.id = 19001;
+    pack.name = "Backpack";
+    pack.item_class = 1;
+    pack.bag_slots = 10;
+    pack.bag_size = 4;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral1), pack);
+
+    net::Item flour;
+    flour.id = 19010;
+    flour.name = "Flour";
+    flour.max_stack = 20;
+    flour.stack_count = 4;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral1, 0), flour);
+
+    net::Item result;
+    result.id = 19020;
+    result.name = "Bread";
+    result.max_stack = 20;
+    result.stack_count = 1;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotCursor), result);
+
+    h.automation->frame();
+    h.write("ts_helper.lua", R"lua(
+local hs = require('hailstone')
+local rev0 = hs.inventory_revision()
+local stowed = hs.put_away_cursor()
+local ok1, err1 = hs.load_combine_container('pack10', {{name = 'Flour', qty = 2}})
+local cleared, cerr = hs.clear_container('pack10')
+local ok2, err2 = hs.load_combine_container('pack10', {{name = 'Flour', qty = 2}})
+local combined = hs.combine_container(32)
+local pending = hs.combine_pending()
+local rev1 = hs.inventory_revision()
+print(string.format('[ts] stowed=%s ok1=%s cleared=%s ok2=%s combined=%s pending=%s rev=%s',
+    tostring(stowed), tostring(ok1), tostring(cleared), tostring(ok2), tostring(combined), tostring(pending),
+    tostring(rev1 > rev0)))
+)lua");
+    REQUIRE(h.automation->scripts().run("ts_helper", {}));
+    h.automation->frame();
+    const auto lines = h.chat();
+    CHECK(std::find(lines.begin(), lines.end(),
+                    "[ts] stowed=true ok1=true cleared=true ok2=true combined=true pending=true rev=true") !=
+          lines.end());
+    CHECK(A::inventory(*h.world.conn).at(net::ItemSlot::possessions(net::kSlotCursor)) == nullptr);
+    CHECK(A::inventory(*h.world.conn).at(net::ItemSlot::possessions(net::kSlotGeneral1, 0))->stack_count == 2);
+
+    // Server [commands] policy gates the container automation helpers too.
+    A::set_server_rules(
+        *h.world.conn,
+        plugin::parse_server_cfg("[scripts]\nplayer = on\nplayer_caps = all\n[commands]\nblock = /combine, /itemnotify, /autoinventory\n"));
+    h.automation->frame();
+    h.write("ts_blocked.lua", R"lua(
+local hs = require('hailstone')
+local ok_load = hs.load_combine_container('pack10', {{name = 'Flour', qty = 1}})
+local ok_clear = hs.clear_container('pack10')
+local ok_comb = hs.combine_container('pack10')
+local ok_stow = hs.put_away_cursor()
+print(string.format('[ts-blocked] %s %s %s %s', tostring(ok_load), tostring(ok_clear), tostring(ok_comb), tostring(ok_stow)))
+)lua");
+    REQUIRE(h.automation->scripts().run("ts_blocked", {}));
+    h.automation->frame();
+    const auto blocked_lines = h.chat();
+    CHECK(std::find(blocked_lines.begin(), blocked_lines.end(), "[ts-blocked] false false false false") !=
+          blocked_lines.end());
 }

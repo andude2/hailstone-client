@@ -4,6 +4,7 @@
 // bulk sell, destroy and tribute of chosen slots (GameConnection::start_bulk_job); /finditem and /advi.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -227,6 +228,70 @@ return st[1][1], st[1][2], #st, type(l[1].item.stats), l[2].item.tribute, nd, ed
         REQUIRE(luaL_dostring(L, "return ADVANCED_INVENTORY.sel.n, ui.GetSetting('advinv.mark')") == LUA_OK);
         CHECK(lua_tointeger(L, 1) == 0);
         lua_settop(L, 0);
+
+        // The x inside the search field clears it, clicked with the mouse while the field is being edited.
+        // The search the field holds each frame and the field's and the x's rects are recorded as they draw.
+        REQUIRE(luaL_dostring(L, R"lua(
+test_search, test_search_rect, test_clear_rect = nil, nil, nil
+local input, invisible = ui.InputTextWithHint, ui.InvisibleButton
+ui.InputTextWithHint = function(id, hint, val, ...)
+  local text, changed = input(id, hint, val, ...)
+  if id == '##advsearch' then test_search, test_search_rect = text, {ui.GetItemRect()} end
+  return text, changed
+end
+ui.InvisibleButton = function(id, ...)
+  local clicked = invisible(id, ...)
+  if id == '##advclear' then test_clear_rect = {ui.GetItemRect()} end
+  return clicked
+end
+)lua") == LUA_OK);
+        ImGuiIO& io = ImGui::GetIO();
+        auto one_frame = [&] {
+            api.begin_frame();
+            frame(lua);
+            rig.step();
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        };
+        auto rect_of = [&](const char* name) {
+            lua_getglobal(L, name);
+            REQUIRE(lua_istable(L, -1));
+            std::array<float, 4> r{};
+            for (std::size_t i = 0; i < r.size(); ++i) {
+                lua_rawgeti(L, -1, static_cast<lua_Integer>(i + 1));
+                r[i] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+            return r;
+        };
+        auto click_at = [&](float x, float y) {
+            io.AddMousePosEvent(x, y);
+            one_frame();
+            one_frame(); // an item lying over another is hovered from the frame after the mouse arrives
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            one_frame();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            one_frame();
+        };
+        one_frame();
+        REQUIRE(luaL_dostring(L, "return test_search") == LUA_OK);
+        CHECK(std::string(lua_tostring(L, 1)) == "Short"); // the search /finditem set above
+        lua_settop(L, 0);
+        const auto field = rect_of("test_search_rect");
+        click_at(field[0] + 5.0f, (field[1] + field[3]) / 2); // into the field: it takes the keyboard
+        io.AddInputCharactersUTF8("x");
+        one_frame();
+        REQUIRE(luaL_dostring(L, "return test_search") == LUA_OK);
+        REQUIRE(lua_isstring(L, 1));
+        CHECK(std::string(lua_tostring(L, 1)).size() == 6); // the typed x joined the search
+        lua_settop(L, 0);
+        const auto clear = rect_of("test_clear_rect");
+        click_at((clear[0] + clear[2]) / 2, (clear[1] + clear[3]) / 2); // the x, the field still being edited
+        one_frame();
+        REQUIRE(luaL_dostring(L, "return test_search") == LUA_OK);
+        CHECK(std::string(lua_tostring(L, 1)).empty());
+        lua_settop(L, 0);
+        io.AddMousePosEvent(-100, -100);
 
         // the inventory window, with its Advanced Inventory button, draws too
         api.show("InventoryWindow", true);

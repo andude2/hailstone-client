@@ -156,7 +156,17 @@ struct PutAway {
     bool merge = false;
 };
 std::optional<PutAway> put_away_slot(const Inventory& inventory, const net::Item& held,
-                                     const std::function<bool(int)>& slot_available);
+                                     const std::function<bool(int)>& slot_available,
+                                     std::int16_t exclude_bag_slot = -1);
+
+// /combine [pack1..pack10 | pack <1..10> | enviro | 0..33]: parses which container to combine.
+struct CombineCommand {
+    enum class Target : std::uint8_t { Auto, Bag, World, Invalid };
+    Target target = Target::Auto;
+    std::int16_t bag_slot = -1;
+    std::string error;
+};
+CombineCommand parse_combine_command(std::string_view args);
 
 // The requests' chat lines (colour 0x10e) and waits.
 inline constexpr const char* kRequestingRecipes = "Requesting matching recipes...";

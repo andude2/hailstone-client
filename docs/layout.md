@@ -14,7 +14,14 @@ hailstone/
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
   pictures/                  shipped: the default picture behind the pre-game and loading screens, shown when
-                             neither the server nor ui/loadingbackgrounds/ (below) has any
+                             neither the server nor ui/loadingbackgrounds/ (below) has any. The shipped
+                             hailstone.jpg is drawn alive (shaders/splash.frag): its curved waterfalls rush
+                             with plunge-pool mist, chimney smoke curls north-east, twilight clouds drift,
+                             castle windows and torches flicker at independent phases, and frost motes
+                             drift across the night air - driven by the data beside it (hailstone_flow.tex,
+                             hailstone_masks.tex; tools/gen_splash_flow.py makes them from the picture). A
+                             server's or the player's own picture is shown as it is, unless it is itself a
+                             hailstone.jpg with data of its own beside it
   fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
                              Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf
                              (FontAwesome 4.7), each with its SIL Open Font License text, and

@@ -82,6 +82,7 @@
 #include "core/server_profile.h"
 #include "core/wipe.h"
 #include "app/nameplate_layer.h"
+#include "app/splash_layer.h"
 #include "app/nameplate_input.h"
 #include "app/spawn_pick.h"
 #include "ui/texture_ids.h"
@@ -747,6 +748,9 @@ public:
         automation_->hooks().add_command(plugin::Hooks::kClient, "/itemnotify", [this](std::string_view args) {
             itemnotify_command(args);
         }, plugin::kCapActions);
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/combine", [this](std::string_view args) {
+            if (conn_) conn_->combine_command(args);
+        }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/notify", [this](std::string_view args) {
             notify_command(args);
         }, plugin::kCapActions);
@@ -1112,6 +1116,9 @@ private:
     // picture beneath a screen is drawn last in it (draw_screen_picture_behind), after the screen's actions.
     void update_screen_picture();
     void draw_screen_picture_behind();
+    // The splash shader's draw hooks for this picture (app/splash_layer.h), when it is a splash with its
+    // animation data beside it; null: drawn as it is. splash_layer_ is made here, at its first splash.
+    const ui::SplashFx* splash_fx_for(const std::filesystem::path& picture);
     // Records the character entered in the account's SavedAccount::character and world, for the next box login and
     // the Characters list.
     void note_entered_character(const std::string& name);
@@ -1722,6 +1729,7 @@ private:
     // Declared after vk_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
+    std::unique_ptr<SplashLayer> splash_layer_;   // splash_fx_for, made at its first splash; after vk_, as plate_layer_
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
     // run(); after vk_, so it goes before the device.
     std::unique_ptr<render::SceneRecorder> scene_recorder_;

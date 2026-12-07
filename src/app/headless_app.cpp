@@ -1282,6 +1282,9 @@ int run_headless(HeadlessOptions options) {
     automation.hooks().add_command(plugin::Hooks::kClient, "/notify", [&ability_host](std::string_view args) {
         run_notify_command(ability_host, nullptr, args);
     }, plugin::kCapActions);
+    automation.hooks().add_command(plugin::Hooks::kClient, "/combine", [&conn](std::string_view args) {
+        if (conn) conn->combine_command(args);
+    }, plugin::kCapActions);
     automation.hooks().add_command(plugin::Hooks::kClient, "/nomodkey", [&run_with_keys](std::string_view args) {
         run_with_keys(args, {});
     });

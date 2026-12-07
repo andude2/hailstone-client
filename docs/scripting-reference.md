@@ -771,7 +771,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `spawn(id)` | `{id, name, level, class, race, owner, guild, npc, corpse, x, y, z, heading, hp_percent, rider, mercenary, gm, body_type}`, or nil. x, y, z are the zone's coordinates and `heading` is 0..512 |
 | `spawns()` | every spawn in the zone as such tables, in an array sorted by id |
 | `spell(id)` | `{id, name, class_level (16 entries, 255 cannot use), timer_id, cast_time, recovery_time, recast_time (ms), mana, target_type, skill, is_skill, gem_icon, range, ae_range, push_back, duration_formula, duration_cap (ticks), spell_type, resist, resist_adj, spell_icon, category, subcategory, cast_on_you, cast_on_other, wear_off, effects}`. `effects` has 12 1-based `{effect, base, base2, max, formula}` entries; all raw record values |
-| `item(slot [, sub])` or `item{type, slot, sub, aug}` | `{id, name, type, item_class, classes, races, icon, stack, max_stack, charges, weight, no_drop, no_rent, lore, attuneable, tradeskills, value, tribute, equip_slots, aug_type, aug_slots, req_level, rec_level, bag_slots, ac, hp, mana, endurance, str..cha, sv_*, heroic_*, attack, damage, delay, range, haste, avoidance, accuracy, stun_resist, strike_through, dot_shield, damage_shield, ds_mitigation, spell_shield, shielding, combat_effects, clairvoyance, heal_amt, spell_dmg, click_spell, click_spell_name, scroll_spell, focus_spell, focus_spell_name, worn_spell, worn_spell_name}`. An item with a click effect adds `click_type, click_level, click_cast_time (ms), click_recast (s), click_recast_type, click_max_charges (-1 unlimited), click_ready_in (s, 0 ready)`. `sub` is the place in a bag, from 0 |
+| `item(slot [, sub])` or `item{type, slot, sub, aug}` | `{id, name, type, item_class, classes, races, icon, stack, max_stack, charges, weight, magic, size, no_drop, no_rent, lore, attuneable, tradeskills, value, tribute, equip_slots, aug_type, aug_slots, req_level, rec_level, bag_slots, ac, hp, mana, endurance, str..cha, sv_*, heroic_*, attack, damage, delay, range, haste, avoidance, accuracy, stun_resist, strike_through, dot_shield, damage_shield, ds_mitigation, spell_shield, shielding, combat_effects, clairvoyance, heal_amt, spell_dmg, regen, mana_regen, end_regen, purity, click_spell, click_spell_name, scroll_spell, proc_spell, proc_spell_name, focus_spell, focus_spell_name, worn_spell, worn_spell_name}`. An item with a click effect adds `click_type, click_level, click_cast_time (ms), click_recast (s), click_recast_type, click_max_charges (-1 unlimited), click_ready_in (s, 0 ready)`. `sub` is the place in a bag, from 0 |
 | `buff(i)` | `{spell_id, tics, level, caster_id}` for buff slot i (1-based), or nil when the slot is empty; `tics` is as the server last sent it, negative for a permanent buff |
 | `xtarget(i)` | `{type, status, spawn_id, name}` for extended target slot i (1-based) |
 | `raid()` | the raid roster as columnar tables: `active, locked, loot_type, count, leader, target, spawn_id[], name[], group[], flags[], level[], class[], pct_hp[], pct_mana[], pct_endurance[], pet_spawn_id[], pet_pct_hp[], x[], y[], z[], distance[]` (1-based; `leader`/`target` 0 for none; `-1` an unknown percentage). `flags` are the `HS_BULK_RAID_*` bits, also `hailstone.RAID_LEADER`, `RAID_GROUP_LEADER`, `RAID_MAIN_ASSIST`, `RAID_MARKER`, `RAID_WAYPOINTER`, `RAID_LOOTER`, `RAID_PRESENT` and `RAID_ME` |
@@ -783,6 +783,9 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `server_rule(section, key)` | a setting from a section of the server's `hailstone.cfg` that the client does not use itself (`[autocombat] hunter`), as text; nil when it is not set |
 | `server_dir()`, `character_dir()` | the script's folders for this server and this character (`plugin-config/<name>/`), made when first asked for |
 | `max_camera_distance()` | the camera's zoom limit |
+| `combine_pending()` | true while an `OP_TradeSkillCombine` awaits the server's acknowledgement |
+| `world_container()` | `{drop_id, type, icon, name}` when a world tradeskill container is open, else nil |
+| `inventory_revision()` | monotonic counter bumped whenever the client's inventory changes |
 
 ### Acting (`actions`)
 
@@ -797,6 +800,10 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `set_window_pet(id)` | shows another of the player's pets in the pet window (only on this client; the server is not told) |
 | `inspect_item(id [, augments])` | opens an item's display as a click on its link would |
 | `set_max_camera_distance(d)` | |
+| `combine_container([slot])` | triggers `OP_TradeSkillCombine` on a pack slot (`23..32` or `'pack1'..'pack10'`) or the open world container (`'enviro'`, `-1`, or omitted); also checks `[commands]` `/combine` |
+| `put_away_cursor()` | stows the cursor item into matching pack stacks or free pack/bag slots (never equips into worn slots); also checks `[commands]` `/autoinventory` |
+| `clear_container(slot)` | moves all items out of container `slot` (`23..32`, `'pack1'..'pack10'`, or `'enviro'`/`-1`) into other carried pack slots/stacks; returns `ok [, error]`; also checks `[commands]` `/itemnotify` |
+| `load_combine_container(slot, items)` | atomically verifies and moves ingredients (`{{name=..., qty=...}}` or `{{id=..., qty=...}}`) from packs into container `slot` in one step; returns `ok [, error]`; also checks `[commands]` `/itemnotify` |
 
 ### Chat, packets and windows
 

@@ -251,25 +251,78 @@ bool has_room_for_result(const Inventory& inventory, const std::function<bool(in
 }
 
 std::optional<PutAway> put_away_slot(const Inventory& inventory, const net::Item& held,
-                                     const std::function<bool(int)>& slot_available) {
+                                     const std::function<bool(int)>& slot_available,
+                                     std::int16_t exclude_bag_slot) {
     if (held.stackable()) {
         std::optional<PutAway> merge;
-        for_each_carried(inventory, [&](const net::ItemSlot& slot, const net::Item& it) {
-            if (!merge && it.id == held.id && it.stack_count < it.max_stack && can_stack_with(held, it))
-                merge = PutAway{slot, true};
-        });
+        for (std::int16_t s = net::kSlotGeneral1; s <= net::kSlotGeneral10 && !merge; ++s) {
+            if (s == exclude_bag_slot) continue;
+            const net::Item* top = inventory.at(net::ItemSlot::possessions(s));
+            if (!top) continue;
+            auto check = [&](const net::ItemSlot& slot, const net::Item& it) {
+                if (!merge && it.id == held.id && it.stack_count < it.max_stack && can_stack_with(held, it))
+                    merge = PutAway{slot, true};
+            };
+            check(net::ItemSlot::possessions(s), *top);
+            for (const net::BagItem& b : top->contents)
+                check(net::ItemSlot::possessions(s, static_cast<std::int16_t>(b.index)), b.item);
+        }
         if (merge) return merge;
     }
     for (std::int16_t s = net::kSlotGeneral1; s <= net::kSlotGeneral10; ++s)
-        if (!inventory.at(net::ItemSlot::possessions(s)) && slot_available(s))
+        if (s != exclude_bag_slot && !inventory.at(net::ItemSlot::possessions(s)) && slot_available(s))
             return PutAway{net::ItemSlot::possessions(s), false};
     for (std::int16_t s = net::kSlotGeneral1; s <= net::kSlotGeneral10; ++s) {
+        if (s == exclude_bag_slot) continue;
         const net::Item* bag = inventory.at(net::ItemSlot::possessions(s));
         if (!bag || !bag->is_bag() || bag_fit(*bag, held) != 1) continue;
         for (std::int16_t i = 0; i < bag->bag_slots; ++i)
             if (!inventory.at(net::ItemSlot::possessions(s, i))) return PutAway{net::ItemSlot::possessions(s, i), false};
     }
     return std::nullopt;
+}
+
+CombineCommand parse_combine_command(std::string_view args) {
+    auto trim = [](std::string_view s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+        return s;
+    };
+    auto eq = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            auto ca = static_cast<unsigned char>(a[i]);
+            auto cb = static_cast<unsigned char>(b[i]);
+            if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+            if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    auto parse_int = [](std::string_view s) -> std::optional<int> {
+        if (s.empty() || s.size() > 6) return std::nullopt;
+        int n = 0;
+        for (char c : s) {
+            if (c < '0' || c > '9') return std::nullopt;
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    };
+    args = trim(args);
+    if (args.empty()) return {CombineCommand::Target::Auto, -1, {}};
+    if (eq(args, "enviro") || eq(args, "world")) return {CombineCommand::Target::World, -1, {}};
+    // "pack1..pack10" or "pack 1..10"
+    if (args.size() > 4 && eq(args.substr(0, 4), "pack")) {
+        std::string_view rest = trim(args.substr(4));
+        if (auto n = parse_int(rest); n && *n >= 1 && *n <= (net::kSlotGeneral10 - net::kSlotGeneral1 + 1)) {
+            return {CombineCommand::Target::Bag, static_cast<std::int16_t>(net::kSlotGeneral1 + *n - 1), {}};
+        }
+    }
+    if (auto n = parse_int(args); n && *n >= 0 && *n <= net::kSlotCursor) {
+        return {CombineCommand::Target::Bag, static_cast<std::int16_t>(*n), {}};
+    }
+    return {CombineCommand::Target::Invalid, -1,
+            "Usage: /combine [pack1..pack10 | pack <1..10> | enviro]"};
 }
 
 std::uint32_t recipe_trivial_color(std::int32_t trivial, std::int32_t skill) {

@@ -2,16 +2,19 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <string>
 #include <iterator>
-#include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "assets/jpeg_read.h"
+#include "assets/png_read.h"
 #include "ui/screen_pictures.h"
 
 namespace {
@@ -175,4 +178,123 @@ TEST_CASE("Screen pictures: the shipped picture decodes") {
     REQUIRE_MESSAGE(img, why);
     CHECK(img->width == 1024);
     CHECK(img->height == 559);
+}
+
+TEST_CASE("Splash: only a hailstone.jpg is animated, and its data files are never listed as pictures") {
+    using namespace hailstone::ui;
+    CHECK(splash_picture_is_animated("hailstone.jpg"));
+    CHECK(splash_picture_is_animated(std::filesystem::path("pictures") / "HAILSTONE.JPG"));
+    CHECK_FALSE(splash_picture_is_animated("hailstone.png"));
+    CHECK_FALSE(splash_picture_is_animated("mine.jpg"));
+    CHECK_FALSE(splash_picture_is_animated(""));
+    CHECK_FALSE(ScreenPicture{}.splash); // drawn as it is unless the app hands it the shader's hooks
+
+    const auto side = splash_sidecars(std::filesystem::path("pictures") / "hailstone.jpg");
+    REQUIRE(side);
+    CHECK(side->flow == std::filesystem::path("pictures") / "hailstone_flow.tex");
+    CHECK(side->masks == std::filesystem::path("pictures") / "hailstone_masks.tex");
+    CHECK_FALSE(splash_sidecars("mine.jpg"));
+
+    TempDir t;
+    const auto shipped = t.path / "pictures";
+    touch(shipped / "hailstone.jpg");
+    touch(shipped / "hailstone_flow.tex"); // the animation data, beside the picture it belongs to
+    touch(shipped / "hailstone_masks.tex");
+    const auto list = screen_pictures({}, {}, shipped);
+    REQUIRE(list.size() == 1); // only the picture, never its data
+    CHECK(list[0].filename() == "hailstone.jpg");
+}
+
+TEST_CASE("Splash: the phase loops and wraps") {
+    using namespace hailstone::ui;
+    CHECK(splash_phase(0.0) == doctest::Approx(0.0f));
+    CHECK(splash_phase(kSplashLoopSeconds) == doctest::Approx(0.0f));
+    CHECK(splash_phase(kSplashLoopSeconds * 0.5) == doctest::Approx(0.5f));
+    CHECK(splash_phase(kSplashLoopSeconds * 2.25) == doctest::Approx(0.25f));
+    CHECK(splash_phase(-kSplashLoopSeconds * 0.25) == doctest::Approx(0.75f));
+    for (const double t : {-100.0, -0.5, 0.0, 3.7, 1000.0}) {
+        CHECK(splash_phase(t) >= 0.0f);
+        CHECK(splash_phase(t) < 1.0f);
+        CHECK(splash_phase(t + kSplashLoopSeconds) == doctest::Approx(splash_phase(t)));
+    }
+}
+
+TEST_CASE("Splash: the shipped animation data decodes and lines up with the picture") {
+    using namespace hailstone::ui;
+    const auto dir = std::filesystem::path(HAILSTONE_TEST_DATA_DIR).parent_path().parent_path() / "pictures";
+    const auto side = splash_sidecars(dir / "hailstone.jpg");
+    REQUIRE(side);
+    auto load = [&](const std::filesystem::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        REQUIRE_MESSAGE(in, file.string());
+        std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string why;
+        auto image = hailstone::assets::decode_png(std::as_bytes(std::span(raw)), &why);
+        REQUIRE_MESSAGE(image, why);
+        return image;
+    };
+    const auto flow = load(side->flow);
+    const auto masks = load(side->masks);
+    for (const auto& image : {flow, masks}) {
+        REQUIRE(image);
+        CHECK(image->width == 1024); // the picture's own size: the shader samples both at the same uv
+        CHECK(image->height == 559);
+        REQUIRE(image->mips.size() == 1);
+        REQUIRE(image->mips[0].size() == 1024u * 559u * 4u);
+    }
+    auto channel = [](const hailstone::assets::Image& image, double u, double v, int c) {
+        const auto x = static_cast<std::size_t>(u * static_cast<double>(image.width));
+        const auto y = static_cast<std::size_t>(v * static_cast<double>(image.height));
+        return std::to_integer<int>(image.mips[0][(y * image.width + x) * 4 + static_cast<std::size_t>(c)]);
+    };
+    // Static landmarks never move: exact neutral flow (128, 128) and no water at the logo, right snow peak,
+    // large moon, or upper-center mountainside above the castle.
+    CHECK(channel(*flow, 0.51, 0.08, 0) == 128);
+    CHECK(channel(*flow, 0.51, 0.08, 1) == 128);
+    CHECK(channel(*flow, 0.51, 0.08, 2) == 0);
+    CHECK(channel(*flow, 0.75, 0.08, 0) == 128);
+    CHECK(channel(*flow, 0.75, 0.08, 1) == 128);
+    CHECK(channel(*flow, 0.33, 0.165, 0) == 128);
+    CHECK(channel(*flow, 0.33, 0.165, 1) == 128);
+    CHECK(channel(*flow, 0.612, 0.280, 0) == 128);
+    CHECK(channel(*flow, 0.612, 0.280, 1) == 128);
+    CHECK(channel(*flow, 0.612, 0.280, 2) == 0);
+
+    // The main waterfall flows down while the splitting boulder inside it stays masked out.
+    CHECK(channel(*flow, 0.41, 0.85, 1) > 140);
+    CHECK(channel(*flow, 0.41, 0.85, 2) > 200);
+    CHECK(channel(*flow, 0.406, 0.778, 2) < 80);
+
+    // The background castle waterfall flows down and the right waterfall flows diagonally down-left.
+    CHECK(channel(*flow, 0.562, 0.420, 1) > 136);
+    CHECK(channel(*flow, 0.562, 0.420, 2) > 120);
+    CHECK(channel(*flow, 0.800, 0.630, 0) < 126);
+    CHECK(channel(*flow, 0.800, 0.630, 1) > 134);
+    CHECK(channel(*flow, 0.800, 0.630, 2) > 120);
+
+    // All three chimney smoke plumes flow north-east (x > 128, y < 128) with smoke mask active.
+    for (const auto& [su, sv] : std::array<std::pair<double, double>, 3>{
+             {{0.265, 0.330}, {0.845, 0.180}, {0.915, 0.345}}}) {
+        CHECK(channel(*flow, su, sv, 0) > 130);
+        CHECK(channel(*flow, su, sv, 1) < 126);
+        CHECK(channel(*flow, su, sv, 3) > 100);
+    }
+
+    // Castle windows get a calm cluster phase in [12, 145], propagated into their surrounding glow;
+    // lower-right open torches get a lively torch phase (> 155).
+    const int arch_phase = channel(*masks, 0.640, 0.451, 3);
+    CHECK(channel(*masks, 0.640, 0.451, 0) > 200);
+    CHECK(arch_phase >= 12);
+    CHECK(arch_phase <= 145);
+    CHECK(channel(*masks, 0.618, 0.451, 0) == 0);
+    CHECK(channel(*masks, 0.618, 0.451, 1) > 20);
+    CHECK(channel(*masks, 0.618, 0.451, 3) == arch_phase);
+    for (const auto& [wu, wv] : std::array<std::pair<double, double>, 3>{
+             {{0.712, 0.515}, {0.814, 0.350}, {0.722, 0.185}}}) {
+        CHECK(channel(*masks, wu, wv, 0) > 150);
+        CHECK(channel(*masks, wu, wv, 3) >= 12);
+        CHECK(channel(*masks, wu, wv, 3) <= 145);
+    }
+    CHECK(channel(*masks, 0.788, 0.822, 0) > 120);
+    CHECK(channel(*masks, 0.788, 0.822, 3) > 155);
 }

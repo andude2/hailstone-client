@@ -80,3 +80,73 @@ TEST_CASE("mock server: a transformation mold's combine asks first; yes sends, n
     CHECK_FALSE(conn.confirmation().has_value());
     REQUIRE(rig.until([&] { return combines(server) == 2; }));
 }
+
+TEST_CASE("tradeskill: parse_combine_command and container load/clear") {
+    using game::CombineCommand;
+    CHECK(game::parse_combine_command("").target == CombineCommand::Target::Auto);
+    CHECK(game::parse_combine_command("enviro").target == CombineCommand::Target::World);
+    {
+        auto c = game::parse_combine_command("pack10");
+        CHECK(c.target == CombineCommand::Target::Bag);
+        CHECK(c.bag_slot == 32);
+    }
+    {
+        auto c = game::parse_combine_command("pack 10");
+        CHECK(c.target == CombineCommand::Target::Bag);
+        CHECK(c.bag_slot == 32);
+    }
+    CHECK(game::parse_combine_command("pack99").target == CombineCommand::Target::Invalid);
+
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    for (int t = 0; t < 4; ++t)
+        if (auto n = conn.cursor_coins()[static_cast<std::size_t>(t)]) conn.move_coin(kCoinCursor, kCoinInventory, t, t, n);
+
+    Item combine_bag = make_item(18000, "Mixing Bowl", 32);
+    combine_bag.item_class = 1;
+    combine_bag.bag_type = 0x0a;
+    combine_bag.bag_slots = 10;
+    combine_bag.bag_size = 4;
+    Item storage_bag = make_item(18001, "Backpack", 23);
+    storage_bag.item_class = 1;
+    storage_bag.bag_slots = 10;
+    storage_bag.bag_size = 4;
+    Item stack = make_item(18010, "Flour", 23, 5);
+    stack.slot = ItemSlot::possessions(23, 0);
+    stack.max_stack = 20;
+    storage_bag.contents.push_back({0, stack});
+
+    Item single = make_item(18011, "Water Flask", 24, 1);
+    single.max_stack = 20;
+    server.item_packet(kItemPacketCharInventory, combine_bag);
+    server.item_packet(kItemPacketCharInventory, storage_bag);
+    server.item_packet(kItemPacketCharInventory, single);
+    REQUIRE(rig.until([&] { return conn.inventory().at(ItemSlot::possessions(24)) != nullptr; }));
+
+    // Atomic refusal when an ingredient is missing leaves inventory untouched.
+    auto bad = conn.load_combine_container(32, {{0, "Flour", 2}, {0, "Missing Spice", 1}});
+    CHECK_FALSE(bad.ok);
+    CHECK(conn.inventory().at(ItemSlot::possessions(32))->contents.empty());
+    CHECK(conn.inventory().at(ItemSlot::possessions(23, 0))->stack_count == 5);
+
+    // Valid load splits from the stack and moves all ingredients into the combine bag in one call.
+    auto good = conn.load_combine_container(32, {{0, "Flour", 2}, {0, "Water Flask", 1}});
+    CHECK(good.ok);
+    CHECK(conn.inventory().cursor() == nullptr);
+    CHECK(conn.inventory().at(ItemSlot::possessions(23, 0))->stack_count == 3);
+    CHECK(conn.inventory().at(ItemSlot::possessions(24)) == nullptr);
+    REQUIRE(conn.inventory().at(ItemSlot::possessions(32))->contents.size() == 3);
+    CHECK(conn.inventory().at(ItemSlot::possessions(32, 0))->name == "Flour");
+    CHECK(conn.inventory().at(ItemSlot::possessions(32, 0))->stack_count == 1);
+    CHECK(conn.inventory().at(ItemSlot::possessions(32, 1))->name == "Flour");
+    CHECK(conn.inventory().at(ItemSlot::possessions(32, 2))->name == "Water Flask");
+
+    // clear_combine_container moves items out of slot 32 without putting them back into slot 32.
+    auto cleared = conn.clear_combine_container(32);
+    CHECK(cleared.ok);
+    CHECK(conn.inventory().at(ItemSlot::possessions(32))->contents.empty());
+    CHECK(conn.inventory().at(ItemSlot::possessions(23, 0))->stack_count == 5);
+    CHECK(conn.inventory().at(ItemSlot::possessions(24)) != nullptr);
+}

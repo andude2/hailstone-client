@@ -1101,16 +1101,187 @@ void GameConnection::tradeskill_stop_batch(const std::string& why) {
     chat(ChatEvent::Kind::System, std::format("Combining stopped after {} combine{}: {}.", done, done == 1 ? "" : "s", why));
 }
 
-bool GameConnection::put_away_cursor() {
+bool GameConnection::put_away_cursor(std::int16_t exclude_bag_slot) {
+    if (!in_zone_before_exit()) return false;
     const Item* held = inventory_.cursor();
     if (!held) return true;
-    auto to = game::put_away_slot(inventory_, *held, [&](int s) { return inv_slot_available(s); });
+    auto to = game::put_away_slot(inventory_, *held, [&](int s) { return inv_slot_available(s); }, exclude_bag_slot);
     if (!to) return false;
     if (tradeskill_.batch) tradeskill_.batch->result_id = held->id;
     const ItemSlot cursor = ItemSlot::possessions(kSlotCursor);
-    if (to->merge) merge_stacks(cursor, to->to);
-    else move_item(cursor, to->to, 0);
-    return true;
+    if (to->merge) return merge_stacks(cursor, to->to) != 2; // 2 == kMergeNothing (game_connection_items.cpp)
+    return move_item(cursor, to->to, 0);
+}
+
+bool GameConnection::combine_command(std::string_view args) {
+    const game::CombineCommand cmd = game::parse_combine_command(args);
+    switch (cmd.target) {
+    case game::CombineCommand::Target::Auto:
+        if (world_container_) {
+            combine_world_container();
+            return combine_pending_;
+        }
+        if (tradeskill_.open) return tradeskill_combine();
+        return false;
+    case game::CombineCommand::Target::World:
+        combine_world_container();
+        return combine_pending_;
+    case game::CombineCommand::Target::Bag:
+        return combine_container(cmd.bag_slot);
+    case game::CombineCommand::Target::Invalid:
+        chat(ChatEvent::Kind::System, cmd.error);
+        return false;
+    }
+    return false;
+}
+
+GameConnection::CombineLoadResult GameConnection::clear_combine_container(std::int16_t bag_slot) {
+    if (!in_zone_before_exit() || pstatus_.dead) return {false, "Not in zone."};
+    if (combine_pending_ || item_job_ || quantity_ || trade_) return {false, "Inventory is busy."};
+    const bool cursor_coin = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
+    if (inventory_.cursor() || cursor_coin) return {false, "Cursor is not empty."};
+
+    const bool world = bag_slot < 0;
+    int cap = 0;
+    if (world) {
+        if (!world_container_) return {false, "World container is not open."};
+        cap = game::kWorldContainerSlots;
+    } else {
+        if (bag_slot < kSlotGeneral1 || bag_slot > kSlotGeneral10)
+            return {false, "Container must be in pack1..pack10."};
+        const Item* bag = inventory_.at(ItemSlot::possessions(bag_slot));
+        if (!bag || !bag->is_bag()) return {false, "No container in that slot."};
+        cap = bag->bag_slots;
+    }
+
+    const ItemSlot cursor = ItemSlot::possessions(kSlotCursor);
+    for (int sub = 0; sub < cap; ++sub) {
+        const ItemSlot src = world ? ItemSlot{kInvWorld, static_cast<std::int16_t>(sub), -1, -1, 0, 0}
+                                   : ItemSlot::possessions(bag_slot, static_cast<std::int16_t>(sub));
+        if (!inventory_.at(src)) continue;
+        if (move_blocked_by_cast(src, cursor)) return {false, "Cannot move items while casting."};
+        if (!move_item(src, cursor, 0)) return {false, "Failed to pick up item from container."};
+        if (!put_away_cursor(world ? -1 : bag_slot)) return {false, "Inventory is full."};
+    }
+    return {true, {}};
+}
+
+GameConnection::CombineLoadResult GameConnection::load_combine_container(std::int16_t bag_slot,
+                                                                         const std::vector<CombineLoadItem>& items) {
+    if (!in_zone_before_exit() || pstatus_.dead) return {false, "Not in zone."};
+    if (combine_pending_ || item_job_ || quantity_ || trade_) return {false, "Inventory is busy."};
+    const bool cursor_coin = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
+    if (inventory_.cursor() || cursor_coin) return {false, "Cursor is not empty."};
+
+    const ItemSlot cursor = ItemSlot::possessions(kSlotCursor);
+    if (move_blocked_by_cast(ItemSlot::possessions(kSlotGeneral1), cursor))
+        return {false, "Cannot move items while casting."};
+
+    const bool world = bag_slot < 0;
+    const Item* bag = nullptr;
+    int cap = 0;
+    if (world) {
+        if (!world_container_) return {false, "World container is not open."};
+        cap = game::kWorldContainerSlots;
+        for (int sub = 0; sub < cap; ++sub) {
+            if (inventory_.at(ItemSlot{kInvWorld, static_cast<std::int16_t>(sub), -1, -1, 0, 0}))
+                return {false, "Container is not empty."};
+        }
+    } else {
+        if (bag_slot < kSlotGeneral1 || bag_slot > kSlotGeneral10)
+            return {false, "Container must be in pack1..pack10."};
+        bag = inventory_.at(ItemSlot::possessions(bag_slot));
+        if (!bag || !bag->is_bag()) return {false, "No container in that slot."};
+        cap = bag->bag_slots;
+        if (!bag->contents.empty()) return {false, "Container is not empty."};
+    }
+
+    if (items.empty()) return {false, "No ingredients specified."};
+    std::uint64_t total_needed = 0;
+    for (const auto& req : items) {
+        if (req.qty == 0) continue;
+        total_needed += req.qty;
+    }
+    if (total_needed == 0) return {false, "No ingredients specified."};
+    if (total_needed > static_cast<std::uint64_t>(cap)) return {false, "Too many items for container."};
+
+    struct Source {
+        ItemSlot slot;
+        const Item* item;
+        std::uint32_t avail;
+    };
+    std::vector<Source> sources;
+    for (std::int16_t s = kSlotGeneral1; s <= kSlotGeneral10; ++s) {
+        if (!world && s == bag_slot) continue;
+        const ItemSlot top_slot = ItemSlot::possessions(s);
+        const Item* top = inventory_.at(top_slot);
+        if (!top) continue;
+        if (!top->is_bag()) {
+            sources.push_back({top_slot, top, top->stackable() ? top->stack_count : 1});
+            continue;
+        }
+        for (const BagItem& b : top->contents) {
+            sources.push_back({ItemSlot::possessions(s, static_cast<std::int16_t>(b.index)), &b.item,
+                               b.item.stackable() ? b.item.stack_count : 1});
+        }
+    }
+
+    struct MoveStep {
+        ItemSlot src;
+        std::int16_t dest_sub;
+    };
+    std::vector<MoveStep> plan;
+    plan.reserve(static_cast<std::size_t>(total_needed));
+    std::int16_t next_sub = 0;
+
+    for (const auto& req : items) {
+        if (req.qty == 0) continue;
+        std::uint32_t remaining = req.qty;
+        bool saw_oversized = false;
+        for (Source& src : sources) {
+            if (remaining == 0) break;
+            if (src.avail == 0) continue;
+            const bool match = req.id ? (src.item->id == req.id) : iequals(src.item->name, req.name);
+            if (!match) continue;
+            if (bag && game::bag_fit(*bag, *src.item) != 1) {
+                saw_oversized = true;
+                continue;
+            }
+            const std::uint32_t take = std::min(remaining, src.avail);
+            for (std::uint32_t i = 0; i < take; ++i) plan.push_back({src.slot, next_sub++});
+            src.avail -= take;
+            remaining -= take;
+        }
+        if (remaining > 0) {
+            std::string label = req.name.empty() ? ("#" + std::to_string(req.id)) : req.name;
+            return {false, saw_oversized ? ("Item does not fit in container: " + label)
+                                         : ("Missing ingredient: " + label)};
+        }
+    }
+
+    for (const MoveStep& step : plan) {
+        Item* src_item = inventory_.at(step.src);
+        if (!src_item) return {false, "Ingredient moved unexpectedly."};
+        if (src_item->stackable() && src_item->stack_count > 1) {
+            Item part = *src_item;
+            part.stack_count = 1;
+            --src_item->stack_count;
+            inventory_.put(cursor, std::move(part));
+            mark_cursor_origin(CursorOrigin::Inventory);
+            MoveItem split;
+            split.from = step.src;
+            split.to = cursor;
+            split.count = 1;
+            if (!send_zone(encode(split))) return {false, "Failed to split ingredient."};
+        } else {
+            if (!move_item(step.src, cursor, 0)) return {false, "Failed to pick up ingredient."};
+        }
+        const ItemSlot dest = world ? ItemSlot{kInvWorld, step.dest_sub, -1, -1, 0, 0}
+                                    : ItemSlot::possessions(bag_slot, step.dest_sub);
+        if (!move_item(cursor, dest, 0)) return {false, "Failed to place ingredient in container."};
+    }
+
+    return {true, {}};
 }
 
 void GameConnection::update_tradeskill_batch() {

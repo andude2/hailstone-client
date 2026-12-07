@@ -470,6 +470,7 @@ add_library(hailstone_engine STATIC
   src/render/vk_context.cpp
   src/app/plate_test.cpp
   src/app/nameplate_layer.cpp
+  src/app/splash_layer.cpp
   src/app/nameplate_canvas_context.cpp
   src/app/nameplate_canvas_painter.cpp
   src/app/nameplate_input.cpp
@@ -961,6 +962,8 @@ hailstone_add_shaders(hailstone_shaders
   shaders/ao.frag
   shaders/plate_depth.vert
   shaders/plate_depth.frag
+  shaders/splash.vert
+  shaders/splash.frag
   shaders/bloom_down.frag
   shaders/bloom_up.frag
   shaders/fsr_easu.frag

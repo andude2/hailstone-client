@@ -2690,6 +2690,20 @@ public:
     bool combine_container(std::int16_t bag_slot);
     // An OP_TradeSkillCombine waits for the server's acknowledgement.
     bool combine_pending() const { return combine_pending_; }
+    // Hailstone: /combine command and script helpers for fast container-based combines.
+    bool combine_command(std::string_view args);
+    bool put_away_cursor(std::int16_t exclude_bag_slot = -1);
+    struct CombineLoadItem {
+        std::uint32_t id = 0;
+        std::string name;
+        std::uint32_t qty = 1;
+    };
+    struct CombineLoadResult {
+        bool ok = false;
+        std::string error;
+    };
+    CombineLoadResult clear_combine_container(std::int16_t bag_slot);
+    CombineLoadResult load_combine_container(std::int16_t bag_slot, const std::vector<CombineLoadItem>& items);
     // The tradeskill window (game/tradeskill.h): opened with a tradeskill bag or the world container (its
     // favourites are asked for at once), favourites and searches (OP_RecipesFavorite / OP_RecipesSearch), a
     // recipe's components (OP_RecipeDetails) and the auto combine (OP_RecipeAutoCombine).
@@ -4455,8 +4469,6 @@ private:
     bool recipe_favorites_loaded_ = false;
     void open_tradeskill_world();
     void update_tradeskill_batch();
-    // The cursor item into game::put_away_slot's place; false when there is none.
-    bool put_away_cursor();
     game::TaskState tasks_;
     enum class ShroudMode { Normal, Spirit, MonsterMission, Unknown };
     ShroudMode shroud_mode_ = ShroudMode::Normal;
