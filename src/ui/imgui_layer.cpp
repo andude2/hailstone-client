@@ -18,6 +18,7 @@
 #include <SDL3/SDL_mouse.h>
 #include <imgui.h>
 #include <imgui_internal.h> // FindWindowByName and the focused window, for the gamepad's focus requests
+#include "im_anim.h"        // the scripts' animation addon (third_party/imanim): iam_update_begin_frame below
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
 
@@ -1243,6 +1244,12 @@ void ImGuiLayer::new_frame() {
     keyboard_request_ = GImGui->WantCaptureKeyboardNextFrame; // (NewFrame applies it to io, then clears it)
     keep_tab_from_windows();
     ImGui::NewFrame();
+    // ImAnim's frame (third_party/imanim): its channels advance with ImGui's delta time, so a script's tweens move
+    // while its window draws, and its clips advance with iam_clip_update (im_anim.h: "call each frame after
+    // iam_update_begin_frame"). Its default context stays the current one for the whole run: a null current context is
+    // what leaves MacroQuest's own ImAnim crashing a frame later, so nothing here sets it.
+    iam_update_begin_frame();
+    iam_clip_update(ImGui::GetIO().DeltaTime);
     visibility_.prepare_input();
     frame_open_ = true;
     // The pad's X (ImGui's "menu" key) is the windows' own shortcut (use, take, none, ...; the Lua windows read it from

@@ -438,9 +438,18 @@ int tlo_eq(lua_State* L) { return tlo_compare(L, LUA_OPEQ); }
 int tlo_lt(lua_State* L) { return tlo_compare(L, LUA_OPLT); }
 int tlo_le(lua_State* L) { return tlo_compare(L, LUA_OPLE); }
 
-// mq.TLO.<name>
+// mq.TLO.<name>. A root the registry does not have is nil, as MacroQuest gives it: its mq.TLO hands out Lua nil for
+// a name FindMQ2Data does not know (lua_MQMacroData.cpp), which is what a script's "is this plugin's TLO there"
+// test reads (`if not mq.TLO.SmartLoot then`). A root that is there stays a TLO value even when it reads nil, so
+// `mq.TLO.Target.Name` still resolves with no target.
 int tlo_root_index(lua_State* L) {
     if (lua_type(L, 2) != LUA_TSTRING) {
+        lua_pushnil(L);
+        return 1;
+    }
+    std::size_t n = 0;
+    const char* name = lua_tolstring(L, 2, &n);
+    if (!reg_of(L).has_tlo(std::string_view(name, n))) {
         lua_pushnil(L);
         return 1;
     }
@@ -462,6 +471,16 @@ int l_print(lua_State* L) {
     luaL_pushresult(&b);
     Script::of(L).host->say(lua_tostring(L, -1));
     return 0;
+}
+
+// ImHashStr(text): Dear ImGui's hash of a name, the id its own widgets and ImAnim's channels key on (a script passes
+// it to ImAnim.TweenFloat). It hashes the bytes, so it needs no ImGui context: a headless script gets the same id a
+// windowed one would.
+int l_im_hash_str(lua_State* L) {
+    std::size_t n = 0;
+    const char* text = luaL_checklstring(L, 1, &n);
+    lua_pushinteger(L, static_cast<lua_Integer>(ImHashStr(text, n)));
+    return 1;
 }
 
 int l_cmd(lua_State* L) {
@@ -1560,11 +1579,18 @@ int find_module(lua_State* L, const char* given) {
         push_packageman_module(L);
         return 2;
     }
-    for (const char* icons : {"mq/icons", "mq/Icons", "mq.icons", "mq.Icons"})
-        if (std::strcmp(given, icons) == 0) {
-            push_icons_module(L);
-            return 2;
-        }
+    // MacroQuest's lua/mq/Icons.lua and lua/mq/Set.lua, which its scripts require by name in any case and with either
+    // separator (their require reads the folder, and a name matches there whatever its case): mq.ICONS, mq/icons,
+    // mq.Set, mq/set.
+    const std::string module_name = lower(given);
+    if (module_name == "mq/icons" || module_name == "mq.icons") {
+        push_icons_module(L);
+        return 2;
+    }
+    if (module_name == "mq/set" || module_name == "mq.set") {
+        push_set_module(L);
+        return 2;
+    }
     Script& s = Script::of(L);
     ModuleFile& m = plugin::lua_keep<ModuleFile>(L);
     plugin::cxx_guard(L, [&] { search_module(s, given, m); });
@@ -1749,6 +1775,70 @@ end
 return PackageMan
 )lua";
 
+// MacroQuest's lua/mq/Set.lua, as the set its scripts require: Set.new(table) and, on the set it makes, :add,
+// :remove, :contains, :toList and :print. Written for Hailstone from that interface (THIRD_PARTY.md, "MacroQuest
+// used as a specification"). A member is a key of the set's own table, as there, so a script may read `set[value]`
+// and `pairs(set)` as well as call the methods; a value named like a method ("add") then shadows it, as it does there.
+constexpr const char* kSet = R"lua(
+local print = ...
+local Set = {}
+Set.__index = Set
+
+-- A new set of the values of an array (its 1..n part, as MQ's Set.new reads it).
+function Set.new(t)
+    assert(type(t) == 'table', 'Set.new requires a table')
+    local self = setmetatable({}, Set)
+    for _, value in ipairs(t) do
+        self[value] = true
+    end
+    return self
+end
+
+function Set:add(value)
+    self[value] = true
+end
+
+function Set:remove(value)
+    self[value] = nil
+end
+
+-- True when the set holds the value, or every value of an array of them.
+function Set:contains(value_or_values)
+    if type(value_or_values) == 'table' then
+        for _, value in ipairs(value_or_values) do
+            if self[value] == nil then return false end
+        end
+        return true
+    end
+    return self[value_or_values] ~= nil
+end
+
+-- The set's values as an array, so #set:toList() and ipairs(set:toList()) read it.
+function Set:toList()
+    local list = {}
+    for value in pairs(self) do
+        list[#list + 1] = value
+    end
+    return list
+end
+
+function Set:print()
+    for value in pairs(self) do
+        print(value)
+    end
+end
+
+function Set:__tostring()
+    local values = {}
+    for value in pairs(self) do
+        values[#values + 1] = tostring(value)
+    end
+    return '{' .. table.concat(values, ', ') .. '}'
+end
+
+return Set
+)lua";
+
 } // namespace
 
 namespace {
@@ -1809,6 +1899,16 @@ void push_packageman_module(lua_State* L) {
     lua_call(L, 3, 1);
     lua_pushvalue(L, -1);
     lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.packageman");
+}
+
+void push_set_module(lua_State* L) {
+    if (lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.set") == LUA_TTABLE) return;
+    lua_pop(L, 1);
+    if (luaL_loadbufferx(L, kSet, std::strlen(kSet), "=mq/Set", "t") != LUA_OK) lua_error(L);
+    lua_pushcfunction(L, l_print);
+    lua_call(L, 1, 1);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.set");
 }
 
 namespace {
@@ -2406,7 +2506,7 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
     lua_setglobal(L, "os");
     lua_pop(L, 1);
     for (auto [n, fn] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
-             {"print", l_print}, {"require", l_require}}) {
+             {"print", l_print}, {"require", l_require}, {"ImHashStr", l_im_hash_str}}) {
         lua_pushcfunction(L, fn);
         lua_setglobal(L, n);
     }
@@ -2709,6 +2809,18 @@ std::uint32_t ScriptHost::caps_of(std::string_view name) const {
 bool ScriptHost::running(std::string_view name) const {
     const Script* s = impl_->find(lower(name));
     return s && !s->stop_requested && (s->status == Script::Status::Running || s->status == Script::Status::Paused);
+}
+
+std::string ScriptHost::status_of(std::string_view name) const {
+    const Script* s = impl_->find(lower(name));
+    if (!s) return {};
+    switch (s->status) {
+    case Script::Status::Running: return "RUNNING";
+    case Script::Status::Paused: return "PAUSED";
+    case Script::Status::Exited: return "EXITED";
+    case Script::Status::Failed: return "ERROR";
+    }
+    return {};
 }
 
 // A stopped script that nothing has entered is closed at once, even while pulse() or imgui() walks the lists: a

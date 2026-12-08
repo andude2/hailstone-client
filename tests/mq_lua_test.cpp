@@ -443,7 +443,7 @@ print('hp', mq.TLO.Me.PctHPs())
 print(mq.TLO.Target.Name(), mq.TLO.Target.Distance())
 print(mq.TLO.Me.Buff(1)(), mq.TLO.Me.Buff('Holy Armor').ID())
 print('name ' .. mq.TLO.Me.Name)
-print(mq.TLO.Me.PctHPs() > 50, mq.TLO.Me.PctHPs > 80, mq.TLO.Nope.Deeper())
+print(mq.TLO.Me.PctHPs() > 50, mq.TLO.Me.PctHPs > 80, mq.TLO.Nope)
 print(tostring(mq.TLO.Me.Class), mq.TLO.Me.Class.ShortName())
 print(#mq.getAllSpawns(), mq.TLO.SpawnCount('npc')())
 print(mq.TLO.Spawn('npc fippy').CleanName(), mq.TLO.Group.Member(1).Name())
@@ -3578,6 +3578,66 @@ print('not reached')
     CHECK_FALSE(h.scripts->running("pkg"));
 }
 
+TEST_CASE("MQ Lua: mq.Set is the set type MacroQuest's scripts require, under any spelling") {
+    Host h;
+    h.write("sets.lua", R"(
+local Set = require('mq.Set')
+print('same', Set == require('mq.set'), Set == require('mq/Set'), Set == require('mq/SET'))
+local s = Set.new({ 'a', 'b', 7 })
+print('new', s:contains('a'), s:contains('z'), s:contains(7), #s:toList())
+s:add('z')
+s:remove('a')
+print('edit', s:contains('a'), s:contains('z'), #s:toList(), s['z'], s['a'])
+print('all', s:contains({ 'z', 7 }), s:contains({ 'z', 'nope' }), s:contains({}))
+local list = s:toList()
+table.sort(list, function(x, y) return tostring(x) < tostring(y) end)
+print('list', table.concat(list, ','))
+print('text', tostring(Set.new({ 1 })))
+print('bad', (pcall(Set.new, 5)))
+print('empty', #Set.new({}):toList())
+Set.new({ 1 }):print()
+)");
+    REQUIRE(h.scripts->run("sets", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("same true true true"));
+    CHECK(h.printed_line("new true false true 3"));
+    CHECK(h.printed_line("edit false true 3 true nil"));
+    CHECK(h.printed_line("all true false true"));
+    CHECK(h.printed_line("list 7,b,z"));
+    CHECK(h.printed_line("text {1}"));
+    CHECK(h.printed_line("bad false"));
+    CHECK(h.printed_line("empty 0"));
+    CHECK(h.printed_line("1"));
+}
+
+TEST_CASE("MQ Lua: a TLO root that is not there is nil, as MacroQuest gives it; Lua.Dir, Lua.Script and ImHashStr") {
+    Host h;
+    h.ctx.scripts_path = path_utf8(h.lua_dir);
+    h.ctx.script_status = [&h](std::string_view name) { return h.scripts->status_of(name); };
+    h.write("roots.lua", R"(
+local mq = require('mq')
+print('unknown', mq.TLO.NoSuchRoot, mq.TLO.SmartLoot == nil, mq.TLO.DanNet == nil)
+print('known', type(mq.TLO.Me), mq.TLO.Me ~= nil, mq.TLO.Lua ~= nil)
+print('nilvalue', mq.TLO.Raid == nil, mq.TLO.Raid() == nil)
+print('target', mq.TLO.Target() ~= nil)
+print('dir', type(mq.TLO.Lua.Dir()))
+print('dirvalue', mq.TLO.Lua.Dir())
+print('status', mq.TLO.Lua.Script('roots').Status(), mq.TLO.Lua.Script('nope').Status())
+print('hash', type(ImHashStr('abc')), ImHashStr('abc') == ImHashStr('abc'), ImHashStr('abc') ~= ImHashStr('abd'))
+)");
+    REQUIRE(h.scripts->run("roots", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("unknown nil true true"));
+    CHECK(h.printed_line("known userdata true true"));
+    // A root that is there stays a TLO value even when its value is NULL (Raid outside a raid).
+    CHECK(h.printed_line("nilvalue false true"));
+    CHECK(h.printed_line("target true"));
+    CHECK(h.printed_line("dir string"));
+    CHECK(printed_part(h, path_utf8(h.lua_dir)));
+    CHECK(h.printed_line("status RUNNING nil"));
+    CHECK(h.printed_line("hash number true true"));
+}
+
 TEST_CASE("MQ Lua: debug.getinfo tells a script its folder as MQ's Windows paths read; debug reaches nothing else") {
     Host h;
     h.write("lzb/init.lua", R"(
@@ -3680,7 +3740,7 @@ TEST_CASE("MQ Lua: mq/icons, mq.CreateTexture and Windows paths for a script's f
     h.write("pic/init.lua", R"(
 local mq = require('mq')
 local icons = require('mq/icons')
-print('icons', icons == require('mq/Icons'), icons.FA_LOCK == '\xef\x80\xa3', icons.MD_FULLSCREEN_EXIT == '\xee\x97\x91')
+print('icons', icons == require('mq/Icons'), icons == require('mq.icons'), icons == require('mq.ICONS'), icons == require('mq/ICONS'), icons.FA_LOCK == '\xef\x80\xa3', icons.MD_FULLSCREEN_EXIT == '\xee\x97\x91')
 local tex = mq.CreateTexture(mq.luaDir .. '/pic/picture.png')
 print('texture', tex.size.x, tex.size.y, type(tex:GetTextureID()), tex.fileName == mq.luaDir .. '/pic/picture.png')
 print('game', type(mq.CreateTexture('uifiles\\default\\window_pieces01.tga')))
@@ -3692,7 +3752,7 @@ db:close()
 )");
     REQUIRE(h.scripts->run("pic", {}));
     h.pulses(1);
-    CHECK(h.printed_line("icons true true true"));
+    CHECK(h.printed_line("icons true true true true true true"));
     CHECK(h.printed_line("texture 30 20 userdata true"));
     CHECK(h.printed_line("game table"));
     CHECK(h.printed_line("missing nil"));

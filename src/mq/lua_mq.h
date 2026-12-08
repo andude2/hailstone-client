@@ -183,6 +183,8 @@ public:
     };
     std::vector<Info> list() const;
     bool running(std::string_view name) const;
+    // The status /lua list gives the script named `name` ("RUNNING", "PAUSED", "EXITED", "ERROR"); empty: none such.
+    std::string status_of(std::string_view name) const;
     // The capabilities of the script named `name` (exactly) while it runs or is paused, else 0: list()'s caps without
     // building the list (asked at every switch to a script's code in the Lua UI).
     std::uint32_t caps_of(std::string_view name) const;

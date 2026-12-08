@@ -84,6 +84,10 @@ manifest's `caps` (docs/addons.md).
 
 ## Top-level objects
 
+A TLO that is not in the table below (and not one a plugin added) reads as NULL, as MacroQuest gives it: a script's
+"is this plugin's TLO there" test is `if not mq.TLO.SmartLoot then`. A TLO that is there stays a TLO value even when
+its value is NULL, so `mq.TLO.Target.Name` still resolves with no target.
+
 | TLO | Index | Gives | What |
 |---|---|---|---|
 | `Me` | | `character` | the player; NULL before the player is in a zone |
@@ -110,6 +114,7 @@ manifest's `caps` (docs/addons.md).
 | `AltAbility` | name, or ability (group) id | `altability` | any AA the AA table holds, owned or not (`Me.AltAbility`: only the player's). By name, the player's own rank when they have one, else its first rank; by id, its first rank |
 | `Window` | window name | `window` | a window, to ask whether it is open |
 | `Plugin` | plugin name | `plugin` | a compiled plugin, to ask whether it is loaded |
+| `Lua` | | `lua` | MQ2Lua's own TLO: `Dir` is the folder the scripts are in (a script's own folder is `<Dir>/<its name>`), and `Script[name].Status` is that script's status as `/lua list` gives it (`RUNNING`, `PAUSED`, `EXITED`, `ERROR`; NULL for no such script). NULL without a script host |
 | `EverQuest` | | `everquest` | the game state and server name |
 | `Hailstone` | | `hailstone` | client info (`Build`, `BuildDate`, `Version`, `Path[...]`, `Headless`, `ViewerConnected`, plus `everquest` members) |
 | `Time` | | `time` | the computer's local time |

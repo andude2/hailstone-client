@@ -17,6 +17,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include "im_anim.h" // the scripts' animation addon (third_party/imanim): iam_update_begin_frame below
 
 #include "app/automation.h"
 #include "app/actions_ui.h"
@@ -229,6 +230,8 @@ public:
             kbd_req = GImGui->WantCaptureKeyboardNextFrame;
             ui::keep_tab_from_windows();
             ImGui::NewFrame();
+            iam_update_begin_frame(); // the scripts' ImAnim channels advance with this frame's delta time
+            iam_clip_update(io.DeltaTime);
             automation.imgui(false);
             ImGui::Render();
 

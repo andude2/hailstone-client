@@ -324,6 +324,9 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         if (caller.empty() || !m.scripts) return std::nullopt;
         return m.scripts->config_dir_of(caller);
     };
+    // MQ2Lua's Lua TLO: the scripts folder (Lua.Dir), and a script's status (Lua.Script[name].Status).
+    m.ctx.scripts_path = path_utf8(m.env.data_dir / "scripts" / "lua");
+    m.ctx.script_status = [&m](std::string_view name) -> std::string { return m.scripts ? m.scripts->status_of(name) : std::string(); };
 
     mq::CommandEnv ce;
     ce.hooks = &m.hooks;

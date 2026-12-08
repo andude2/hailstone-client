@@ -46,7 +46,8 @@ using net::GameConnection;
 struct Types {
     const Type *spawn, *character, *cls, *race, *heading, *spell, *buff, *timestamp, *item, *zone, *group, *member,
         *everquest, *macroquest, *hailstone, *window, *plugin, *time, *gametime, *navigation, *stick, *debuff, *moveto, *moveutils,
-        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *mercenary, *aura;
+        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *mercenary, *aura,
+        *lua, *luascript;
 };
 
 Types g; // set once by register_game_tlos (the types live in the registry that registered them)
@@ -1784,6 +1785,20 @@ void register_misc_types() {
     });
     add(g.plugin, "Name", [](const Context& c, const Value& v, std::string_view) {
         return plugin_answers(c, v.s) ? V::string(v.s) : V::nil();
+    });
+
+    // MQ2Lua's own Lua TLO: the folder the scripts are in (a script's own folder is <Dir>/<its name>), and a
+    // script's status as /lua list gives it. Nothing here without a script host (the player, a macro, a plugin).
+    add(g.lua, "Dir", [](const Context& c, const Value&, std::string_view) {
+        return c.scripts_path.empty() ? V::nil() : V::string(c.scripts_path);
+    });
+    add(g.lua, "Script", [](const Context&, const Value&, std::string_view index) {
+        return index.empty() ? V::nil() : V::object(g.luascript, 0, 0, std::string(index));
+    });
+    add(g.luascript, "Status", [](const Context& c, const Value& v, std::string_view) {
+        if (!c.script_status) return V::nil();
+        const std::string status = c.script_status(v.s);
+        return status.empty() ? V::nil() : V::string(status);
     });
 
     // Time: the computer's local time (MQ's Time TLO); i = Unix seconds.
@@ -3734,6 +3749,8 @@ void register_game_tlos(Registry& r) {
     g.hailstone = &r.type("hailstone");
     g.window = &r.type("window");
     g.plugin = &r.type("plugin");
+    g.lua = &r.type("lua");
+    g.luascript = &r.type("luascript");
     g.time = &r.type("time");
     g.gametime = &r.type("gametime");
     g.navigation = &r.type("navigation");
@@ -3929,6 +3946,8 @@ void register_game_tlos(Registry& r) {
     r.add_tlo("Plugin", [](const Context&, std::string_view index) {
         return index.empty() ? V::nil() : V::object(g.plugin, 0, 0, std::string(index));
     }, "Check whether a named plugin is loaded.");
+    r.add_tlo("Lua", [](const Context&, std::string_view) { return V::object(g.lua, 0); },
+              "The scripts folder and a script's status.");
     r.add_tlo("Time", [](const Context&, std::string_view) {
         return V::object(g.time, static_cast<std::int64_t>(std::time(nullptr)));
     }, "The local system time.");

@@ -865,6 +865,14 @@ target_link_libraries(hailstone_lsqlite3 PUBLIC hailstone_lua hailstone_sqlite)
 set_target_properties(hailstone_lsqlite3 PROPERTIES LINKER_LANGUAGE C)
 target_compile_options(hailstone_lsqlite3 PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
 target_link_libraries(hailstone_engine PUBLIC hailstone_lsqlite3)
+# ImAnim 1.0.0 (third_party/imanim, MIT, (c) 2025 SoufianeKHIAT; vendored from MacroQuest's src/imgui/imanim and changed
+# in two places, each noted at the top of the file it is in: the profiler's clock and one include path). The animation
+# addon MacroQuest's scripts require as require('ImAnim') (src/mq/lua_mq_imanim.cpp). Its warnings are off, as lsqlite3's.
+add_library(hailstone_imanim STATIC third_party/imanim/im_anim.cpp)
+target_include_directories(hailstone_imanim PUBLIC third_party/imanim)
+target_link_libraries(hailstone_imanim PUBLIC imgui)
+target_compile_options(hailstone_imanim PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+target_link_libraries(hailstone_engine PUBLIC hailstone_imanim)
 # The actors' mesh (platform/zmq_pubsub.h): libzmq when HAILSTONE_ACTORS_ZMQ is on (cmake/Dependencies.cmake).
 if(HAILSTONE_ACTORS_ZMQ)
   target_link_libraries(hailstone_engine PRIVATE libzmq-static)
@@ -1342,6 +1350,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/box_launcher_test.cpp
     tests/box_sets_test.cpp
     tests/mq_lua_test.cpp
+    tests/imanim_test.cpp
     tests/actors_test.cpp
     tests/mq_script_path_test.cpp
     tests/mq_event_pattern_test.cpp

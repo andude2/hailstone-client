@@ -165,6 +165,12 @@ struct Context {
     // The running script's own folder (its mq.configDir, config/<name>/), which MacroQuest.Path[config] answers in
     // its place while a script asks; nullopt (or null) while the player, a macro or a plugin asks.
     std::function<std::optional<std::string>()> caller_config_path;
+    // MQ2Lua's own Lua TLO: Lua.Dir, the folder the scripts are in (as UTF-8, with no trailing separator, as MQ
+    // gives its paths); empty answers nil. A script's own folder is <Dir>/<its name>.
+    std::string scripts_path;
+    // Lua.Script[name].Status: the script's status as /lua list gives it ("RUNNING", "PAUSED", "EXITED", "ERROR");
+    // empty: no script of that name; null: no script host (the player, a macro or a plugin asking).
+    std::function<std::string(std::string_view name)> script_status;
 };
 
 // Who registered a TLO: the client itself, or an add-on (a compiled plugin's AddTopLevelObject). The Server

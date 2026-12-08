@@ -256,7 +256,8 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
 | `mq.luaDir`, `mq.configDir` | |
 | `mq.ExtractLinks(text)`, `mq.ParseItemLink(link)`, `mq.StripTextLinks(text)`, `mq.LinkTypes` | the chat links in a line (an event's with `keepLinks`); see "Chat links" below |
 | `mq.CreateTexture(file)` | a picture for `ImGui.Image` / `ImageButton`: `{fileName, size = {x, y}, GetTextureID()}`, nil when it cannot be read. A file in the script's folders ("Databases and files"), else a relative name in the game folder |
-| `require('mq/icons')` | MacroQuest's icon names (`icons.FA_LOCK`): the icon's character as text. The `FA_` ones draw in any window: Font Awesome 4.7 is merged into the UI's own face, the default font, as MacroQuest merges it into its own; the `MD_` ones too (Google's Material Icons, shipped in `fonts/` under Apache-2.0) |
+| `require('mq/icons')` (also `mq/Icons`, `mq.icons`, `mq.ICONS`, any case) | MacroQuest's icon names (`icons.FA_LOCK`): the icon's character as text. The `FA_` ones draw in any window: Font Awesome 4.7 is merged into the UI's own face, the default font, as MacroQuest merges it into its own; the `MD_` ones too (Google's Material Icons, shipped in `fonts/` under Apache-2.0). Built in: a file of that name in the script folders is not used in its place |
+| `require('mq.Set')` (also `mq.set`, `mq/Set`, `mq/set`, any case) | MacroQuest's set type: `Set.new(table)`, and on the set it makes `:add(value)`, `:remove(value)`, `:contains(value or table of values)`, `:toList()` and `:print()`. A member is a key of the set, so `set[value]` and `pairs(set)` read it too. Built in: a file of that name in the script folders is not used in its place |
 | `debug.getinfo([thread,] level \| fn [, what])`, `debug.traceback(...)` | only where code is: the `S`, `l`, `n`, `u`, `t` and `r` fields, never `f` or `L`. Source names have `\` between folders on every system, as MQ's scripts split them |
 | `mq.addon(name)` | the version of the add-on of that name (a script or a plugin) that runs now, `""` for one put in by hand, or nil (docs/addons.md "Dependencies") |
 | `print(...)`, `printf(fmt, ...)` | the chat window |
@@ -576,8 +577,11 @@ Differences from MQ:
 Not yet:
 
 - TLOs: `Ground`, `Macro` and other MQ plugins' TLOs (`Navigation` is built in: `docs/navigation.md`; `Raid`,
-  `Mercenary`, `Corpse`, `Merchant`, `DoorTarget`, `InvSlot` and `Me.AltAbility[...]` are listed in
+  `Mercenary`, `Corpse`, `Merchant`, `DoorTarget`, `InvSlot`, `Lua` and `Me.AltAbility[...]` are listed in
   docs/scripting-reference.md)
+- A TLO the client does not have reads as NULL, as MacroQuest gives it, so a script's "is this plugin's TLO there"
+  test (`if not mq.TLO.SmartLoot then`) answers as it does there. A TLO that is there stays a TLO value even when its
+  value is NULL.
 
 ### MQ commands
 

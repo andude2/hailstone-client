@@ -19,6 +19,7 @@ reads from `fonts/` at run time, each unchanged and with its licence.
 | doctest | MIT | tests only |
 | libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
+| ImAnim 1.0.0 (`third_party/imanim`, vendored from MacroQuest's `src/imgui/imanim` at github.com/macroquest/macroquest; copyright 2025 SoufianeKHIAT) | MIT (`third_party/imanim/LICENSE`) | the animation addon MacroQuest's scripts require as `require('ImAnim')`; its frame runs in `src/ui/imgui_layer.cpp`. Changed in three places, each noted in the file it is in: the profiler's clock (no Win32 call), one include path and one `AddRect` argument order (ImGui 1.92.8 swapped `thickness` and `flags`) |
 | dr_wav, dr_mp3 (github.com/mackron/dr_libs, tag wav-0.14.5) | public domain or MIT No Attribution | WAV and MP3 decoding (`src/audio/pcm.cpp`) |
 | Roboto 3.016 (github.com/googlefonts/roboto-3-classic, release v3.016, `unhinted/static/Roboto-Regular.ttf` and `Roboto-Bold.ttf`), copyright 2011 The Roboto Project Authors | SIL Open Font License 1.1 (`fonts/Roboto-OFL.txt`) | `fonts/Roboto-Regular.ttf` and `fonts/Roboto-Bold.ttf`, unchanged: MacroQuest's "RobotoRegular" fonts for plugins and scripts (`src/ui/imgui_layer.cpp`), and a face in the UI, name plate and chat tab font lists |
 | Font Awesome 4.7.0 (github.com/FortAwesome/Font-Awesome, tag v4.7.0, `fonts/fontawesome-webfont.ttf`), Font Awesome by Dave Gandy - http://fontawesome.io | SIL Open Font License 1.1 (`fonts/FontAwesome-OFL.txt`) | `fonts/fontawesome-webfont.ttf`, unchanged: icons merged into the UI's own face and the "RobotoRegular" fonts |
@@ -197,3 +198,6 @@ files in MacroQuest's repository.
   copied: MQ2AdvPath (github.com/RedGuides/MQ2AdvPath; `/afollow` and `${AdvPath}`, `src/app/navigator.cpp` and
   `src/mq/nav_commands.cpp`), MQ2MoveUtils (`/stick`, `/moveto`, `${Stick}`, `${MoveTo}`) and MQ2Exchange
   (`/exchange`, `/unequip`, `src/game/exchange.h`).
+- `src/mq/lua_mq.cpp`: `require('mq.Set')` follows MacroQuest's `src/plugins/lua/lua/mq/Set.lua` for the module's
+  name and the set's methods (`Set.new`, and `:add`, `:remove`, `:contains`, `:toList`, `:print` on the set it makes)
+  and for a member being a key of the set. The code was written for Hailstone; none is copied.
