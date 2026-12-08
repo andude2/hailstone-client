@@ -13,9 +13,9 @@ hailstone/
   shaders/                   shipped; an update replaces it
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
-  pictures/                  shipped: the default animated pictures behind the pre-game and loading screens
-                             (hailstone_01.webp, hailstone_02.webp, hailstone_03.webp), shown when neither the
-                             server nor ui/loadingbackgrounds/ (below) has any. Each launch rotates to the next
+  pictures/                  shipped: the default animated picture behind the pre-game and loading screens
+                             (hailstone_village.webp), shown when neither the server nor
+                             ui/loadingbackgrounds/ (below) has any. Each launch rotates to the next
                              picture (`ui.last_screen_picture` in hailstone.ini)
   fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
                              Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf

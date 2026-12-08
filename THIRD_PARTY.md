@@ -71,7 +71,7 @@ these is shipped, and neither are the packs they build.
 | File | Made by | Use |
 |---|---|---|
 | `icons/hailstone.png`, `icons/hailstone-crest.png` | gennro, with Google Gemini (cut out and resized for the icon) | the window and taskbar icon |
-| `pictures/hailstone_01.webp`, `pictures/hailstone_02.webp`, `pictures/hailstone_03.webp` | Hailstone project art | the default animated pictures rotating on launch behind the pre-game and loading screens |
+| `pictures/hailstone_village.webp` | Hailstone project art | the default animated picture behind the pre-game and loading screens |
 
 Both are the project's own, made for Hailstone, and ship under the repository's licence. Neither is taken from the
 original game.

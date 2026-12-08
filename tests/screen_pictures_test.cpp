@@ -296,21 +296,21 @@ TEST_CASE("Animated images: WebP decoder handles synthetic and shipped pictures"
     CHECK_FALSE(is_webp(std::as_bytes(std::span(kGif2Frames))));
     CHECK_FALSE(decode_webp(synth_bytes.first(20), &error));
 
+    // The picture Hailstone ships: one scene, cycling for as long as the screen is up.
     const auto dir = std::filesystem::path(HAILSTONE_TEST_DATA_DIR).parent_path().parent_path() / "pictures";
-    for (const char* name : {"hailstone_01.webp", "hailstone_02.webp", "hailstone_03.webp"}) {
-        const auto file = dir / name;
-        std::ifstream in(file, std::ios::binary);
-        REQUIRE_MESSAGE(in, name);
-        std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        const auto span = std::as_bytes(std::span(raw));
-        REQUIRE(is_webp(span));
-        std::string why;
-        const auto anim = decode_webp(span, &why);
-        REQUIRE_MESSAGE(anim, why);
-        CHECK(anim->width == 1024);
-        CHECK(anim->height == 576);
-        CHECK(anim->frames.size() > 1);
-        CHECK(anim->total_duration_ms() > 0);
-        CHECK(anim->frames.front().rgba.size() == 1024u * 576u * 4u);
-    }
+    const auto file = dir / "hailstone_village.webp";
+    std::ifstream in(file, std::ios::binary);
+    REQUIRE_MESSAGE(in, "hailstone_village.webp");
+    std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto span = std::as_bytes(std::span(raw));
+    REQUIRE(is_webp(span));
+    std::string why;
+    const auto anim = decode_webp(span, &why); // also proves it is inside the decoder's size limits
+    REQUIRE_MESSAGE(anim, why);
+    CHECK(anim->width == 1600);
+    CHECK(anim->height == 900);
+    CHECK(anim->loop_count == 0);
+    CHECK(anim->frames.size() == 36);
+    CHECK(anim->total_duration_ms() == 2988);
+    CHECK(anim->frames.front().rgba.size() == 1600u * 900u * 4u);
 }
