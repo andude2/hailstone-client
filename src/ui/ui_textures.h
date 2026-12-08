@@ -23,6 +23,7 @@
 
 #include "assets/texture.h"
 
+namespace hailstone::assets { struct AnimatedImage; }
 namespace hailstone { class GameDir; }
 namespace hailstone::render { class VkContext; }
 
@@ -68,9 +69,10 @@ public:
     // Any image of the game folder by its relative path (any case; the atlas pages' pictures), whatever
     // set_all_art says; null when it is missing or cannot be decoded.
     const Texture* game_file(std::string_view relative);
-    // A picture file of the disk (PNG, JPEG, BMP, TGA, DDS: the pre-game screens' pictures, app/screen_pictures.h);
-    // null when it cannot be read or decoded. A few stay loaded; older ones are let go (VkContext::retire).
-    const Texture* picture(const std::filesystem::path& file);
+    // A picture file of the disk (PNG, JPEG, BMP, TGA, DDS, WebP, GIF: the pre-game screens' pictures,
+    // ui/screen_pictures.h); null when it cannot be read or decoded. A few stay loaded; older ones are let go
+    // (VkContext::retire). Animated WebP/GIF pictures advance their displayed frame according to `time_seconds`.
+    const Texture* picture(const std::filesystem::path& file, double time_seconds = 0.0);
     // A caller-approved UI package raster, sharing the bounded art LRU. The
     // resolver owns scope checks; changed size/mtime refreshes a replaced file.
     const Texture* interface_file(const std::filesystem::path& file);
@@ -105,7 +107,9 @@ private:
     void make_room();
     // Decodes and uploads; null (with a warning naming `what`) when it cannot.
     std::unique_ptr<Entry> make(std::span<const std::byte> data, const std::string& what);
+    std::unique_ptr<Entry> make_animated(assets::AnimatedImage anim, const std::string& what);
     std::unique_ptr<Entry> upload(assets::Image rgba, const std::string& what);
+    static void advance_animation(render::VkContext& vk, Entry& e, double time_seconds);
     // Lets the entry's texture go once no frame may draw it (VkContext::retire); the Lua bindings stop drawing its
     // ID at once.
     void retire(std::unique_ptr<Entry> e);

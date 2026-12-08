@@ -18,6 +18,7 @@
 #include "assets/character.h"
 #include "assets/eqg.h"
 #include "assets/eqg_character.h"
+#include "assets/animated_image.h"
 #include "assets/gltf_mesh.h"
 #include "assets/jpeg_read.h"
 #include "assets/legacy_particles.h"
@@ -844,6 +845,66 @@ TEST_CASE("fuzz: the land's terrain cache") {
             (void)got->sample(got->delta, p);
             (void)got->sample(got->wet, p);
         }
+    });
+}
+
+TEST_CASE("fuzz: animated GIF and WebP decoders") {
+    fuzz::QuietLog quiet;
+    const Bytes gif_seed = {
+        std::byte{0x47}, std::byte{0x49}, std::byte{0x46}, std::byte{0x38}, std::byte{0x39}, std::byte{0x61},
+        std::byte{0x04}, std::byte{0x00}, std::byte{0x04}, std::byte{0x00}, std::byte{0x81}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0xc8}, std::byte{0x28}, std::byte{0x0a}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x21}, std::byte{0xff}, std::byte{0x0b}, std::byte{0x4e}, std::byte{0x45},
+        std::byte{0x54}, std::byte{0x53}, std::byte{0x43}, std::byte{0x41}, std::byte{0x50}, std::byte{0x45},
+        std::byte{0x32}, std::byte{0x2e}, std::byte{0x30}, std::byte{0x03}, std::byte{0x01}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x21}, std::byte{0xf9}, std::byte{0x04}, std::byte{0x00},
+        std::byte{0x06}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x2c}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x04}, std::byte{0x00}, std::byte{0x04},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x08}, std::byte{0x09}, std::byte{0x00}, std::byte{0x01},
+        std::byte{0x08}, std::byte{0x1c}, std::byte{0x48}, std::byte{0xb0}, std::byte{0x20}, std::byte{0x80},
+        std::byte{0x80}, std::byte{0x00}, std::byte{0x21}, std::byte{0xf9}, std::byte{0x04}, std::byte{0x01},
+        std::byte{0x0c}, std::byte{0x00}, std::byte{0x01}, std::byte{0x00}, std::byte{0x2c}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x04}, std::byte{0x00}, std::byte{0x04},
+        std::byte{0x00}, std::byte{0x81}, std::byte{0x14}, std::byte{0x78}, std::byte{0xdc}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x08}, std::byte{0x09}, std::byte{0x00}, std::byte{0x01},
+        std::byte{0x08}, std::byte{0x1c}, std::byte{0x48}, std::byte{0xb0}, std::byte{0x20}, std::byte{0x80},
+        std::byte{0x80}, std::byte{0x00}, std::byte{0x3b},
+    };
+    const Bytes webp_seed = {
+        std::byte{0x52}, std::byte{0x49}, std::byte{0x46}, std::byte{0x46}, std::byte{0x88}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x57}, std::byte{0x45}, std::byte{0x42}, std::byte{0x50},
+        std::byte{0x56}, std::byte{0x50}, std::byte{0x38}, std::byte{0x58}, std::byte{0x0a}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x03}, std::byte{0x00}, std::byte{0x00}, std::byte{0x03}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x41}, std::byte{0x4e}, std::byte{0x49}, std::byte{0x4d}, std::byte{0x06}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x02}, std::byte{0x00}, std::byte{0x41}, std::byte{0x4e}, std::byte{0x4d}, std::byte{0x46},
+        std::byte{0x2a}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x03}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x03}, std::byte{0x00}, std::byte{0x00}, std::byte{0x3c}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x02}, std::byte{0x56}, std::byte{0x50}, std::byte{0x38}, std::byte{0x4c},
+        std::byte{0x11}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x2f}, std::byte{0x03},
+        std::byte{0xc0}, std::byte{0x00}, std::byte{0x00}, std::byte{0x07}, std::byte{0x50}, std::byte{0x94},
+        std::byte{0x22}, std::byte{0x57}, std::byte{0xa1}, std::byte{0xff}, std::byte{0x81}, std::byte{0x88},
+        std::byte{0xe8}, std::byte{0x7f}, std::byte{0x00}, std::byte{0x00}, std::byte{0x41}, std::byte{0x4e},
+        std::byte{0x4d}, std::byte{0x46}, std::byte{0x2a}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x03}, std::byte{0x00}, std::byte{0x00}, std::byte{0x03}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x78}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x56}, std::byte{0x50},
+        std::byte{0x38}, std::byte{0x4c}, std::byte{0x11}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+        std::byte{0x2f}, std::byte{0x03}, std::byte{0xc0}, std::byte{0x00}, std::byte{0x00}, std::byte{0x07},
+        std::byte{0x50}, std::byte{0xbc}, std::byte{0x52}, std::byte{0x94}, std::byte{0xbb}, std::byte{0xff},
+        std::byte{0x81}, std::byte{0x88}, std::byte{0xe8}, std::byte{0x7f}, std::byte{0x00}, std::byte{0x00},
+    };
+    sweep("decode_gif", {gif_seed}, 6, 400, [](std::span<const std::byte> d) {
+        std::string err;
+        (void)decode_gif(d, &err);
+    });
+    sweep("decode_webp", {webp_seed}, 12, 400, [](std::span<const std::byte> d) {
+        std::string err;
+        (void)decode_webp(d, &err);
     });
 }
 

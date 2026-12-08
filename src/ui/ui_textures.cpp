@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -13,6 +14,7 @@
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
+#include "assets/animated_image.h"
 #include "assets/jpeg_read.h"
 #include "assets/png_read.h"
 #include "assets/texture.h"
@@ -261,9 +263,23 @@ template <typename Map> void scan_screens(const std::string& text, Map& out) {
 }
 
 struct UiTextures::Entry {
+    static constexpr std::size_t kAnimSlots = render::VkContext::kFramesInFlight + 2;
+    struct AnimSlot {
+        render::Texture texture;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    struct Animation {
+        std::array<AnimSlot, kAnimSlots> slots{};
+        assets::AnimatedImage image;
+        std::optional<double> start_time;
+        std::size_t current_frame = 0;
+        std::size_t active_slot = 0;
+    };
+
     render::Texture texture;
     VkDescriptorSet set = VK_NULL_HANDLE;
     Texture info;
+    std::unique_ptr<Animation> anim;
 };
 
 UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(vk), game_(game) {
@@ -282,6 +298,12 @@ UiTextures::~UiTextures() {
     vk_.wait_idle();
     auto destroy = [&](std::unique_ptr<Entry>& e) {
         if (!e) return;
+        if (e->anim) {
+            for (auto& s : e->anim->slots) {
+                if (s.set) ui::remove_imgui_texture(s.set);
+                s.texture.destroy(vk_.device(), vk_.allocator());
+            }
+        }
         if (e->set) ui::remove_imgui_texture(e->set);
         e->texture.destroy(vk_.device(), vk_.allocator());
     };
@@ -448,6 +470,17 @@ const UiTextures::Texture* UiTextures::load_interface_content(std::uint64_t scop
 
 void UiTextures::retire(std::unique_ptr<Entry> e) {
     if (!e) return;
+    if (e->anim) {
+        for (const auto& s : e->anim->slots)
+            if (s.set) texture_id_removed(reinterpret_cast<const void*>(s.set));
+        vk_.retire([slots = e->anim->slots, device = vk_.device(), allocator = vk_.allocator()]() mutable {
+            for (auto& s : slots) {
+                if (s.set) ui::remove_imgui_texture(s.set);
+                s.texture.destroy(device, allocator);
+            }
+        }, 1);
+        return;
+    }
     if (e->set) texture_id_removed(reinterpret_cast<const void*>(e->set));
     // A draw list of the frame being built may hold it: it goes after that frame too.
     vk_.retire([set = e->set, texture = e->texture, device = vk_.device(), allocator = vk_.allocator()]() mutable {
@@ -458,6 +491,19 @@ void UiTextures::retire(std::unique_ptr<Entry> e) {
 
 std::unique_ptr<UiTextures::Entry> UiTextures::make(std::span<const std::byte> data, const std::string& what) {
     std::string error;
+    if (assets::is_animated_format(data)) {
+        auto anim = assets::decode_animated_image(data, &error);
+        if (!anim) {
+            log::warn("ui art: {}: {}", what, error);
+            return nullptr;
+        }
+        assets::Image rgba;
+        rgba.width = anim->width;
+        rgba.height = anim->height;
+        rgba.format = assets::PixelFormat::RGBA8;
+        rgba.mips.push_back(std::move(anim->frames[0].rgba));
+        return upload(std::move(rgba), what);
+    }
     std::optional<assets::Image> image = assets::is_jpeg(data) ? assets::decode_jpeg(data, &error)
                                                                : assets::decode_texture(data, {}, &error);
     if (!image) {
@@ -465,6 +511,75 @@ std::unique_ptr<UiTextures::Entry> UiTextures::make(std::span<const std::byte> d
         return nullptr;
     }
     return upload(assets::to_rgba8(*image), what);
+}
+
+std::unique_ptr<UiTextures::Entry> UiTextures::make_animated(assets::AnimatedImage anim, const std::string& what) {
+    if (anim.frames.empty()) return nullptr;
+    if (anim.frames.size() == 1) {
+        assets::Image rgba;
+        rgba.width = anim.width;
+        rgba.height = anim.height;
+        rgba.format = assets::PixelFormat::RGBA8;
+        rgba.mips.push_back(std::move(anim.frames[0].rgba));
+        return upload(std::move(rgba), what);
+    }
+
+    auto e = std::make_unique<Entry>();
+    e->info.width = static_cast<int>(anim.width);
+    e->info.height = static_cast<int>(anim.height);
+    e->anim = std::make_unique<Entry::Animation>();
+    e->anim->image = std::move(anim);
+
+    for (auto& slot : e->anim->slots) {
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = VK_FORMAT_R8G8B8A8_UNORM;
+        info.extent = {e->anim->image.width, e->anim->image.height, 1};
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        render::vk_check(vmaCreateImage(vk_.allocator(), &info, &ai, &slot.texture.image, &slot.texture.allocation, nullptr),
+                         "create animated picture image");
+        slot.texture.view = render::create_image_view(vk_.device(), slot.texture.image, VK_FORMAT_R8G8B8A8_UNORM,
+                                                      VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        slot.texture.width = e->anim->image.width;
+        slot.texture.height = e->anim->image.height;
+        slot.set = ui::add_imgui_texture(slot.texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!slot.set) {
+            log::warn("ui art: no descriptor left for {}", what);
+            retire(std::move(e));
+            return nullptr;
+        }
+    }
+
+    render::UploadBatch batch(vk_);
+    batch.update_texture(e->anim->slots[0].texture, e->anim->image.frames[0].rgba);
+    batch.submit();
+    e->anim->active_slot = 0;
+    e->anim->current_frame = 0;
+    e->info.id = reinterpret_cast<void*>(e->anim->slots[0].set);
+    return e;
+}
+
+void UiTextures::advance_animation(render::VkContext& vk, Entry& e, double time_seconds) {
+    if (!e.anim || e.anim->image.frames.size() <= 1) return;
+    if (!e.anim->start_time) e.anim->start_time = time_seconds;
+    const double elapsed_s = std::isfinite(time_seconds) ? std::max(0.0, time_seconds - *e.anim->start_time) : 0.0;
+    const double clamped_ms = std::min(elapsed_s * 1000.0, static_cast<double>(std::numeric_limits<std::uint64_t>::max() / 2));
+    const std::size_t target = e.anim->image.frame_at(static_cast<std::uint64_t>(clamped_ms));
+    if (target == e.anim->current_frame) return;
+    const std::size_t next_slot = (e.anim->active_slot + 1) % Entry::kAnimSlots;
+    render::UploadBatch batch(vk);
+    batch.update_texture(e.anim->slots[next_slot].texture, e.anim->image.frames[target].rgba);
+    batch.submit();
+    e.anim->active_slot = next_slot;
+    e.anim->current_frame = target;
+    e.info.id = reinterpret_cast<void*>(e.anim->slots[next_slot].set);
 }
 
 std::unique_ptr<UiTextures::Entry> UiTextures::upload(assets::Image rgba, const std::string& what) {
@@ -486,9 +601,12 @@ std::unique_ptr<UiTextures::Entry> UiTextures::upload(assets::Image rgba, const 
     return e;
 }
 
-const UiTextures::Texture* UiTextures::picture(const std::filesystem::path& file) {
+const UiTextures::Texture* UiTextures::picture(const std::filesystem::path& file, double time_seconds) {
     const std::string key = file.string();
-    if (auto it = pictures_.find(key); it != pictures_.end()) return it->second ? &it->second->info : nullptr;
+    if (auto it = pictures_.find(key); it != pictures_.end()) {
+        if (it->second) advance_animation(vk_, *it->second, time_seconds);
+        return it->second ? &it->second->info : nullptr;
+    }
     // Big pictures: only the last few are kept. An old one goes once the frames that may draw it are done (retire:
     // the one being built included), without waiting for the GPU.
     constexpr std::size_t kKept = 3;
@@ -503,10 +621,21 @@ const UiTextures::Texture* UiTextures::picture(const std::filesystem::path& file
     std::ifstream in(file, std::ios::binary);
     if (in) {
         std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        e = make(std::as_bytes(std::span(bytes)), key);
+        const auto span = std::as_bytes(std::span(bytes));
+        if (assets::is_animated_format(span)) {
+            std::string error;
+            if (auto anim = assets::decode_animated_image(span, &error)) {
+                e = make_animated(std::move(*anim), key);
+            } else {
+                log::warn("ui art: {}: {}", key, error);
+            }
+        } else {
+            e = make(span, key);
+        }
     } else {
         log::warn("ui art: cannot read {}", key);
     }
+    if (e) advance_animation(vk_, *e, time_seconds);
     picture_order_.push_back(key);
     auto& slot = pictures_[key] = std::move(e);
     return slot ? &slot->info : nullptr;

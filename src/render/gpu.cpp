@@ -242,6 +242,18 @@ Texture UploadBatch::texture(const assets::Image& source, TextureUse use) {
     return t;
 }
 
+void UploadBatch::update_texture(const Texture& target, std::span<const std::byte> rgba) {
+    if (!target.image || target.width == 0 || target.height == 0) return;
+    const std::size_t expected = static_cast<std::size_t>(target.width) * static_cast<std::size_t>(target.height) * 4u;
+    if (rgba.size() != expected) return;
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {target.width, target.height, 1};
+    std::vector<VkBufferImageCopy> regions;
+    regions.push_back(region);
+    textures_.push_back({staging(rgba), target.image, std::move(regions), 1, target.width, target.height, false});
+}
+
 Texture UploadBatch::immutable_texture(const assets::Image& source, TextureUse use) {
     if (GpuSharedCache* cache = vk_.gpu_shared_cache(); cache && cache->active()) {
         auto prepared = prepare_immutable_texture_image(source, use, vk_.caps().bc_textures);
@@ -278,7 +290,7 @@ void UploadBatch::submit() {
         }
         for (auto& t : textures_) {
             image_barrier(cmd, t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
                           VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
             vkCmdCopyBufferToImage(cmd, t.staging.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(t.regions.size()), t.regions.data());

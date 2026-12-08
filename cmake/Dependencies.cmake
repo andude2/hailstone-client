@@ -175,8 +175,8 @@ FetchContent_MakeAvailable(bcdec)
 add_library(hailstone_bcdec INTERFACE)
 target_include_directories(hailstone_bcdec SYSTEM INTERFACE ${bcdec_SOURCE_DIR})
 
-# stb_image (public domain / MIT): JPEG decoding for the pre-game screens' pictures (src/assets/jpeg_read.cpp).
-# A single header: populated only, never added as a subproject.
+# stb_image (public domain / MIT): JPEG and GIF decoding for the pre-game screens' pictures (src/assets/jpeg_read.cpp,
+# src/assets/animated_image.cpp). A single header: populated only, never added as a subproject.
 FetchContent_Declare(stb
   GIT_REPOSITORY https://github.com/nothings/stb.git
   GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20
@@ -185,6 +185,26 @@ FetchContent_Declare(stb
 FetchContent_MakeAvailable(stb)
 add_library(hailstone_stb INTERFACE)
 target_include_directories(hailstone_stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
+
+# libwebp (BSD-3-Clause): static and animated WebP decoding for the pre-game and loading screen pictures
+# (src/assets/animated_image.cpp). Built static as EXCLUDE_FROM_ALL with tools and extras off.
+FetchContent_Declare(libwebp
+  GIT_REPOSITORY https://github.com/webmproject/libwebp.git
+  GIT_TAG f7710292e894c8413edaca4610d11dde843c04fd # v1.5.0
+  SOURCE_SUBDIR hailstone-not-a-subproject)
+FetchContent_MakeAvailable(libwebp)
+foreach(hailstone_webp_off BUILD_SHARED_LIBS WEBP_BUILD_ANIM_UTILS WEBP_BUILD_CWEBP WEBP_BUILD_DWEBP
+        WEBP_BUILD_GIF2WEBP WEBP_BUILD_IMG2WEBP WEBP_BUILD_VWEBP WEBP_BUILD_WEBPINFO WEBP_BUILD_LIBWEBPMUX
+        WEBP_BUILD_EXTRAS WEBP_BUILD_WEBP_JS WEBP_BUILD_FUZZTEST)
+  set(${hailstone_webp_off} OFF CACHE BOOL "" FORCE)
+endforeach()
+foreach(hailstone_webp_on WEBP_LINK_STATIC WEBP_BUILD_WEBPDEMUX WEBP_ENABLE_SIMD)
+  set(${hailstone_webp_on} ON CACHE BOOL "" FORCE)
+endforeach()
+set(hailstone_webp_policy_minimum "${CMAKE_POLICY_VERSION_MINIMUM}")
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+add_subdirectory(${libwebp_SOURCE_DIR} ${libwebp_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
+set(CMAKE_POLICY_VERSION_MINIMUM "${hailstone_webp_policy_minimum}")
 
 # cgltf (MIT): binary glTF reading for replacement models (src/assets/gltf_mesh.cpp, docs/graphics.md "Model
 # overrides"). A single header: populated only; its implementation is built here as one C file.

@@ -13,15 +13,10 @@ hailstone/
   shaders/                   shipped; an update replaces it
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
-  pictures/                  shipped: the default picture behind the pre-game and loading screens, shown when
-                             neither the server nor ui/loadingbackgrounds/ (below) has any. The shipped
-                             hailstone.jpg is drawn alive (shaders/splash.frag): its curved waterfalls rush
-                             with plunge-pool mist, chimney smoke curls north-east, twilight clouds drift,
-                             castle windows and torches flicker at independent phases, and frost motes
-                             drift across the night air - driven by the data beside it (hailstone_flow.tex,
-                             hailstone_masks.tex; tools/gen_splash_flow.py makes them from the picture). A
-                             server's or the player's own picture is shown as it is, unless it is itself a
-                             hailstone.jpg with data of its own beside it
+  pictures/                  shipped: the default animated pictures behind the pre-game and loading screens
+                             (hailstone_01.webp, hailstone_02.webp, hailstone_03.webp), shown when neither the
+                             server nor ui/loadingbackgrounds/ (below) has any. Each launch rotates to the next
+                             picture (`ui.last_screen_picture` in hailstone.ini)
   fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
                              Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf
                              (FontAwesome 4.7), each with its SIL Open Font License text, and
@@ -42,10 +37,11 @@ hailstone/
                              every character, and the window layout a character starts from (no ui.ini, so not a
                              pack: a build or update leaves it alone; ui-settings/ before 2026-11, moved here at
                              start-up by move_old_ui_settings)
-  ui/loadingbackgrounds/     the player's, made empty at start (not shipped): pictures (PNG, JPEG, BMP, TGA, DDS) for
-                             the pre-game and loading screens, used unless the server's
-                             servers/<profile>/assets/loadingbackgrounds/ has any (src/ui/screen_pictures.h); made beside
-                             the UI packs, so under HAILSTONE_DATA_DIR it stays in the install's ui/
+  ui/loadingbackgrounds/     the player's, made empty at start (not shipped): pictures (PNG, JPEG, BMP, TGA, DDS,
+                             WebP, GIF; static or animated WebP/GIF) for the pre-game and loading screens, used
+                             unless the server's servers/<profile>/assets/loadingbackgrounds/ has any
+                             (src/ui/screen_pictures.h); made beside the UI packs, so under HAILSTONE_DATA_DIR it
+                             stays in the install's ui/
   browser/                   the in-game browser's helper and CEF's files (docs/browser.md); replaced by an update
   hailstone.ini              the client's settings (core/config.h); a character in the world has its own (below)
   hailstone-windows.ini      Dear ImGui's own window positions outside the world (the login and character select

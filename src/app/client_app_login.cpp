@@ -1056,6 +1056,7 @@ void ClientApp::reload_server_files(bool at_login) {
     ui_textures_ = std::make_unique<ui::UiTextures>(vk_, game_);
     ui_textures_->set_all_art(all_art);
     ui_host_.textures = ui_textures_.get();
+    pictures_source_ = "?";
     if (audio_) {
         // The sound archives (snd*.pfs), soundassets.txt, mp3index.txt and racedata.txt are listed and read when the
         // audio system is made: a new one, with the settings the Options window left.

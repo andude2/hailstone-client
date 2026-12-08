@@ -90,7 +90,6 @@
 #include "core/server_profile.h"
 #include "core/wipe.h"
 #include "app/nameplate_layer.h"
-#include "app/splash_layer.h"
 #include "app/nameplate_input.h"
 #include "app/spawn_pick.h"
 #include "ui/texture_ids.h"
@@ -1264,14 +1263,11 @@ private:
     // The login screen's Characters list: logs in to the picked character's account (its saved password, or the
     // one typed), plays its world and enters it.
     void play_character();
-    // The picture behind the pre-game and loading screens (ui/screen_pictures.h): a new one at random on coming to
-    // the login screen, on zoning, and when the server whose pictures they are changes. Called first in draw_ui; the
+    // The picture behind the pre-game and loading screens (ui/screen_pictures.h): resolved on launch and when the
+    // server whose pictures they are changes, rotating sequentially across launches. Called first in draw_ui; the
     // picture beneath a screen is drawn last in it (draw_screen_picture_behind), after the screen's actions.
     void update_screen_picture();
     void draw_screen_picture_behind();
-    // The splash shader's draw hooks for this picture (app/splash_layer.h), when it is a splash with its
-    // animation data beside it; null: drawn as it is. splash_layer_ is made here, at its first splash.
-    const ui::SplashFx* splash_fx_for(const std::filesystem::path& picture);
     // Records the character entered in the account's SavedAccount::character and world, for the next box login and
     // the Characters list.
     void note_entered_character(const std::string& name);
@@ -1895,7 +1891,6 @@ private:
     // Declared after vk_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
-    std::unique_ptr<SplashLayer> splash_layer_;   // splash_fx_for, made at its first splash; after vk_, as plate_layer_
     ChatBubbleFeed chat_bubbles_;
     ChatBubbleRenderer chat_bubble_renderer_;
     struct ChatBubbleSight {
@@ -2059,9 +2054,7 @@ private:
     std::vector<std::filesystem::path> pictures_;
     std::string pictures_source_ = "?";
     std::filesystem::path picture_;
-    Screen picture_screen_ = Screen::InGame;
     bool picture_behind_ = false; // picture_ goes beneath this frame's screen
-    std::mt19937 picture_rng_{std::random_device{}()};
     // Before conn_: its sessions keep shared state, but the factory captures drive_client_.get().
     std::unique_ptr<DriveClient> drive_client_;
     std::unique_ptr<DriveControlClient> control_client_; // the D3 control lease, while a control view is shown

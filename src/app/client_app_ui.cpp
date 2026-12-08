@@ -72,18 +72,19 @@ void ClientApp::update_screen_picture() {
     const std::string id = screen_ == Screen::Login ? ui::selected_profile_id(login_view_) : server_profile_.id;
     const std::filesystem::path server_dir =
         id.empty() ? std::filesystem::path() : profile_assets_dir(id, login_view_.servers_dir) / ui::kPictureFolder;
-    bool pick = server_dir.string() != pictures_source_;
-    if (screen_ != picture_screen_) {
-        pick |= (screen_ == Screen::Login) || (screen_ == Screen::Loading && picture_screen_ == Screen::InGame);
-        picture_screen_ = screen_;
-    }
-    if (pick) {
-        pictures_source_ = server_dir.string();
-        pictures_ = ui::screen_pictures(platform::ui_packs_dir() / ui::kPictureFolder, server_dir, // files added since
-                                        platform::pictures_dir());
-        picture_.clear();
-        if (!pictures_.empty())
-            picture_ = pictures_[std::uniform_int_distribution<std::size_t>(0, pictures_.size() - 1)(picture_rng_)];
+    const std::string source = path_utf8(server_dir);
+    if (source != pictures_source_) {
+        pictures_source_ = source;
+        auto resolved = ui::screen_pictures(platform::ui_packs_dir() / ui::kPictureFolder, server_dir,
+                                            platform::pictures_dir());
+        if (resolved != pictures_ || picture_.empty()) {
+            pictures_ = std::move(resolved);
+            picture_ = ui::next_rotated_picture(pictures_, config_.get_string("ui.last_screen_picture"));
+            if (!picture_.empty()) {
+                config_.set("ui.last_screen_picture", path_utf8(picture_.filename()));
+                config_.save(config_path_);
+            }
+        }
     }
     loading_view_.picture = {};
     picture_behind_ = false;
@@ -93,8 +94,8 @@ void ClientApp::update_screen_picture() {
     // The loading overlay draws over the zone settling behind it; every other screen has the picture beneath it,
     // drawn last in draw_ui (draw_screen_picture_behind).
     if (screen_ == Screen::InGame || (screen_ == Screen::Loading && loading_view_.waiting)) {
-        if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
-            loading_view_.picture = {t->id, t->width, t->height, splash_fx_for(picture_)};
+        if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_, ImGui::GetTime()))
+            loading_view_.picture = {t->id, t->width, t->height};
     } else {
         picture_behind_ = true;
     }
@@ -105,16 +106,8 @@ void ClientApp::draw_screen_picture_behind() {
     // (reload_server_files), which frees the UI art the picture's texture belongs to. A draw list given the old
     // texture before then would be rendered with it freed (a crash in the Vulkan driver).
     if (!picture_behind_ || !ui_textures_) return;
-    if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
-        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(),
-                                {t->id, t->width, t->height, splash_fx_for(picture_)});
-}
-
-const ui::SplashFx* ClientApp::splash_fx_for(const std::filesystem::path& picture) {
-    const auto sidecars = ui::splash_sidecars(picture);
-    if (!sidecars) return nullptr;
-    if (!splash_layer_) splash_layer_ = std::make_unique<SplashLayer>(vk_, shader_dir_);
-    return splash_layer_->fx_for(*sidecars);
+    if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_, ImGui::GetTime()))
+        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(), {t->id, t->width, t->height});
 }
 
 bool ClientApp::update_in_game_ui(AbilityView& ability) {

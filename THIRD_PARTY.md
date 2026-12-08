@@ -24,7 +24,8 @@ reads from `fonts/` at run time, each unchanged and with its licence.
 | Font Awesome 4.7.0 (github.com/FortAwesome/Font-Awesome, tag v4.7.0, `fonts/fontawesome-webfont.ttf`), Font Awesome by Dave Gandy - http://fontawesome.io | SIL Open Font License 1.1 (`fonts/FontAwesome-OFL.txt`) | `fonts/fontawesome-webfont.ttf`, unchanged: icons merged into the UI's own face and the "RobotoRegular" fonts |
 | Material Icons (Google's material-design-icons 3.0, `iconfont/MaterialIcons-Regular.ttf`, version 1.011, 128180 bytes, sha256 b7f4a3ab562048f28dd1fa691601bc43363a61d0f876d16d8316c52e4f32d696; the file MacroQuest embeds), copyright 2015 Google, Inc. | Apache-2.0 (`fonts/MaterialIcons-Apache-2.0.txt`) | `fonts/MaterialIcons-Regular.ttf`, unchanged and separately licensed data, not compiled in: read at run time and merged into the same fonts as Font Awesome, for MacroQuest scripts' `icons.MD_*` |
 | TinySoundFont (github.com/schellingb/TinySoundFont, commit 853a0a1) | MIT | SoundFont synthesis of the XMI music (`src/audio/xmi_player.cpp`) with a General MIDI SoundFont |
-| stb_image (github.com/nothings/stb, commit 2c980bb) | public domain / MIT | JPEG pictures on the pre-game and loading screens (`src/assets/jpeg_read.cpp`) |
+| stb_image (github.com/nothings/stb, commit 2c980bb) | public domain / MIT | JPEG and animated GIF decoding for the pre-game and loading screens (`src/assets/jpeg_read.cpp`, `src/assets/animated_image.cpp`) |
+| libwebp (github.com/webmproject/libwebp, v1.5.0) | BSD-3-Clause | static and animated WebP decoding for the pre-game and loading screens (`src/assets/animated_image.cpp`) |
 | Lua 5.5.1 (`third_party/lua`; two changes, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
 | SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`) |
 | lsqlite3 0.9.6 (`third_party/lsqlite3`, from lua.sqlite.org, check-in fc2c936; changed, see note), copyright 2002-2016 Tiago Dionizio, Doug Currie | MIT | the MQ-style scripts' `require('lsqlite3')` |
@@ -69,7 +70,7 @@ these is shipped, and neither are the packs they build.
 | File | Made by | Use |
 |---|---|---|
 | `icons/hailstone.png`, `icons/hailstone-crest.png` | gennro, with Google Gemini (cut out and resized for the icon) | the window and taskbar icon |
-| `pictures/hailstone.jpg` | gennro, with Google Gemini | the default picture behind the pre-game and loading screens |
+| `pictures/hailstone_01.webp`, `pictures/hailstone_02.webp`, `pictures/hailstone_03.webp` | Hailstone project art | the default animated pictures rotating on launch behind the pre-game and loading screens |
 
 Both are the project's own, made for Hailstone, and ship under the repository's licence. Neither is taken from the
 original game.

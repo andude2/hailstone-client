@@ -58,6 +58,5 @@
 5 src/ui/dev_screens.cpp
 1 src/ui/font_faces.cpp
 4 src/ui/lua/lua_host.cpp
-1 src/ui/screen_pictures.cpp
 1 src/ui/ui_packs.cpp
 1 src/ui/ui_textures.cpp

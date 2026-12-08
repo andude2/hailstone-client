@@ -103,6 +103,8 @@ public:
     // get theirs from assets::build_color_mips, except those gpu_builds_mips() leaves to the GPU (blitted on an sRGB
     // view, the CPU chain again where the device cannot blit one: DeviceCaps::srgb_mip_blit).
     Texture texture(const assets::Image& image, TextureUse use = TextureUse::Data);
+    // Uploads new RGBA8 level-0 pixels into an existing single-level RGBA8 texture.
+    void update_texture(const Texture& target, std::span<const std::byte> rgba);
     // Only immutable assets: an available external cache can share their payload with other client processes.
     // Colour mips are finalized on the CPU before the external UNORM image is content-keyed and uploaded.
     // Mutable/UI uploads continue to use texture(). Unsupported images retain the normal private upload.

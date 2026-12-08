@@ -1,4 +1,5 @@
-// assets/jpeg_read.h and ui/screen_pictures.h: the pictures behind the pre-game and loading screens.
+// assets/jpeg_read.h, assets/animated_image.h and ui/screen_pictures.h: the pictures behind the pre-game and loading
+// screens.
 
 #include <doctest/doctest.h>
 
@@ -13,8 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "assets/animated_image.h"
 #include "assets/jpeg_read.h"
 #include "assets/png_read.h"
+#include "core/config.h"
 #include "ui/screen_pictures.h"
 
 namespace {
@@ -60,6 +63,29 @@ const std::uint8_t kJpeg[] = {
     0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
     0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf9,
     0x3e, 0x8a, 0x28, 0xaf, 0xe5, 0x73, 0xfd, 0x48, 0x3f, 0xff, 0xd9,
+};
+
+const std::uint8_t kGif2Frames[] = {
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x04, 0x00, 0x04, 0x00, 0x81, 0x00, 0x00, 0xc8, 0x28, 0x0a,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xff, 0x0b, 0x4e, 0x45, 0x54, 0x53,
+    0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x00,
+    0x06, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x00, 0x08, 0x09,
+    0x00, 0x01, 0x08, 0x1c, 0x48, 0xb0, 0x20, 0x80, 0x80, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x0c, 0x00,
+    0x01, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x81, 0x14, 0x78, 0xdc, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x09, 0x00, 0x01, 0x08, 0x1c, 0x48, 0xb0,
+    0x20, 0x80, 0x80, 0x00, 0x3b,
+};
+
+const std::uint8_t kWebp2Frames[] = {
+    0x52, 0x49, 0x46, 0x46, 0x88, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58,
+    0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x41, 0x4e,
+    0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x41, 0x4e, 0x4d, 0x46,
+    0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
+    0x3c, 0x00, 0x00, 0x02, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x03, 0xc0, 0x00,
+    0x00, 0x07, 0x50, 0x94, 0x22, 0x57, 0xa1, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00, 0x41, 0x4e,
+    0x4d, 0x46, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x78, 0x00, 0x00, 0x00, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x03,
+    0xc0, 0x00, 0x00, 0x07, 0x50, 0xbc, 0x52, 0x94, 0xbb, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
 };
 
 struct TempDir {
@@ -151,150 +177,140 @@ TEST_CASE("Screen pictures: the shipped ones show only when neither the server n
     const auto shipped = t.path / "pictures";
     const auto client = t.path / "ui" / kPictureFolder;
     const auto server = t.path / "servers" / "x" / "assets" / kPictureFolder;
-    touch(shipped / "hailstone.jpg");
+    touch(shipped / "hailstone_01.webp");
     auto list = screen_pictures(client, server, shipped);
     REQUIRE(list.size() == 1);
-    CHECK(list[0].filename() == "hailstone.jpg");
-    touch(client / "mine.png");
+    CHECK(list[0].filename() == "hailstone_01.webp");
+    touch(client / "mine.gif");
     list = screen_pictures(client, server, shipped);
     REQUIRE(list.size() == 1);
-    CHECK(list[0].filename() == "mine.png");
-    touch(server / "splash.jpeg");
+    CHECK(list[0].filename() == "mine.gif");
+    touch(server / "splash.WEBP");
     list = screen_pictures(client, server, shipped);
     REQUIRE(list.size() == 1);
-    CHECK(list[0].filename() == "splash.jpeg");
+    CHECK(list[0].filename() == "splash.WEBP");
 }
 
-TEST_CASE("Screen pictures: the shipped picture decodes") {
-    const auto file =
-        std::filesystem::path(HAILSTONE_TEST_DATA_DIR).parent_path().parent_path() / "pictures" / "hailstone.jpg";
-    std::ifstream in(file, std::ios::binary);
-    REQUIRE(in);
-    std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::vector<std::byte> data(raw.size());
-    std::memcpy(data.data(), raw.data(), raw.size());
-    std::string why;
-    auto img = hailstone::assets::decode_jpeg(data, &why);
-    REQUIRE_MESSAGE(img, why);
-    CHECK(img->width == 1024);
-    CHECK(img->height == 559);
-}
-
-TEST_CASE("Splash: only a hailstone.jpg is animated, and its data files are never listed as pictures") {
+TEST_CASE("Screen pictures: list_pictures includes WebP and GIF and next_rotated_picture cycles cleanly") {
     using namespace hailstone::ui;
-    CHECK(splash_picture_is_animated("hailstone.jpg"));
-    CHECK(splash_picture_is_animated(std::filesystem::path("pictures") / "HAILSTONE.JPG"));
-    CHECK_FALSE(splash_picture_is_animated("hailstone.png"));
-    CHECK_FALSE(splash_picture_is_animated("mine.jpg"));
-    CHECK_FALSE(splash_picture_is_animated(""));
-    CHECK_FALSE(ScreenPicture{}.splash); // drawn as it is unless the app hands it the shader's hooks
-
-    const auto side = splash_sidecars(std::filesystem::path("pictures") / "hailstone.jpg");
-    REQUIRE(side);
-    CHECK(side->flow == std::filesystem::path("pictures") / "hailstone_flow.tex");
-    CHECK(side->masks == std::filesystem::path("pictures") / "hailstone_masks.tex");
-    CHECK_FALSE(splash_sidecars("mine.jpg"));
-
     TempDir t;
-    const auto shipped = t.path / "pictures";
-    touch(shipped / "hailstone.jpg");
-    touch(shipped / "hailstone_flow.tex"); // the animation data, beside the picture it belongs to
-    touch(shipped / "hailstone_masks.tex");
-    const auto list = screen_pictures({}, {}, shipped);
-    REQUIRE(list.size() == 1); // only the picture, never its data
-    CHECK(list[0].filename() == "hailstone.jpg");
+    const auto dir = t.path / "pictures";
+    touch(dir / "hailstone_03.webp");
+    touch(dir / "hailstone_01.WEBP");
+    touch(dir / "hailstone_02.gif");
+    touch(dir / "notes.txt");
+    const auto list = list_pictures(dir);
+    REQUIRE(list.size() == 3);
+    CHECK(list[0].filename() == "hailstone_01.WEBP");
+    CHECK(list[1].filename() == "hailstone_02.gif");
+    CHECK(list[2].filename() == "hailstone_03.webp");
+
+    CHECK(next_rotated_picture({}, "hailstone_01.webp").empty());
+    CHECK(next_rotated_picture({list[0]}, "hailstone_01.webp") == list[0]);
+    CHECK(next_rotated_picture(list, "") == list[0]);
+    CHECK(next_rotated_picture(list, "missing.webp") == list[0]);
+    CHECK(next_rotated_picture(list, "hailstone_01.webp") == list[1]);
+    CHECK(next_rotated_picture(list, "HAILSTONE_02.GIF") == list[2]);
+    CHECK(next_rotated_picture(list, "hailstone_03.webp") == list[0]);
+    CHECK(hailstone::Config::is_shared_key("ui.last_screen_picture"));
 }
 
-TEST_CASE("Splash: the phase loops and wraps") {
-    using namespace hailstone::ui;
-    CHECK(splash_phase(0.0) == doctest::Approx(0.0f));
-    CHECK(splash_phase(kSplashLoopSeconds) == doctest::Approx(0.0f));
-    CHECK(splash_phase(kSplashLoopSeconds * 0.5) == doctest::Approx(0.5f));
-    CHECK(splash_phase(kSplashLoopSeconds * 2.25) == doctest::Approx(0.25f));
-    CHECK(splash_phase(-kSplashLoopSeconds * 0.25) == doctest::Approx(0.75f));
-    for (const double t : {-100.0, -0.5, 0.0, 3.7, 1000.0}) {
-        CHECK(splash_phase(t) >= 0.0f);
-        CHECK(splash_phase(t) < 1.0f);
-        CHECK(splash_phase(t + kSplashLoopSeconds) == doctest::Approx(splash_phase(t)));
-    }
+TEST_CASE("Animated images: frame timing wraps and respects finite loop counts") {
+    using namespace hailstone::assets;
+    AnimatedImage empty;
+    CHECK(empty.total_duration_ms() == 0);
+    CHECK(empty.frame_at(500) == 0);
+
+    AnimatedImage single;
+    single.frames.push_back({{}, 100});
+    CHECK(single.frame_at(999) == 0);
+
+    AnimatedImage inf;
+    inf.loop_count = 0;
+    inf.frames = {{{}, 60}, {{}, 120}, {{}, 20}};
+    CHECK(inf.total_duration_ms() == 200);
+    CHECK(inf.frame_at(0) == 0);
+    CHECK(inf.frame_at(59) == 0);
+    CHECK(inf.frame_at(60) == 1);
+    CHECK(inf.frame_at(179) == 1);
+    CHECK(inf.frame_at(180) == 2);
+    CHECK(inf.frame_at(200) == 0);
+    CHECK(inf.frame_at(265) == 1);
+
+    AnimatedImage once = inf;
+    once.loop_count = 2;
+    CHECK(once.frame_at(265) == 1);
+    CHECK(once.frame_at(400) == 2);
+    CHECK(once.frame_at(99999) == 2);
 }
 
-TEST_CASE("Splash: the shipped animation data decodes and lines up with the picture") {
-    using namespace hailstone::ui;
+TEST_CASE("Animated images: GIF decoder handles multi-frame animations and rejects bad inputs") {
+    using namespace hailstone::assets;
+    const auto bytes = std::as_bytes(std::span(kGif2Frames));
+    REQUIRE(is_gif(bytes));
+    REQUIRE(is_animated_format(bytes));
+    std::string error;
+    const auto img = decode_gif(bytes, &error);
+    REQUIRE_MESSAGE(img, error);
+    CHECK(img->width == 4);
+    CHECK(img->height == 4);
+    CHECK(img->loop_count == 0);
+    REQUIRE(img->frames.size() == 2);
+    CHECK(img->frames[0].delay_ms == 60);
+    CHECK(img->frames[1].delay_ms == 120);
+    REQUIRE(img->frames[0].rgba.size() == 4u * 4u * 4u);
+    REQUIRE(img->frames[1].rgba.size() == 4u * 4u * 4u);
+    CHECK(std::to_integer<int>(img->frames[0].rgba[0]) == 200);
+    CHECK(std::to_integer<int>(img->frames[0].rgba[1]) == 40);
+    CHECK(std::to_integer<int>(img->frames[0].rgba[2]) == 10);
+    CHECK(std::to_integer<int>(img->frames[1].rgba[0]) == 20);
+    CHECK(std::to_integer<int>(img->frames[1].rgba[1]) == 120);
+    CHECK(std::to_integer<int>(img->frames[1].rgba[2]) == 220);
+
+    CHECK_FALSE(is_gif(std::as_bytes(std::span(kWebp2Frames))));
+    CHECK_FALSE(decode_gif(bytes.first(10), &error));
+
+    std::vector<std::byte> huge(bytes.begin(), bytes.end());
+    huge[6] = std::byte{0xff};
+    huge[7] = std::byte{0x7f}; // 32767 width
+    CHECK_FALSE(decode_gif(huge, &error));
+}
+
+TEST_CASE("Animated images: WebP decoder handles synthetic and shipped pictures") {
+    using namespace hailstone::assets;
+    const auto synth_bytes = std::as_bytes(std::span(kWebp2Frames));
+    REQUIRE(is_webp(synth_bytes));
+    REQUIRE(is_animated_format(synth_bytes));
+    std::string error;
+    const auto synth = decode_webp(synth_bytes, &error);
+    REQUIRE_MESSAGE(synth, error);
+    CHECK(synth->width == 4);
+    CHECK(synth->height == 4);
+    CHECK(synth->loop_count == 2);
+    REQUIRE(synth->frames.size() == 2);
+    CHECK(synth->frames[0].delay_ms == 60);
+    CHECK(synth->frames[1].delay_ms == 120);
+    CHECK(std::to_integer<int>(synth->frames[0].rgba[0]) == 200);
+    CHECK(std::to_integer<int>(synth->frames[1].rgba[2]) == 220);
+
+    CHECK_FALSE(is_webp(std::as_bytes(std::span(kGif2Frames))));
+    CHECK_FALSE(decode_webp(synth_bytes.first(20), &error));
+
     const auto dir = std::filesystem::path(HAILSTONE_TEST_DATA_DIR).parent_path().parent_path() / "pictures";
-    const auto side = splash_sidecars(dir / "hailstone.jpg");
-    REQUIRE(side);
-    auto load = [&](const std::filesystem::path& file) {
+    for (const char* name : {"hailstone_01.webp", "hailstone_02.webp", "hailstone_03.webp"}) {
+        const auto file = dir / name;
         std::ifstream in(file, std::ios::binary);
-        REQUIRE_MESSAGE(in, file.string());
+        REQUIRE_MESSAGE(in, name);
         std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto span = std::as_bytes(std::span(raw));
+        REQUIRE(is_webp(span));
         std::string why;
-        auto image = hailstone::assets::decode_png(std::as_bytes(std::span(raw)), &why);
-        REQUIRE_MESSAGE(image, why);
-        return image;
-    };
-    const auto flow = load(side->flow);
-    const auto masks = load(side->masks);
-    for (const auto& image : {flow, masks}) {
-        REQUIRE(image);
-        CHECK(image->width == 1024); // the picture's own size: the shader samples both at the same uv
-        CHECK(image->height == 559);
-        REQUIRE(image->mips.size() == 1);
-        REQUIRE(image->mips[0].size() == 1024u * 559u * 4u);
+        const auto anim = decode_webp(span, &why);
+        REQUIRE_MESSAGE(anim, why);
+        CHECK(anim->width == 1024);
+        CHECK(anim->height == 576);
+        CHECK(anim->frames.size() > 1);
+        CHECK(anim->total_duration_ms() > 0);
+        CHECK(anim->frames.front().rgba.size() == 1024u * 576u * 4u);
     }
-    auto channel = [](const hailstone::assets::Image& image, double u, double v, int c) {
-        const auto x = static_cast<std::size_t>(u * static_cast<double>(image.width));
-        const auto y = static_cast<std::size_t>(v * static_cast<double>(image.height));
-        return std::to_integer<int>(image.mips[0][(y * image.width + x) * 4 + static_cast<std::size_t>(c)]);
-    };
-    // Static landmarks never move: exact neutral flow (128, 128) and no water at the logo, right snow peak,
-    // large moon, or upper-center mountainside above the castle.
-    CHECK(channel(*flow, 0.51, 0.08, 0) == 128);
-    CHECK(channel(*flow, 0.51, 0.08, 1) == 128);
-    CHECK(channel(*flow, 0.51, 0.08, 2) == 0);
-    CHECK(channel(*flow, 0.75, 0.08, 0) == 128);
-    CHECK(channel(*flow, 0.75, 0.08, 1) == 128);
-    CHECK(channel(*flow, 0.33, 0.165, 0) == 128);
-    CHECK(channel(*flow, 0.33, 0.165, 1) == 128);
-    CHECK(channel(*flow, 0.612, 0.280, 0) == 128);
-    CHECK(channel(*flow, 0.612, 0.280, 1) == 128);
-    CHECK(channel(*flow, 0.612, 0.280, 2) == 0);
-
-    // The main waterfall flows down while the splitting boulder inside it stays masked out.
-    CHECK(channel(*flow, 0.41, 0.85, 1) > 140);
-    CHECK(channel(*flow, 0.41, 0.85, 2) > 200);
-    CHECK(channel(*flow, 0.406, 0.778, 2) < 80);
-
-    // The background castle waterfall flows down and the right waterfall flows diagonally down-left.
-    CHECK(channel(*flow, 0.562, 0.420, 1) > 136);
-    CHECK(channel(*flow, 0.562, 0.420, 2) > 120);
-    CHECK(channel(*flow, 0.800, 0.630, 0) < 126);
-    CHECK(channel(*flow, 0.800, 0.630, 1) > 134);
-    CHECK(channel(*flow, 0.800, 0.630, 2) > 120);
-
-    // All three chimney smoke plumes flow north-east (x > 128, y < 128) with smoke mask active.
-    for (const auto& [su, sv] : std::array<std::pair<double, double>, 3>{
-             {{0.265, 0.330}, {0.845, 0.180}, {0.915, 0.345}}}) {
-        CHECK(channel(*flow, su, sv, 0) > 130);
-        CHECK(channel(*flow, su, sv, 1) < 126);
-        CHECK(channel(*flow, su, sv, 3) > 100);
-    }
-
-    // Castle windows get a calm cluster phase in [12, 145], propagated into their surrounding glow;
-    // lower-right open torches get a lively torch phase (> 155).
-    const int arch_phase = channel(*masks, 0.640, 0.451, 3);
-    CHECK(channel(*masks, 0.640, 0.451, 0) > 200);
-    CHECK(arch_phase >= 12);
-    CHECK(arch_phase <= 145);
-    CHECK(channel(*masks, 0.618, 0.451, 0) == 0);
-    CHECK(channel(*masks, 0.618, 0.451, 1) > 20);
-    CHECK(channel(*masks, 0.618, 0.451, 3) == arch_phase);
-    for (const auto& [wu, wv] : std::array<std::pair<double, double>, 3>{
-             {{0.712, 0.515}, {0.814, 0.350}, {0.722, 0.185}}}) {
-        CHECK(channel(*masks, wu, wv, 0) > 150);
-        CHECK(channel(*masks, wu, wv, 3) >= 12);
-        CHECK(channel(*masks, wu, wv, 3) <= 145);
-    }
-    CHECK(channel(*masks, 0.788, 0.822, 0) > 120);
-    CHECK(channel(*masks, 0.788, 0.822, 3) > 155);
 }

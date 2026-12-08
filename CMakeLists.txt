@@ -460,6 +460,7 @@ add_library(hailstone_engine STATIC
   src/assets/texture.cpp
   src/assets/png_read.cpp
   src/assets/jpeg_read.cpp
+  src/assets/animated_image.cpp
   src/assets/texture_overrides.cpp
   src/assets/gltf_mesh.cpp
   src/assets/ground_refine.cpp
@@ -484,7 +485,6 @@ add_library(hailstone_engine STATIC
   src/render/vk_context.cpp
   src/app/plate_test.cpp
   src/app/nameplate_layer.cpp
-  src/app/splash_layer.cpp
   src/app/nameplate_canvas_context.cpp
   src/app/nameplate_canvas_painter.cpp
   src/app/nameplate_input.cpp
@@ -875,7 +875,7 @@ if(HAILSTONE_CLANG_TIDY)
   set_target_properties(hailstone_engine PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
 endif()
 target_compile_definitions(hailstone_engine PUBLIC VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
-target_link_libraries(hailstone_engine PUBLIC imgui hailstone_audio_headers hailstone_bcdec hailstone_stb hailstone_cgltf hailstone_recast hailstone_monocypher)
+target_link_libraries(hailstone_engine PUBLIC imgui hailstone_audio_headers hailstone_bcdec hailstone_stb hailstone_cgltf hailstone_recast hailstone_monocypher webpdemux)
 # The updater (app/updater.h, docs/updater.md): the address of the release feed's manifest, and the release key's
 # public half (64 hex digits) its signature is checked with: update-key.pub at the top of the tree, or this option.
 # Without a key the build has no updates.
@@ -989,8 +989,6 @@ hailstone_add_shaders(hailstone_shaders
   shaders/ao.frag
   shaders/plate_depth.vert
   shaders/plate_depth.frag
-  shaders/splash.vert
-  shaders/splash.frag
   shaders/bloom_down.frag
   shaders/bloom_up.frag
   shaders/fsr_easu.frag
