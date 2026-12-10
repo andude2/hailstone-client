@@ -25,8 +25,8 @@
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
- * ABI 6 appends the headless loot, inventory, task and spell-icon calls after upstream ABI 4.
- * Rebuild plugins built with the old headless ABI 5, which used some of the same offsets.
+ * ABI 7 is upstream ABI 4 (with register_class last) followed by the headless loot, inventory, task and
+ * spell-icon calls. Rebuild plugins built with the old headless ABI 5 or 6, whose offsets differ.
  * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
@@ -56,7 +56,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 6
+#define HAILSTONE_PLUGIN_ABI 7
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)

@@ -4149,6 +4149,12 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         platform::unload_library(p.lib);
         return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 6 SDK", name));
     }
+    if (got == 6) {
+        // The merged table puts upstream's register_class ahead of the ABI 6 calls, so every ABI 6 offset
+        // after request_ui_refresh moved by one slot; an old ABI 6 plugin would call the wrong host functions.
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 7 SDK", name));
+    }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
         return refuse(std::format("{} was built for plugin ABI {}, this client has {}", name, got, HAILSTONE_PLUGIN_ABI));

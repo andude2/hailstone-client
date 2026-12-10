@@ -1415,9 +1415,10 @@ Several plugins may extend the client at once: they are asked in load order and 
 
 - Upstream plugins built for ABIs 1 through 4 still load. ABI 4 moved the client to Dear ImGui 1.93.0:
   ABI 3 and earlier plugins have no `OnUpdateImGui`, `imgui_context` or `web_view`.
-- This SDK reports ABI 6. The headless loot, inventory and task calls follow upstream's ABI 4 table, which
-  ends with `frame_section`. Rebuild local plugins compiled for the old headless ABI 5. The client rejects
-  those binaries because some offsets overlap upstream's ABI 4 additions.
+- This SDK reports ABI 7. The headless loot, inventory and task calls follow upstream's ABI 4 table, which
+  ends with `register_class`. Rebuild local plugins compiled for the old headless ABI 5 or 6. The client rejects
+  those binaries because some offsets overlap upstream's ABI 4 additions, and every ABI 6 offset after
+  `request_ui_refresh` moved by one slot when `register_class` took the slot ahead of them.
 - Calls added since keep the ABI they were added in: test `HAILSTONE_HOST_HAS(host, open_bank)` before such a call,
   since an older client has a shorter table. `use_ability`, `ability_state`, `get_ability_data_bulk` and the other
   calls under "added later in ABI 3" in `sdk/hailstone_plugin.h` are ABI 3; "Added in ABI 6" marks this branch's

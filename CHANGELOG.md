@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Compiled plugins built with the old headless SDK ABI 6 no longer load: upstream's `register_class` takes a table slot ahead of the ABI 6 calls, so their host-call offsets shifted by one. The merged SDK is ABI 7; rebuild local plugins against it (the client says so in the log instead of calling the wrong host functions).
 - Fixed: a client started minimised (a box set's background windows) or minimised while the GPU device was being made again could fail to start, or crash in the graphics driver: it asked for a swapchain of size 0. It now makes one when the window is shown.
 - Fixed: an upscaler add-on whose Vulkan features the driver refuses no longer stops the client from starting; it starts again with its own upscaler and says why in the log.
 - Characters and placed objects with cut-out textures (fences, plants, skeletons) under MSAA now take their edge coverage from the shader, as zones do, instead of the GPU's alpha-to-coverage, which lost geometry on some Radeon cards.
