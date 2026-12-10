@@ -6,6 +6,9 @@ archives of freely licensed models made with any MPQ tool. Hailstone ships no mo
 writes there. Like the glTF model overrides ([graphics.md](graphics.md) "Model overrides"), this changes the look
 only: collision, picking and every game rule keep the zone's own meshes.
 
+A walkthrough for pack authors, by setup and with examples of each tool, file and `/debug_m2_*` command, is
+[m2-guide.md](m2-guide.md); this page is the reference behind it.
+
 Here the **reference client** is the game client the M2, MPQ, BLP and DBC formats were made for, whose reconstruction
 the rules are checked against (reference only, no code copied), and a **reference data folder** is its data folder.
 
@@ -18,6 +21,7 @@ It is built in unless CMake is given `-DHAILSTONE_M2=OFF`. It needs bzip2, which
 | MPQ archives: reading, and a folder's search order | done |
 | BLP textures ([formats/blp.md](formats/blp.md)), decoded wherever a texture is | done |
 | Static M2 models ([formats/m2.md](formats/m2.md)), versions 264 and 272: in place of zone objects, and added | done |
+| The chunked kind (MD21, versions 272 and 274) and the files it names by number ("Chunked models") | started: models, skins, textures, `.anim` files, shared skeletons; not bone files or a listfile |
 | Item models: weapons and shields in hand, on the ground and in the item preview, by Item.dbc id or by model, and their glows and own moving parts in hand ("Item models") | done |
 | M2 animation: sequences, bones and their tracks read and sampled, a model posed ([formats/m2.md](formats/m2.md) "Animation"); not yet drawn | done |
 | M2 particle emitters and ribbons read and run over time ([formats/m2.md](formats/m2.md) "Particles") | done |
@@ -46,12 +50,24 @@ mpq_locale = enUS               # optional: the locale folder to search; not giv
 item_scale = 2                  # optional: every item model drawn as an M2 this many times its size, times its
                                 # own block's scale (not the game's own models a block only puts glows on);
                                 # not given: 2
+spell_scale = 10                # optional: every spell look's models drawn this many times their size, times
+                                # the stage's and each model's own scale; not given: 10
+casc = D:\Games\World of Warcraft   # optional: a local CASC install searched after the archives ("A CASC
+                                # install" below); absolute, or relative to the pack's folder
+casc_product = wow              # optional: which of the install's products (wow, wow_classic ...); not given:
+                                # the first its .build.info lists
 ```
 
 The archive folder's weapons and shields are about half the size EQ's hands need (seen by eye on every item tried), so
 an item drawn as an M2 is made twice its size (`kM2ItemToEqScale`) before its block's own `scale`, which fine-tunes
 one; `item_scale` changes that for a pack whose M2s are of another size (1: as stored). The factor is not measured
 against EQ's own items yet (docs/unknowns.md "M2 item sizes").
+
+A spell look's models are the same: the archive folder's are about a tenth of the size EQ's spawns need (seen by eye
+on the looks tried), so every model of a look, at every stage, is drawn ten times its size (`kM2SpellToEqScale`), and
+its place from its point (a kit's extra model's offset) ten times as far, before the stage's `<stage>_scale` and the
+model's own scale. `spell_scale` changes the 10 for the pack (1: as stored). A stage's own `<stage>_offset` is in
+EQ's units already and is not scaled. Not measured either (docs/unknowns.md "M2 spell sizes").
 
 A pack without the file, or without `mpq`, reads no archives: its models come from loose files in `m2/` and
 `models/<zone>/` alone. The file is read each time the pack is set, with the pack's other files. Naming it opens
@@ -61,6 +77,108 @@ keep the archives at the same place relative to the pack.
 
 `assets.mpq` and `assets.mpq_locale` in `hailstone.ini`, where the folder was named before, are no longer read; the
 log says so once when they are still set.
+
+### A CASC install
+
+The newer clients keep their files in a CASC storage, not MPQ archives. `casc` names a local install of one (the
+folder holding `.build.info`), read through CascLib (THIRD_PARTY.md), as one more source after the archive folder:
+
+- The archives come first, in their usual order, so a pack's own or patched files still win, and a delete marker
+  still hides a file. Only a name no archive has goes to the install.
+- A name of a file by number (`fileid\4036647.m2`, or any name whose file name is a number, "Chunked models"
+  below) is read from the install by that number (its FileDataID). The skins, textures, `.anim` and `.skel` files a
+  chunked model names are found the same way, so a modified client's tables naming its creatures
+  `retail\centaur\4036647.m2` draw them from the install. Another name is found by the hash of its name, which the
+  install keeps for its older files only.
+- The files are of `mpq_locale`'s language (enUS when not given). `mpq` may be left out: the install alone is then
+  searched, and the creature, item and spell rows come from the install's own tables ("The install's own tables"
+  below).
+- Read-only and local only: nothing is written into the install, and nothing is downloaded. A file the install does
+  not hold locally is missing; one encrypted with a key CascLib does not know is refused, and the log says so.
+- An install that does not open is logged and left out; the archives read as before.
+
+The tools take it too: `mpqdump`, `m2races`, `m2items` and `m2spells` take `--casc <install>` (and `--casc-product
+<name>`), and `mpqdump --casc <install> - model fileid\4036647.m2` reads from the install alone. `m2races --listfile`
+lists a folder's skin files the install holds as well as those of the archives.
+
+#### The install's own tables
+
+When the archive folder has no DBC table of a kind, the install's DB2 tables are read instead
+([formats/dbc.md](formats/dbc.md) "DB2 tables (WDC5)"), their columns named by WoWDBDefs' definitions, shipped in
+`m2/db2/dbdef/` beside the binary (CC BY-SA 4.0, read at run time; THIRD_PARTY.md). A newer build whose layouts the
+shipped files lack is named in the log ("a newer build than the definitions"); the tools take `--dbdef <folder>` for a
+newer WoWDBDefs `definitions` folder. An archive folder's DBC tables always win: the two are not mixed, as their row
+numbers are not the same.
+
+- **Creatures** (no `CreatureDisplayInfo.dbc` or `CreatureModelData.dbc`): a row's model and its skins by number
+  (`TextureVariationFileDataID`: `fileid\4036659.blp`), so retail rows name the skins a player race's own rows leave
+  out; its scale (the row's times the model's); its sounds (CreatureSoundData, SoundKitEntry's Ogg files by
+  number). Not its geosets (docs/unknowns.md). Its AnimationData gives ids and fallbacks but no names, and EQ's
+  animations are found by name, so the pack's `eq_race_model_mappings.txt` gives them by id ("Animation mappings").
+- **Items** (no `Item.dbc` or `ItemDisplayInfo.dbc`): an item's default appearance (ItemModifiedAppearance's
+  modifier 0, else the first by order), its display's first model and texture by number (ModelFileData,
+  TextureFileData), and its glows (ItemVisuals' models).
+- **Spells** (no `SpellVisual.dbc`): a spell's name and look (SpellName, SpellXSpellVisual's row of difficulty 0),
+  a look's precast, cast, impact, state and channel kits (SpellVisualEvent's start events 1, 3, 6, 7 and 11, found
+  by matching the 3.3.5 tables' slots, docs/unknowns.md), each kit's models (SpellVisualKitModelAttach,
+  SpellVisualEffectName) and its missile's model (SpellVisualMissile). Not yet its other events, nor its sounds
+  (SoundKit; the client plays Ogg files, but a look's sound kits are not read yet).
+
+`m2races`, `m2items` and `m2spells` with `--casc <install> -` list the install's own rows: a retail install's 121,990
+creature rows (9,508 models), 31,647 held items and 65,937 spell looks.
+
+### A pack's cache
+
+`m2cache` writes one MPQ holding only what a texture pack uses, so its author can play from it without the archive
+folder or the CASC install (128 GB for retail). For the author's own use: the files are the game's, and a cache is
+never shipped or committed.
+
+```
+m2cache [--dbdef FOLDER] PACK OUT.MPQ
+```
+
+It reads the pack's `m2/assets.txt` (its `mpq`, `mpq_locale`, `casc` and `casc_product`) and the tables as the client
+does (DBC, else the install's DB2), then:
+
+- **What the pack uses:** `eq_race_model_overrides.txt` (each `creaturedisplay` and `texture<n>` row, the row's model
+  and skins, with `sounds = creature` its creature sounds, the block's `skin1` to `skin3` and sound files), `eq_item_model_overrides.txt` (each `itemdbc` row's look and
+  `item_visuals.txt`'s for it, the block's own models, textures and glows), `eqspell_overrides.txt` (each look and
+  Spell row a block or stage names, `spell_visuals.txt`'s look for it, the block's look keys, a stage's own model),
+  and every `.m2ref` under `m2/` and `models/`.
+- **Each model with what it reads:** the skin the client takes (the first that reads), its named textures, its
+  `.anim` files, its shared skeletons and their parents, its particles' models.
+- **Each file under the name the client asks for:** a path as a path (`Creature\Wolf\Wolf.m2`), a number as its
+  `fileid\<number>.<extension>` name. A creature row's skins are kept in its model's folder by their names, and an
+  item's model and texture in its kind's folder (`Item\ObjectComponents\Weapon\` or `Shield\`), with a model's
+  skins and `.anim` files under names made from that, as the made tables name them.
+- **The tables, made anew:** CreatureDisplayInfo, CreatureModelData, CreatureSoundData, Item, ItemDisplayInfo,
+  ItemVisuals, ItemVisualEffects, Spell, SpellVisual, SpellVisualKit, SpellVisualEffectName,
+  SpellVisualKitModelAttach and SoundEntries in the reference client's DBC layout, with only the rows used and only the fields Hailstone reads, so
+  they give the same looks whether the rows were DBC or DB2 ones; AnimationData whole, as the archive folder has it.
+- **Files the pack has itself** (a block's model or texture in `m2/`) are not copied.
+
+It prints what it kept and each file not found, with the block that wanted it. Then keep `OUT.MPQ` as the only
+archive of a folder, point `m2/assets.txt`'s `mpq` at that folder and drop `casc`. Nothing is written into the
+archive folder, the install or the pack; a run with `OUT.MPQ` inside either of the first two is refused.
+
+### Chunked models
+
+Newer models are of the chunked kind (versions 272 and 274, [formats/m2.md](formats/m2.md) "Chunked"). They name
+their skins, textures and `.anim` files by number, not by the model's name. Hailstone gives such a file the name
+`fileid\<number>.<extension>`:
+
+- In the archive folder, that is the file its archives list as that number, with any extension, in any folder (an
+  archive of files saved by number, `<folder>\775194.bin`). A model there can be named the same way:
+  `m2model = fileid\916541.m2`, or `model = fileid\916541.m2` in an `.m2ref`. Any other name the archives lack
+  whose file name is a number is found the same way, so an archive folder whose own tables name its creatures
+  `retail\ethereal\5926159.m2` gives those creatures to `creaturedisplay` and `/debug_m2_creature_change`.
+- In `m2/` or a zone's folder, it is a file named `<number>.<extension>` (`775194.blp`). A loose chunked model's skin
+  is also found as `<name>00.skin`, as folders of such models name them.
+
+A model on a shared skeleton (`.skel`, a player race's) takes its bones, sequences and attachments from it, and from
+its parent skeleton (docs/formats/m2.md "Shared skeletons"), when it is a creature (`creaturedisplay`) or a spell
+effect's model; `mpqdump model` names the skeletons read. Not yet: a texture a loose folder names by its path, not
+its number, is not found (no listfile is read).
 
 ## Models in zones
 
@@ -230,10 +348,16 @@ effect0_m2model = Spells\Example_Glow.m2
   the item is; the layers over another too, the item's own (replaceable) texture's included; an add with alpha
   (blend 4) scaled by it; a texture that wraps repeats. A batch on the environment map is not drawn yet. Without
   it (`own_effects = no`, and on the ground) it is drawn still, without its layers.
-- **Its posed parts** play on the hand as an effect, placed and turned exactly as the item: the M2's particle
-  emitters and ribbons (such as the streaks off a sword's lightning), and the batches that hang from a bone that moves (a billboard, which turns to the camera, or one with
-  more than one key), which the still mesh, drawn unposed, leaves out. A batch on the item's own texture stays in
-  the still mesh. Bones that move the item's mesh itself wait for posed M2s in the character renderer.
+- **Its moving parts** (spinning rings, bobbing gems, a glow card that turns to the camera) are posed in the
+  character renderer with the character holding it, lit and shadowed as the rest of it is: the item's own bones join
+  the character's as extra bones hanging from the hand (`assets::ItemBones`, `CharacterMesh::PosedBones`), posed each
+  frame on the scene clock with its first sequence looping and its global sequences on theirs, billboards facing the
+  camera. An item every part of which moves draws whole, as any other (before, it was not drawn at all: 116 of the
+  reference data folder's 1,486 weapons and shields). On the ground and in the item preview it is drawn at rest.
+  Past 256 bones, or the palette's 65,536 entries, it is held still. A first sequence kept in an `.anim` file is not
+  read: those parts stand at rest.
+- **Its particles and ribbons** (such as the streaks off a sword's lightning) play on the hand as an effect, placed
+  and turned exactly as the item.
 - **Textures** are read as a zone's are: the archive folder, else a file of that name in `m2/`.
 
 ### `m2/item_visuals.txt` and m2items
@@ -289,8 +413,9 @@ races dressed in armour), is [research/m2-characters.md](research/m2-characters.
 creaturedisplay = 165         # CreatureDisplayInfo row: model, skins, geosets, scale (race_visuals.txt lists them)
 texture1 = 161                # EQ body texture 1's look (texture0 to texture254), in place of creaturedisplay's
 scale = 1.0                   # over EQ's own size for the spawn (default 1)
+skin1 = Creature\Wolf\WolfSkinGrey.blp  # a file for its skin 1, 2 or 3 in place of the row's (skin1 to skin3)
 STDA = ReadyUnarmed           # which animation plays for an EQ animation: its tag or classic code (C05, P01 ...),
-C05 = Attack1H 1              #   an AnimationData name, and which of its variations (default 0)
+C05 = Attack1H 1              #   an AnimationData name (or id: STND = 0), and which of its variations (default 0)
 grip = 0 90 0                 # how EQ's items sit in its hands: turn, tilt, roll (degrees) [x y z] (below)
 grip_shield = 0 0 0 0 0.2 0   #   grip_right, grip_left, grip_shield: one point; grip: all three
 
@@ -305,6 +430,11 @@ creaturedisplay = 1234
   model's own folder, in replaceable texture 11, 12 or 13. `ApplyMonsterGeosets` @0x004E7790: four bits a geoset
   group, 100s to 800s; a group's bits not 0 show that variant of it alone. The rest of the model draws as a held
   item's does (its batches' colour, transparency and texture motion, their layers).
+- **Skins of the block's own.** `skin1` to `skin3` name the files for replaceable textures 11 to 13, in place of the
+  row's, as written (a path, or `fileid\<n>.blp`). A row whose skins its own client composes at run time, such as a
+  newer player race's (a modified client's centaur and ethereal rows), names none: every part needing one is left
+  out, and a model all of whose parts need one is not drawn ("nothing of it is drawn"). Hailstone's own, not the
+  reference client's.
 - **Parts seen only in another animation.** The reference client animates a batch's colour, alpha (its colour alpha
   times its transparency weight) and texture motion on the sequence the model plays (`CM2Model::AnimateMT`
   @0x0082F0F0) and skips, each frame, a batch whose alpha is under 0.0001 (`CM2Scene::Animate` @0x00821A20). A
@@ -409,12 +539,91 @@ creaturedisplay = 1234
 | Socials | EmoteBow, EmoteSalute, EmoteWave, EmoteYes, EmoteApplaud, EmotePoint, EmoteLaugh, EmoteCheer, EmoteNo, EmoteKneel, EmoteShy, EmoteCry, EmoteDance, EmoteBeg; the rest EmoteTalk |
 
 - **Trying a grip in game:** `/debug_m2_creature_grip` ("Grips" above).
-- **Trying a look in game:** target a spawn and `/debug_m2_creature_change <creaturedisplay> [scale]` (scale 1 when
-  not given) draws it as that row at once, with its race block's animation choices; `off` puts its own model back. It
-  lasts until the zone changes and is never saved. `/debug_m2_creature_change` alone prints the `[race n]` block's
-  lines that draw it as it is drawn now: its `creaturedisplay` (and the `texture<n>` key for its EQ body texture
-  alone, as a comment), its `scale` and any grips tried (`CharacterModel::look`, `look_scale`, `grips`), to paste
-  into the file; the block's other keys (animations, `like`, `name`) are as they were.
+- **Trying a look in game:** target a spawn and `/debug_m2_creature_change <creaturedisplay> [scale] [skin1=<file>]
+  [skin2=<file>] [skin3=<file>]` (scale 1 when not given) draws it as that row at once, with its race block's
+  animation choices and those skin files in place of the row's (`/debug_m2_creature_change 60074
+  skin1=fileid\4036659.blp skin2=fileid\4036660.blp`); `off` puts its own model back. It lasts until the zone
+  changes and is never saved. `/debug_m2_creature_change` alone prints the `[race n]` block's lines that draw it as it
+  is drawn now: its `creaturedisplay` (and the `texture<n>` key for its EQ body texture alone, as a comment), its
+  `scale`, skins and any grips tried (`CharacterModel::look`, `look_scale`, `look_skins`, `grips`), to paste into the
+  file; the block's other keys (animations, `like`, `name`) are as they were.
+
+### Animation mappings
+
+EQ's animations find a creature's by AnimationData name: STND plays "Stand", CRMP "Death" (the table above). A model
+holds only the numbers (an M2 sequence is an id and a variation), and the archive folder's `AnimationData.dbc` names
+them. A CASC install's AnimationData has ids and fallbacks but no names, so with creatures from an install alone
+every name fails and a model stands at rest. The ids are the same in both clients (all 583 of a stock 3.3.5 table's
+are in a retail one with the same behaviour ids), so a pack gives them by id in `m2/eq_race_model_mappings.txt`:
+
+```ini
+[m2 animation mapping]
+# Stand
+STND = 0
+# Death
+CRMP = 1
+# CombatCritical
+MSHT = 10
+```
+
+- `m2races` writes it into the pack's `m2/` when there is none (`--mappings`: anew), from the archive folder's
+  AnimationData: every tag of the table above, its name as the comment above it, its id; a name the table lacks
+  is written commented out. Run it once with a 3.3.5 folder; after that the pack's creatures animate from an install
+  alone. It is the pack's file, made from the player's own: no name list is shipped.
+- A line is `<tag or classic code> = <id or name> [variation]`, or a comma-separated list of them tried left to
+  right: `STND = 0, 12345` plays 12345 for a model that has no sequence 0 (the ids need no AnimationData row: a
+  model's own sequences are matched). When the model has none of them, the first goes through AnimationData's
+  fallbacks, as one alone does. A pack author may point a tag at any id. A race block's animation keys take lists too.
+- What a tag plays: its race block's own key first, then this file, then the table's name for it. A tag in none
+  plays EQ's own fallback, as before.
+- With no `AnimationData.dbc`, the install's AnimationData gives each id its fallback (a missing animation falls back
+  as the table says); its flags are not read (docs/unknowns.md).
+
+### Creature sounds
+
+A race drawn as a creature sounds as its EQ race (or its `like` race) does: EQ's 44 sound kinds of `racedata.txt`, by
+EQ's rules for when each plays. A block can give it the creature's own sounds instead (Hailstone's, not the reference
+client's: it is opt-in, and a race without the keys sounds as RoF2 has it):
+
+```ini
+[race 402]
+creaturedisplay = 60074
+sounds = creature                      # the row's creature sounds; its other kinds silent (eq: all EQ's own)
+sound_death = Sound\Creature\Centaur\CentaurDeath.wav
+sound_hit1 = a.wav 50, b.wav 50        # a kind's files, picked by weight, over the creature's or EQ's
+sound_idle1 = none                     # a kind that is silent
+sound_walk = eq                        # a kind that plays EQ's own (here: the race's footsteps)
+```
+
+- **The creature's sounds** are its row's CreatureSoundData (the row's own SoundID, else its model's, which most rows
+  take: 24,183 of a stock folder's 24,262), each a SoundEntries
+  row of files, or with a CASC install's tables a SoundKit's files by number (Ogg Vorbis files, decoded with
+  libvorbis). They take EQ's kinds as Hailstone matches them (`eq_kind_sounds`; docs/unknowns.md): `loop` the loop;
+  `idle1` the stand sound (else a fidget), `idle2` the fidgets (else the stand); `jump` the jump start; `hit1` to
+  `hit4` the injury; `gasp1` and `gasp2` the critical injury (else the injury); `death` the death; `attack1` and
+  `attack2` the exertion, `attack3` the critical exertion (else the exertion).
+- **Every other kind is silent** with `sounds = creature`: steps, swimming, weapon swings, kicks and the rest, and any
+  of the kinds above the creature has no sound of. A creature was not made to sound as an EQ race does, and an EQ
+  race's sound on it would be odd. `sound_<kind> = eq` gives a kind back its EQ race's sound (`sound_walk = eq`: the
+  race's footsteps; the creature's own are by ground, not files of their own).
+- **`sound_<kind>`** names one kind's files: `sound_<kind> = <file> [weight], ...`, `none` for silence, or `eq` for
+  its EQ race's own. A name is
+  the archive folder's (or the install's), else a file of that name in `m2/`. The kinds, in EQ's order: loop, idle1,
+  idle2, jump, hit1 to hit4, gasp1, gasp2, death, drown, walk, run, crouch, attack1 to attack3, swim, treadwater,
+  climb, sit, kick, bash, firebow, monkattack1, monkattack2, monkspecial, primaryblunt, primaryslash, primarystab,
+  punch, roundhouse, secondaryblunt, secondaryslash, secondarystab, swimattack, twohandedblunt, twohandedslash,
+  twohandedstab, secondarypunch, jumpacross, walkbackwards, crouchwalk.
+- EQ's rules still say when a kind plays (a hit, a death, an animation's sound); only the file changes. A sound plays
+  at the spawn's place as its EQ sound would, at the same volume options.
+- Not yet: a loop sound of the creature's is not looped (the race has no loop sound then), and the M2 file's own
+  timed events (footsteps on the frames they land) are not read.
+- `m2races` lists each row's creature sounds under its model (`sounds <n> (creaturedisplay ...): death ...; hit1/
+  hit2/hit3/hit4 ...`), the EQ kinds `sounds = creature` would give it.
+- **Trying them in game:** with a spawn drawn as a creature (its race's block, or `/debug_m2_creature_change <row>`),
+  `/debug_m2_creature_change sounds` lists its row's creature sounds by kind, and `/debug_m2_creature_change sound
+  <kind> [eq]` plays one kind on it now, as the game would: its race block's own if the block gives that kind, else
+  its row's creature sound (as `sounds = creature` would: silent for a kind the row has none of, which it says), else
+  EQ's; `eq` plays EQ's own, to compare. It says which it played.
 
 ### New races
 
@@ -434,7 +643,8 @@ races EQEmu may add.
 ### `m2races`
 
 ```
-m2races ARCHIVES OUT_FOLDER       writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
+m2races [--listfile LISTFILE] ARCHIVES OUT_FOLDER
+                                  writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
                                   when there is none
 m2races ARCHIVES find TEXT        the rows of the creature models whose name holds TEXT
 ```
@@ -457,6 +667,23 @@ creaturedisplay 161, 4613, 25265  scale 1.00  skins WolfSkinCoyote, WolfSkinCoyo
 - Which of EQ's main animations (stand, walk, run, attack, kick, hit, death, cast, sit, swim, jump) it lacks, and what
   plays instead: its `AnimationData` fallback, or EQ's own.
 - Where EQ's held items, the nameplate and spell effects go on it ("Points" above).
+- The skins (replaceable textures 11 to 13) it draws that some of its rows leave unnamed, with the `.blp` files of its
+  folder, one a line, to give with `skin1` to `skin3` in a block or `/debug_m2_creature_change`. Which file fills
+  which slot is not given; a small "reflect" file is a reflection map, not a skin. The parts each slot draws (the part
+  numbers `mpqdump ... model` prints, runs as ranges) help tell them apart: the centaur's `skin1` draws its body
+  (`13 parts (0-7, 26, 27, 32, 34, 36)`), its `skin2` the armour over it, and each file is painted for its own parts,
+  so one in the wrong slot shows smeared. A model named by number
+  (`retail\centaur\4036647.m2`) has its folder's files by number too, and no archive names them. `--listfile` takes
+  a listfile of numbers and names kept apart from the archives, read where it lies
+  (`4036659;creature/centaur2_male/centaur2_male_body_1.blp`). It gives the model's folder and its files, each
+  listed as `fileid\<number>.blp` with its listfile name. Only files the archives hold are listed.
+
+  ```
+  #   skin1, skin2 (replaceable textures) not named by every row (skin1 draws 13 parts (0-7, 26, 27, 32, 34, 36);
+  #   skin2 draws 34 parts (...)); its folder's files, for skin<n> = <file> ...
+  #     fileid\4036659.blp  centaur2_male_body_1
+  #     fileid\4036660.blp  centaur2_male_armor_black
+  ```
 - Its own particle emitters and ribbons, when it has any ("Particles and ribbons" above).
 - Its parts hidden all through the stand ("Parts seen only in another animation" above), by the animations they are
   seen in: `hidden at the stand: 22 parts seen in Death` (the DreadLord's bats), shown while a spawn plays one of
@@ -481,6 +708,18 @@ feet), and fly as its missile. Two files in the texture pack's `m2/` folder give
 Both are read again each time the texture pack is set. `spells.txt`, the one-line-a-stage file of before, is no
 longer read; the log says so when a pack still has one.
 
+**Trying a look in game:** `/debug_m2_spell_change <spell> [key=value ...]` gives a spell a `[spell n]` block of
+its own (`effect <n> ...` an `[effect n]` block), read by the file's own parser, in place of the file's block of that
+kind and number (the whole block: the file's other stages are not kept) until the zone changes, and prints it to
+paste (`game::m2_try_spell_block`). It plays wherever the spell does: your casts and anyone else's. The spell's id
+alone says what each stage plays now and why (`m2_describe_spell`): the block that gives it, its look, the models
+and sounds of the kits the look plays there, any that does not read, and why a look is not found. `off` after the
+number puts the file's block back, `off` alone every one; the command alone lists the spells last cast near you
+with their ids and effect numbers. `/debug_m2_spell_play <spell> [casting|landing]` then plays the cast stage on you
+and the landing on your target (yourself without one) when the cast time is up, through the cues the server's
+OP_BeginCast and OP_Action would queue (`GameConnection::play_spell_stage_locally`): their particles and sounds, and
+nothing else (no packet, cast, buff or hit). The flight and lasting stages are not played by it yet.
+
 ### `m2/eqspell_overrides.txt`
 
 `[spell <n>]` is an EQ spell id; `[effect <n>]` an effect number (the spell file's `spell_anim`, or an
@@ -504,7 +743,7 @@ block for a number past the game's own effects (from 1,000,000,000 up, a number 
 #                                # in m2/; none: nothing plays for this stage
 # casting_spell_visual = 67      # a look: spell_visuals.txt's, else the archive folder's
 # casting_spelldbc     = 133     # Spell.dbc row 133's look
-# casting_scale        = 1.0     # size, times each model's own                 (default 1)
+# casting_scale        = 1.0     # size, times spell_scale and each model's own (default 1)
 # casting_seconds      = 0       # how long it emits; 0: its animation's length, at least 1 s
 #                                # (a missile plays until it lands)
 # casting_keepeq       = no      # yes: EQ's own emitters play too              (default no)
@@ -813,23 +1052,45 @@ check nothing:
   particles; one that does not read fails it. In a reference data folder 54 emitters of 13 models name one, all
   reading: 843 particles drawn as models after three seconds.
 
-The M2s of the three folders, all read in 6, 11 and 30 seconds:
+The M2s of the four folders, counted again with the chunked kind (the last folder's are all chunked, its files named
+by number):
 
 | Folder | Models | Static meshes | Every batch left out | Refused |
 |---|---|---|---|---|
 | A reference data folder | 22,112 (all version 264) | 13,911 | 8,201 | none |
-| 10 patch archives | 3,945 (1 of version 272) | 3,427 | 503 | 1: its skin does not fit it |
-| 59 patch archives | 29,948 (9 of version 272) | 14,027 | 14,955 | 12: 6 of version 256, 1 of 263, 2 chunked, 3 skins that do not fit |
+| 10 patch archives | 3,945 (1 of version 272) | 3,427 | 504 | none |
+| 59 patch archives | 29,969 (11 of version 272, 21 of 274) | 14,042 | 14,965 | 7: 6 of version 256, 1 of 263 |
+| 6 archives of files named by number | 644 (7 of version 272, 637 of 274) | 598 | 16 | none (30 with no skin in the folder) |
 
 Their animation, read and posed by the animation test (each sequence at four times):
 
 | Folder | Sequences | In `.anim` files | Tracks out of order (trimmed) | `.anim` refused | Poses outside their box |
 |---|---|---|---|---|---|
-| A reference data folder | 88,409 | 6,329, all found | none | none | 8,296 of 353,636 (2.3%) |
-| 10 patch archives | 48,144 | 3,233 (133 with no file) | 7,766 | 2: keys past the file's end | 7,718 of 192,036 (4.0%) |
-| 59 patch archives | 209,875 | 15,929 (1,309 with no file) | 35,179 | 108: keys past the file's end | 55,332 of 833,832 (6.6%) |
+| A reference data folder | 88,409 | 6,329, all found | 1 | none | 8,296 of 353,636 (2.3%) |
+| 10 patch archives | 48,144 | 3,233 (133 with no file) | 7,051 | 4: 2 keys past the file's end, 2 another model's | 7,680 of 192,028 (4.0%) |
+| 59 patch archives | 210,838 | 15,939 (1,309 with no file) | 8,441 | 815: 108 keys past the file's end, 707 another model's | 52,462 of 834,856 (6.3%) |
+| 6 archives of files named by number | 19,650 (39 models' in shared skeletons) | 3,094, by number (3 with no file) | none | none | 1,586 of 78,588 (2.0%) |
 
-The test fails past 5% out, which only the 59 patch archives pass. A rotation taken the other way round puts three
+The 4 models whose skin does not fit them (a part's vertices past the model's) now read, that part left out; as
+characters, every batch of theirs is left out here (their textures come from the tables). The tracks out of order
+are fewer than before since the `.anim` files made for another model are refused, not read.
+
+The test fails past 5% out, which only the 59 patch archives go past. What puts them out is in their files, not in
+the posing:
+
+- Most of the poses out are of models whose boxes are smaller than the model at rest (converted models whose boxes
+  were kept from another): counted against the box or the model at rest, whichever is larger, 0.9% are out in the first
+  two folders and 2.0% in the 59 patch archives.
+- 2,356 of the 59 patch archives' poses (5 of the 10's) are not finite: 17 player models of one archive whose
+  `.anim` files are an earlier archive's, most likely made for the model it replaced. Their keys fit the file, so read, and posed
+  the bones to nonsense; a bone key not finite or past 1e16 now refuses such a file (docs/unknowns.md). Two of the refused `.anim` files are the same mismatch (a model replaced in one archive, its
+  `.anim` files left as an earlier one's).
+- The other 106 refused `.anim` files are one custom race's, male and female: each holds its sequence's keys packed
+  track after track, but the model's tracks still give the keys' places as if they were in the model (all but the
+  first). Hailstone refuses such a file, leaving the sequence at rest.
+
+The 39 models of the last folder whose bones are in a shared skeleton (13 of them
+built on a parent's) are posed with it. A rotation taken the other way round puts three
 times as many out in the first folder. An `.anim` refused, or missing, leaves its sequence at rest.
 
 Their particle emitters, read and each run for three seconds by the particle test:
@@ -837,8 +1098,12 @@ Their particle emitters, read and each run for three seconds by the particle tes
 | Folder | Emitters (plane, sphere, spline) | Ribbons | Refused | Particles live at the end |
 |---|---|---|---|---|
 | A reference data folder | 25,440 (18,528, 6,779, 133) | 1,502 (1,249 with 65,287 edges at the end, all finite) | none | 596,283, all finite |
-| 10 patch archives | 3,312 (2,184, 1,118, 10) | 120 | 1 model: its particle model name's count out of range | 46,031, all finite |
-| 59 patch archives | 23,239 (17,161, 6,068, 10) | 800 | the same model | 493,886, all finite |
+| 10 patch archives | 3,315 (2,187, 1,118, 10) | 120 | none | 46,034, all finite |
+| 59 patch archives | 23,322 (17,225, 6,087, 10) | 800 | none; one model names a particle model the folder lacks | 495,052, all finite |
+| 6 archives of files named by number | 484 (259, 195, 30) | 4 | none | 5,251, all finite |
+
+The one model each patch folder refused here before (its particle model name's count out of range) was of version
+272, whose emitters were read 476 bytes apart instead of 492; it reads now.
 
 The patch archives' converted models include one whose gravity track holds NaN; it is taken as no gravity.
 

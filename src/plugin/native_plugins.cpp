@@ -364,9 +364,11 @@ struct Loaded {
     bool map_policy_running = false; // get_map_policy cannot recursively invoke its caller's policy hook
     std::uint64_t policy_generation = core::next_process_identity(), map_content_revision = 0;
     std::uint64_t lifecycle_generation = core::next_process_identity();
-    // Owns the class names it set (set_class_name; game/eq_names.h), taken back with its `extend` or its unload.
+    // Owns the class names and new classes it set (set_class_name, register_class; game/eq_names.h), taken back with
+    // its `extend` or its unload.
     std::uint64_t class_names_owner = core::next_process_identity();
     bool class_name_refused = false; // said once that set_class_name was refused
+    bool class_refused = false;      // said once that register_class was refused
 
     // Its TCP connections (tcp_open ...), closed with it.
     struct Tcp {
@@ -1265,6 +1267,20 @@ void h_set_class_name(void* h, std::uint32_t class_id, const char* name, const c
                   game::kClassShortNameMax);
 }
 
+int h_register_class(void* h, std::uint32_t class_id, const char* name, const char* short_name,
+                     std::uint32_t like_class) {
+    Loaded& l = Loaded::of(h);
+    if (!may_extend(l, "register_class")) return 0;
+    const std::string_view n = name ? name : "", s = short_name ? short_name : "";
+    if (game::register_extra_class(l.class_names_owner, class_id, n, s, like_class)) return 1;
+    if (!std::exchange(l.class_refused, true))
+        log::warn("plugin {}: register_class({}) refused: a new class is {}-{} and like a stock class 1-{}, its name 1 "
+                  "to {} bytes and its short name at most {}, without control characters", l.name, class_id,
+                  game::kExtraClassFirst, game::kExtraClassLast, game::kStockPlayerClasses, game::kClassNameMax,
+                  game::kClassShortNameMax);
+    return 0;
+}
+
 void h_set_character_classes(void* h, const char* name, std::uint32_t mask) {
     Loaded& l = Loaded::of(h);
     if (!may_extend(l, "set_character_classes") || !name) return;
@@ -1832,7 +1848,7 @@ std::uint32_t h_world_capabilities(void* h) {
     const auto& l = Loaded::of(h);
     if (!world_allowed(l)) return 0;
     const std::uint32_t geometry = l.world_ready ? l.host->world_geometry.capabilities() : 0;
-    return geometry | HAILSTONE_WORLD_PLACEMENT;
+    return geometry | HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER;
 }
 
 int h_world_floor_below(void* h, std::uint64_t frame, std::uint32_t epoch,
@@ -4268,6 +4284,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.measure_binary = main_only<h_measure_binary>;
     p.table.get_map_policy = main_only<h_get_map_policy>;
     p.table.set_class_name = main_only<h_set_class_name>;
+    p.table.register_class = main_only<h_register_class>;
     p.table.nameplate_register = main_only<h_nameplate_register>;
     p.table.nameplate_unregister = main_only<h_nameplate_unregister>;
     p.table.nameplate_submit = main_only<h_nameplate_submit>;

@@ -17,6 +17,7 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/server_profile.h"
+#include "game/eq_names.h"
 #include "mq/lua_mq.h"
 #include "game/mechanics/abilities.h"
 #include "game/option_commands.h"
@@ -163,6 +164,10 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         mark("flora renderer");
         point_shadows_.reset();
         if (spell_particles_) spell_particles_->clear();
+        // /debug_m2_spell_change's tried blocks, list and /debug_m2_spell_play's landings last until the zone changes.
+        game::untry_extra_spell_blocks(false, 0);
+        recent_spells_.clear();
+        debug_spell_landings_.clear();
         if (spell_bolts_) spell_bolts_->clear();
         if (actor_emitters_) actor_emitters_->clear();
         if (actor_glows_) actor_glows_->clear();
@@ -717,6 +722,7 @@ void ClientApp::enter_zone() {
     // (update_player), and a frame before the first step here would offset them by it.
     step_move_ = glm::vec3(0.0f);
     step_turn_ = step_pitch_ = 0.0f;
+    sit_camera_animation_ = {};
     if (audio_ && music_dead_) {
         // The death music stops on the zone-in after it (MSG_READY / the repop).
         audio_->music_selection(audio::kMusicDeath, false);
@@ -728,20 +734,27 @@ void ClientApp::enter_zone() {
     special_room_ = false;
     stun_room_ = false;
     yaw_ = game::heading_to_yaw(me->heading);
-    pitch_ = 0.0f;
+    pitch_ = wheel_follow_pitch_offset_ = 0.0f;
     movement_.reset(feet_, yaw_);
     target_manager_ = {};
     zone_entered_ = Clock::now();
     zone_line_.reset();
     // The character's own files: servers/<profile>/characters/<world>/<name>/ (core/character_files.h).
     std::string profile = files_profile();
-    CharacterFiles files = character_files(profile, char_view_.server_name, game::display_name(me->name));
+    const auto character = game::display_name(me->name);
+    CharacterFiles files = character_files(profile, char_view_.server_name, character);
     use_character_settings(files.dir); // (taken over at the entry into the world: the same, unless the name differs)
     actions_ui_->enter_zone(files.hot_buttons());
     // The character's autorun scripts (the Scripts window; the same file at each zone-in starts nothing again).
     if (automation_ && !parked_conn_) automation_->set_zone_autorun_file(files.scripts_ini());
     // The UI's window layout is the character's (ui-<pack>.txt), its other settings shared.
     ui_character_dir_ = files.dir;
+    const auto& ticket = conn_->ticket();
+    const auto& crest_world = ticket.server_name.empty() && !server_profile_.id.empty()
+        ? server_profile_.name : ticket.server_name;
+    ui_host_.nameplate_settings.open(files.dir,
+        nameplates::legacy_crest_lua_path(platform::data_dir(), ticket.world_host, crest_world, character));
+    native_nameplates_.reset();
     if (lua_ui_) lua_ui_->set_character_settings(files.ui_settings(ui_name_));
     conn_->set_character_ini(
         [this](std::string_view section, std::string_view key, int fallback) {
@@ -1334,7 +1347,7 @@ void ClientApp::update_missiles() {
             const bool new_style = rm && (rm->flags & game::kNewStyleModel);
             const std::uint8_t body_wet = s.id == world.player_id ? motion_body_wet_ : s.body_wet;
             std::uint8_t anim =
-                game::missile_launch_animation(p.skill, p.item_type, p.range, s.race, s.class_id, body_wet, new_style);
+                game::missile_launch_animation(p.skill, p.item_type, p.range, s.race, static_cast<std::uint8_t>(game::rules_class(s.class_id)), body_wet, new_style);
             if (anim != 0xfe && anim != 0x4f) conn_->play_animation(s.id, anim);
             const assets::AnimationClip* anim_clip = nullptr;
             if (actor_renderer_) {

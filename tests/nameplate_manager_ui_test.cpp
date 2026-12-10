@@ -1,0 +1,287 @@
+#include <doctest/doctest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <lua.hpp>
+
+#include "app/lua_ui.h"
+#include "mock_server/harness.h"
+#include "plugin/policy.h"
+#include "plugin/ui_bridge.h"
+#include "scratch_dir.h"
+#include "ui/lua/lua_host.h"
+
+using namespace hailstone;
+
+TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native settings and keep stable frames") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    test::ScratchDir scratch("nameplate_manager_ui");
+    const auto scripts = std::filesystem::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.DisplaySize = {1440, 900};
+    io.DeltaTime = 1.0f / 60.0f;
+    plugin::UiBridge bridge;
+    std::map<std::string_view, int> settings{
+        {"show_invis_undead", 0}, {"plate_font_face", 0}, {"plate_font_size", 15}, {"plate_font_bold", 0},
+        {"plate_edge", 0}, {"plate_far_scale", 100}, {"plate_tag_scale", 100},
+        {"pet_owner_names", 0}, {"pc_names", 1}, {"own_name", 0}, {"npc_names", 1}, {"con_name_colour", 1},
+        {"target_plate_highlight", 1}, {"target_plate_through_walls", 0}, {"plate_overlap_fade", 1},
+    };
+    std::vector<std::pair<std::string, std::string>> actions;
+    app::UiHost host;
+    host.find_option = [&](std::string_view name) -> std::optional<int> {
+        if (auto it = settings.find(name); it != settings.end()) return it->second;
+        return std::nullopt;
+    };
+    host.set_option = [&](std::string_view name, int value) { settings.at(name) = value; };
+    host.option_choices = [](std::string_view name) {
+        if (name == "plate_font_face") return std::vector<std::string>{"Same as UI", "Fixture Sans"};
+        return std::vector<std::string>{};
+    };
+    host.plugin_ui = &bridge;
+    host.plugin_caps = [](std::string_view owner) {
+        return owner == "plugin:captions" ? plugin::kCapUi | plugin::kCapExtend : 0u;
+    };
+    host.submit_chat = [&](const std::string& line) { actions.emplace_back(plugin::caller_name(), line); };
+    host.game = &rig.game;
+    host.conn = &rig.conn;
+    host.in_game = host.ui_ready = true;
+    app::UiApi api(host);
+    ui::lua::LuaUi lua(scripts, scratch.path() / "ui.txt");
+    lua.set_entry_scripts({"nameplate_manager.lua"});
+    lua.add_ui_api([&](lua_State* L) { api.register_functions(L); });
+    lua.set_paint_listener([&](std::string_view window, bool kept) { api.window_painted(window, kept); });
+    api.load_layout(scratch.path() / "defaults.ini", scratch.path() / "UI_Test_Server.ini", {});
+
+    const auto frame = [&](bool replay = false) {
+        api.begin_frame();
+        ImGui::NewFrame();
+        lua.set_paint_cache(true, replay);
+        lua.frame();
+        ImGui::Render();
+        lua.after_render();
+    };
+    constexpr int draws = 32;
+    const auto sample = [&](std::string_view label, std::size_t budget) {
+        const auto bytes = lua.allocated_bytes();
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < draws; ++i) frame();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto allocated = lua.allocated_bytes() - bytes;
+        MESSAGE("Nameplate Manager " << label << ": " << allocated / draws << " Lua bytes/draw, "
+                << std::chrono::duration<double, std::micro>(elapsed).count() / draws << " us/draw");
+        CHECK(allocated < budget * draws);
+    };
+
+    for (int i = 0; i < 5; ++i) frame();
+    sample("closed", 256);
+    REQUIRE(api.replaces("NameplateManagerWindow"));
+    REQUIRE_FALSE(host.nameplate_settings.settings().boolean("enabled"));
+    api.show("NameplateManagerWindow", true);
+    for (int i = 0; i < 5; ++i) frame();
+    const auto* manager = ImGui::FindWindowByName("Nameplate Manager");
+    REQUIRE(manager);
+    REQUIRE(manager->Active);
+    for (const auto& error : lua.load_status().errors) { MESSAGE(error); }
+    REQUIRE(lua.load_status().errors.empty());
+    sample("design", 4096);
+    frame(true);
+    CHECK(lua.volatile_windows().empty());
+    CHECK(lua.paint_stats().kept == 1);
+
+    const auto run = [&](const char* code) {
+        auto* L = lua.state();
+        const int status = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+
+    // Follow the real widgets. Both editors use the same window, and the standard controls save immediately.
+    run(R"lua(
+        widgets, ranges = {}, {}
+        local button, checkbox, combo, selectable, slider, wrapped =
+            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.TextWrapped
+        local function record(name)
+            local x0, y0, x1, y1 = ui.GetItemRect()
+            widgets[name] = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        ui.Button = function(label, ...)
+            local clicked = button(label, ...)
+            if label == "Standard Names" or label == "Open caption settings" then record(label) end
+            return clicked
+        end
+        ui.Checkbox = function(label, ...)
+            local value, changed = checkbox(label, ...)
+            local key = label:match("##(.*)$")
+            if key then record(key) end
+            return value, changed
+        end
+        ui.BeginCombo = function(label, ...)
+            local opened = combo(label, ...)
+            if label == "##plate_font_face" or label == "##plate_edge" then record(label) end
+            return opened
+        end
+        ui.Selectable = function(label, ...)
+            local clicked = selectable(label, ...)
+            if label:match("^Fixture Sans") then record("Fixture Sans") end
+            return clicked
+        end
+        ui.SliderInt = function(label, value, minimum, maximum, ...)
+            local next, changed = slider(label, value, minimum, maximum, ...)
+            if label == "##plate_font_size" or label == "##plate_far_scale" or label == "##plate_tag_scale" then
+                ranges[label] = {minimum, maximum}
+            end
+            return next, changed
+        end
+        ui.TextWrapped = function(label, ...)
+            wrapped(label, ...)
+            if label == "captions: Caption controls are available." then record("section notice") end
+        end
+        function restoreWidgets()
+            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.TextWrapped =
+                button, checkbox, combo, selectable, slider, wrapped
+        end
+    )lua");
+    const auto point = [&](const char* name) {
+        auto* L = lua.state();
+        lua_getglobal(L, "widgets");
+        lua_getfield(L, -1, name);
+        REQUIRE_MESSAGE(lua_istable(L, -1), name);
+        lua_rawgeti(L, -1, 1);
+        const auto x = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_rawgeti(L, -1, 2);
+        const auto y = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 3);
+        return ImVec2(x, y);
+    };
+    const auto click = [&](const char* name) {
+        const auto at = point(name);
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        for (int i = 0; i < 3; ++i) frame();
+    };
+    frame();
+    const auto draft_revision = host.nameplate_settings.revision();
+    click("Standard Names");
+    run(R"lua(
+        assert(widgets.show_invis_undead and widgets.plate_font_bold)
+        for _, key in ipairs({"pet_owner_names", "pc_names", "own_name", "npc_names", "con_name_colour",
+                              "target_plate_highlight", "target_plate_through_walls", "plate_overlap_fade"}) do
+            assert(widgets[key], key)
+        end
+        assert(widgets["##plate_font_face"] and widgets["##plate_edge"])
+        assert(ranges["##plate_font_size"][1] == 8 and ranges["##plate_font_size"][2] == 48)
+        assert(ranges["##plate_far_scale"][1] == 25 and ranges["##plate_far_scale"][2] == 100)
+        assert(ranges["##plate_tag_scale"][1] == 50 and ranges["##plate_tag_scale"][2] == 100)
+    )lua");
+    click("show_invis_undead");
+    CHECK(settings.at("show_invis_undead") == 1);
+    click("plate_font_bold");
+    CHECK(settings.at("plate_font_bold") == 1);
+    click("##plate_font_face");
+    click("Fixture Sans");
+    CHECK(settings.at("plate_font_face") == 1);
+
+    REQUIRE(bridge.set_contribution({"captions", "status", "OptionsWindow", "section:nameplates",
+                                     "Caption controls are available.", {}, {}}));
+    REQUIRE(bridge.set_contribution({"captions", "brackets", "OptionsWindow", "setting:show_invis_undead",
+                                     "Captions own the brackets.", "Open caption settings", "/captions", true}));
+    // A registry change invalidates the Standard Names page during ordinary HUD replay.
+    frame(true);
+    CHECK(point("section notice").y < point("show_invis_undead").y);
+    click("show_invis_undead");
+    CHECK(settings.at("show_invis_undead") == 1);
+    click("Open caption settings");
+    CHECK(actions == std::vector<std::pair<std::string, std::string>>{{"plugin:captions", "/captions"}});
+    REQUIRE(bridge.remove_contribution("captions", "brackets"));
+    REQUIRE(bridge.remove_contribution("captions", "status"));
+    frame(true);
+    click("show_invis_undead");
+    CHECK(settings.at("show_invis_undead") == 0);
+    CHECK(host.nameplate_settings.revision() == draft_revision);
+    CHECK_FALSE(host.nameplate_settings.settings().boolean("enabled"));
+
+    run("restoreWidgets()");
+    io.AddMousePosEvent(0, 0);
+    for (int i = 0; i < 3; ++i) frame();
+    sample("standard names", 4096);
+    frame(true);
+    CHECK(lua.volatile_windows().empty());
+    CHECK(lua.paint_stats().kept == 1);
+
+    // Selecting the same presets the window uses round-trips every shipped preset through the native parser.
+    run(R"lua(
+        local c = dofile('lib/nameplate_manager_config.lua')
+        local plates = hs.UI.nameplates
+        local initial = assert(c.import(plates.Read()))
+        assert(not initial.enabled and initial.plate_layout == 'classic' and initial.pet_custom_color == -1)
+        assert(c.DEFAULT_PRESET == 'Classic' and c.presets[1] == c.DEFAULT_PRESET)
+        local classic = c.preset(c.DEFAULT_PRESET)
+        assert(classic.enabled and classic.plate_layout == 'classic' and classic.frame_style == 'solid')
+        assert(#c.presets == 14 and #c.new_presets == 12)
+        local iron = c.preset('Iron Vanguard')
+        assert(iron.npc_override and iron.npc_plate_layout == 'vanguard' and iron.plate_layout == 'classic')
+        assert(iron.con_name_color and iron.low_health == 30 and not iron.npc_cast)
+        local beacon = c.preset('Beacon')
+        assert(beacon.group_override and beacon.group_plate_layout == 'beacon' and not beacon.npc_override)
+        assert(beacon.low_health == 40 and beacon.resource == 'mana')
+        local glass = c.preset('Blackglass')
+        assert(glass.npc_override and glass.npc_plate_layout == 'blackglass' and glass.show_aggro)
+        assert(glass.highlight_aggro and glass.aggro_threshold == 85 and glass.npc_cast)
+        assert(glass.npc_custom_color == 0xb691ee and glass.border_color == 0x956dc6 and glass.target_color == 0xd3adf5)
+        for _, list in ipairs({c.presets, c.new_presets}) do
+          for _, name in ipairs(list) do
+            local preset = c.preset(name)
+            assert(plates.SaveProfile('Round trip', c.export(preset)), name)
+            assert(c.export(assert(c.import(plates.Profiles()['Round trip']))) == c.export(preset), name)
+          end
+        end
+        assert(plates.RenameProfile('Round trip', 'Saved example'))
+        assert(plates.Profiles()['Round trip'] == nil)
+        assert(plates.SaveProfile('Saved example', c.export(c.preset('Crowd Control'))))
+        assert(plates.Apply(plates.Profiles()['Saved example']))
+        assert(plates.DeleteProfile('Saved example'))
+    )lua");
+    CHECK(host.nameplate_settings.settings().boolean("enabled"));
+    CHECK(host.nameplate_settings.settings().text("plate_layout") == "trails");
+
+    api.show("NameplateManagerWindow", false);
+    frame();
+    lua.set_setting("test.nameplateManager.view", "presets");
+    lua.set_setting("test.nameplateManager.preset", "Spellwatch");
+    api.show("NameplateManagerWindow", true);
+    for (int i = 0; i < 5; ++i) frame();
+    const auto& children = manager->DC.ChildWindows;
+    bool gallery_visible = false;
+    bool preview_visible = false;
+    for (const auto* window : children) {
+        const std::string_view name = window->Name;
+        gallery_visible |= window->Active && name.find("##np-gallery") != std::string_view::npos;
+        preview_visible |= window->Active && name.find("##np-preset-workspace") != std::string_view::npos;
+    }
+    CHECK(gallery_visible);
+    CHECK(preview_visible);
+    for (const auto& error : lua.load_status().errors) { MESSAGE(error); }
+    REQUIRE(lua.load_status().errors.empty());
+    sample("presets", 8192);
+    frame(true);
+    CHECK(lua.volatile_windows().empty());
+    CHECK(lua.paint_stats().kept == 1);
+}

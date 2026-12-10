@@ -651,8 +651,9 @@ void GameConnection::answer_confirmation(bool yes) {
     }
     if (c.id == kConfirmFirstUseAlert || c.id == kConfirmPollList) return;
     if (c.id == kConfirmMarketplaceResult || c.id == kConfirmMarketplaceNotice) {
-        // The window's popup callback (0x6d8570): a purchase's answer goes back to the main page (a Results OK
-        // click); every popup then runs UpdateButtonStates and clears wnd +0x315.
+        // The window's popup callback (0x6d8570) by dialog id: a purchase's answer (-1) goes back to the main page
+        // (a Results OK click); the zip-code and kind 3 refusals (0) keep the page. Every popup then runs
+        // UpdateButtonStates and clears wnd +0x315.
         if (c.id == kConfirmMarketplaceResult) marketplace_.window.page = game::MarketplacePage::Main;
         marketplace_.busy = false;
         marketplace_.dialog = false;
@@ -742,7 +743,8 @@ void GameConnection::answer_confirmation(bool yes) {
                 if (const auto* rez = respawn_resurrection_option()) {
                     hover_rez_choice_ = *rez;
                     hover_rez_accepted_ = yes;
-                    log::info("hover resurrection offer {} locally; awaiting destination selection", yes ? "accepted" : "declined");
+                    log::debug("hover resurrection offer {} locally; awaiting destination selection",
+                               yes ? "accepted" : "declined");
                 } else if (yes) {
                     log::warn("hover resurrection offer has no reserved destination; leaving respawn choices unchanged");
                 }
@@ -1107,7 +1109,7 @@ bool GameConnection::return_item_to_inventory(Item item) {
             }
         }
     }
-    log::info("bandolier: no room for {}", item.name);
+    log::debug("bandolier: no room for {}", item.name);
     return false;
 }
 

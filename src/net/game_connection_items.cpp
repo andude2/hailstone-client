@@ -450,8 +450,9 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
     case Op::Sound:
     case Op::CashReward: {
         // EQEmu's QuestReward / CashReward add the coin (AddMoneyToPP, per denomination) without a coin update.
+        // EQEmu's standalone chime uses OP_Sound without a recipient.
         auto r = op == Op::Sound ? decode_quest_reward(p) : decode_cash_reward(p);
-        if (!r || (op == Op::Sound && r->target_id != world_.player_id)) break;
+        if (!r || (r->target_id && *r->target_id != world_.player_id)) break;
         coins_.platinum += r->coins.platinum;
         coins_.gold += r->coins.gold;
         coins_.silver += r->coins.silver;
@@ -463,6 +464,7 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
             SoundCue cue;
             cue.kind = SoundCue::Kind::Wave;
             cue.spell = game::kSoundEndQuest;
+            if (!r->target_id) cue.context = SoundCue::Context::AAGain;
             sound_cues_.push_back(cue);
         }
         break;
@@ -486,7 +488,7 @@ void GameConnection::refresh_worn_slot(int slot) {
     game::WornLook look;
     if (item) look = game::worn_look(*item, ms);
     game::apply_wear_change(it->second.appearance, static_cast<std::uint8_t>(ms), look.material, look.hero_forge,
-                            look.tint);
+                            look.tint, look.variation, look.elite_material, look.new_armor_type);
     refresh_instrument_state();
 }
 
@@ -912,6 +914,7 @@ void GameConnection::destroy_held() {
     in.item = held != nullptr;
     in.money = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
     in.satchel_in_trader = held && held->is_bag() && held->bag_type == 0x33 && trader_.window_open && trader_.trader;
+    in.real_estate = held && game::is_or_contains_real_estate(*held);
     in.fast_destroy = client_option(game::ClientOption::FastItemDestroy);
     game::DestroyResult r = game::destroy_held_decision(in);
     // A question asked on a drive mirror would be dropped (ask(): the mirror shows the source's questions, and
@@ -1707,11 +1710,11 @@ bool GameConnection::item_command(const std::string& command, const std::string&
     }
     if (command == "/destroycursor") {
         // Hailstone: /destroy without its question, for a plugin: only when the item on the cursor has the id the
-        // plugin read, never coin, never a bag (it may hold other items). Real-estate items are not refused here
-        // (docs/unknowns.md: RoF2's item data as EQEmu sends it does not say which they are).
+        // plugin read, never coin, never a bag (it may hold other items), never a real-estate item (CInventoryWnd::
+        // DestroyHeld @0x692340 always asks about one, eqstr 5222, even with Fast Item Destroy on).
         auto id = game::destroy_cursor_item_id(args);
         const Item* held = inventory_.cursor();
-        if (!id || !held || held->id != *id || held->is_bag()) return true;
+        if (!id || !held || held->id != *id || held->is_bag() || game::is_or_contains_real_estate(*held)) return true;
         destroy_cursor(); // also checks InZone and the user's kept-item protection
         return true;
     }
@@ -1799,7 +1802,7 @@ void GameConnection::exchange_command(const std::string& args) {
         say("Exchange: Your mouse pointer must be clear to move an item.");
         return;
     }
-    if (spells_.casting.spell != game::kNoSpell && !(profile_ && profile_->class_ == 8)) { // 8: Bard
+    if (spells_.casting.spell != game::kNoSpell && !(profile_ && rules_class() == 8)) { // 8: Bard
         say("Exchange: Cannot /exchange while casting");
         return;
     }
@@ -1886,7 +1889,7 @@ void GameConnection::unequip_command(const std::string& args) {
         say("Unequip: Your mouse pointer must be clear to move an item.");
         return;
     }
-    if (spells_.casting.spell != game::kNoSpell && !(profile_ && profile_->class_ == 8)) { // 8: Bard
+    if (spells_.casting.spell != game::kNoSpell && !(profile_ && rules_class() == 8)) { // 8: Bard
         say("Unequip: Cannot /unequip while casting");
         return;
     }

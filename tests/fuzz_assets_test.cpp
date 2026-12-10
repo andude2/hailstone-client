@@ -31,6 +31,7 @@
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
 #include "assets/xmi.h"
+#include "audio/pcm.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -43,11 +44,13 @@
 #include "render/gpu_cache_protocol.h"
 #include "render/horizon.h"
 #include "fuzz_support.h"
+#include "ogg_test_tones.h"
 #include "scratch_dir.h"
 #include "pfs_fixtures.h"
 #include "wld_fixtures.h"
 #if defined(HAILSTONE_HAS_M2)
 #include "assets/blp/blp.h"
+#include "assets/dbc/db2.h"
 #include "assets/dbc/dbc.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/m2_models.h"
@@ -549,6 +552,28 @@ TEST_CASE("fuzz: EQG models, ZON, heightmap, ECO, TOG, water and character files
     sweep("parse_animation", anim_seeds, 4, 600, [](std::span<const std::byte> d) { (void)eqg_character::parse_animation(d); });
 }
 
+TEST_CASE("fuzz: sounds: WAV, MP3 and Ogg Vorbis files") {
+    const std::vector<float> tone = {0.0f, 0.5f, -0.5f, 0.25f, -0.25f, 1.0f};
+    sweep("decode_sound",
+          {test::ogg_bytes(test::kOggMono22050), test::ogg_bytes(test::kOggStereo44100),
+           audio::encode_wav16(tone, 22050, 1), audio::encode_wav16(tone, 44100, 2)},
+          16, 400, [](std::span<const std::byte> d) {
+              if (const auto pcm = audio::decode_sound(d))
+                  for (const float x : pcm->samples) REQUIRE(std::isfinite(x));
+          });
+}
+
+TEST_CASE("fuzz: sounds: an MP3 frame header cut short before its Xing tag") {
+    // fuzz_sound's find: dr_mp3 before mp3-0.7.4 read the Xing/Info tag past the end of the file here (the sanitizer
+    // build reports it).
+    const unsigned char raw[] = {0xff, 0xf2, 0x15, 0x10, 0xcc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff,
+                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0x49};
+    Bytes b(sizeof raw);
+    for (std::size_t i = 0; i < sizeof raw; ++i) b[i] = std::byte{raw[i]};
+    if (const auto pcm = audio::decode_sound(b))
+        for (const float x : pcm->samples) CHECK(std::isfinite(x));
+}
+
 TEST_CASE("fuzz: model side files (EQGL layers, PTS, PRT), texture animations and radial flora") {
     fuzz::QuietLog quiet;
     Rng rng(0x51de);
@@ -991,6 +1016,23 @@ TEST_CASE("fuzz: BLP textures and DBC tables (M2 models extension)") {
             }
         (void)t->row_of(7);
     });
+    sweep("read_db2", {test::m2_fuzz_seeds().db2}, 20, 600, [](std::span<const std::byte> d) {
+        std::string err;
+        const auto t = read_db2(d, &err);
+        if (!t) return;
+        for (std::uint32_t r = 0; r < std::min<std::uint32_t>(t->rows(), 64) + 1; ++r) {
+            (void)t->id(r);
+            (void)t->parent(r);
+            for (std::uint32_t f = 0; f < std::min<std::uint32_t>(t->fields(), 64) + 1; ++f)
+                for (std::uint32_t e = 0; e < std::min<std::uint32_t>(t->elements(f), 8) + 1; ++e) {
+                    (void)t->u32(r, f, e);
+                    (void)t->u32(r, f, e, 8);
+                    (void)t->f32(r, f, e);
+                    (void)t->string(r, f, e);
+                }
+        }
+        (void)t->row_of(7);
+    });
 }
 
 TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models extension)") {
@@ -1024,9 +1066,19 @@ TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models exte
         (void)m2_still(m);
         (void)m2_attachment(m, 0);
     };
-    sweep("read_m2", {seeds.model}, 16, 1500, [&](std::span<const std::byte> d) {
+    sweep("read_m2", {seeds.model, seeds.chunked_model}, 16, 1500, [&](std::span<const std::byte> d) {
         std::string err;
+        (void)m2_skin_names("x.m2", d);
         if (auto m = read_m2(d, &err)) exercise(*m, skin);
+    });
+    // A shared skeleton, its parent kept whole: read for the model that names it.
+    sweep("read_m2 skeleton", {seeds.skeleton}, 0, 800, [&](std::span<const std::byte> d) {
+        std::string err;
+        const M2FileReader read = [&](std::uint32_t id) -> std::optional<std::vector<std::byte>> {
+            if (id == 50) return seeds.skeleton_parent;
+            return std::vector<std::byte>(d.begin(), d.end());
+        };
+        if (auto m = read_m2(seeds.skeleton_model, &err, read)) exercise(*m, skin);
     });
     const auto model = read_m2(seeds.model);
     REQUIRE(model);
@@ -1037,7 +1089,7 @@ TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models exte
             exercise(m, s);
         }
     });
-    sweep("read_m2_anim", {seeds.anim}, 0, 800, [&](std::span<const std::byte> d) {
+    sweep("read_m2_anim", {seeds.anim, seeds.chunked_anim}, 0, 800, [&](std::span<const std::byte> d) {
         M2Model m = *model;
         std::string err;
         if (read_m2_anim(m, 1, d, &err)) exercise(m, skin);

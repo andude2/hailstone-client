@@ -92,13 +92,19 @@ std::int64_t GameConnection::now_ms() {
         .count();
 }
 
+std::uint8_t GameConnection::rules_class() const {
+    return profile_ ? static_cast<std::uint8_t>(game::rules_class(profile_->class_)) : 0;
+}
+
 std::uint8_t GameConnection::visible_class() const {
     if (std::uint8_t c = server_ext().cast_class(*this)) return c;
-    return profile_ ? profile_->class_ : 0;
+    return rules_class();
 }
 
 std::uint8_t GameConnection::spell_level_needed(const game::SpellData& spell, std::uint32_t class_id) const {
+    // The extension is asked with the class as it is (a new class's own id), then a new class reads its stock class.
     if (auto v = server_ext().spell_level_needed(*this, spell, class_id)) return *v;
+    class_id = game::rules_class(class_id);
     // EQ_Spell::GetSpellLevelNeeded reads the class's level byte (classes outside 1..16: the warrior byte, as the
     // memorise port reads it).
     return spell.class_level[(class_id >= 1 && class_id <= 16 ? class_id : 1) - 1];
@@ -106,8 +112,8 @@ std::uint8_t GameConnection::spell_level_needed(const game::SpellData& spell, st
 
 std::uint32_t GameConnection::player_class_mask() const {
     std::uint32_t mask = server_class_mask();
-    if (mask == 0 && profile_ && profile_->class_ >= 1 && profile_->class_ <= 16) mask = 1u << (profile_->class_ - 1);
-    return mask;
+    if (mask == 0 && profile_ && game::is_player_class(profile_->class_)) mask = 1u << (profile_->class_ - 1);
+    return game::rules_class_mask(mask);
 }
 
 bool GameConnection::knows_discipline(std::uint32_t id) const {
@@ -180,7 +186,7 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     }
     std::size_t book = std::count_if(spells_.book.begin(), spells_.book.end(),
                                      [](std::uint32_t s) { return s != game::kNoSpell && s != 0; });
-    log::info("spells: {} in the book, gems {}", book, [&] {
+    log::debug("spells: {} in the book, gems {}", book, [&] {
         std::string g;
         for (int i = 0; i < game::kSpellGems; ++i) {
             auto id = spells_.gems[static_cast<std::size_t>(i)].spell;
@@ -445,7 +451,7 @@ void GameConnection::memspell_command(std::string_view args) {
         }
     }
     if (!found) return; // not in the book (MQ says nothing)
-    if (found->level_needed(profile_->class_) > pstatus_.level) return; // the level it needs not met
+    if (found->level_needed(rules_class()) > pstatus_.level) return; // the level it needs not met
     std::array<std::int32_t, game::kLoadoutGems> set;
     set.fill(-1);
     set[static_cast<std::size_t>(gem - 1)] = static_cast<std::int32_t>(found->id);
@@ -457,6 +463,33 @@ std::int32_t GameConnection::spell_duration_ticks(const game::SpellData& s) cons
     with_cached_character(false,
                           [&](game::mechanics::Character& ch) { ticks = ch.spell_duration(s, pstatus_.level); });
     return ticks;
+}
+
+std::int32_t GameConnection::adjusted_skill_value(std::uint32_t skill) const {
+    std::int32_t value = 0;
+    with_cached_character(false, [&](game::mechanics::Character& ch) { value = ch.adjusted_skill(skill); });
+    return value;
+}
+
+std::int32_t GameConnection::skill_cap_value(std::uint32_t skill) const {
+    if (!profile_) return 0;
+    std::int32_t value = 0;
+    const auto level = static_cast<std::int32_t>(profile_->level);
+    const auto cls = static_cast<std::int32_t>(rules_class());
+    with_cached_character(false, [&](game::mechanics::Character& ch) {
+        value = ch.skill_cap(level, cls, static_cast<std::int32_t>(skill), true, true, true, true);
+    });
+    return value;
+}
+
+std::int32_t GameConnection::skill_min_level(std::uint32_t skill, std::uint32_t cls) const {
+    return tables().skill_caps.min_level(skill, cls);
+}
+
+std::int32_t GameConnection::total_effect_value(std::int32_t spa) const {
+    std::int32_t value = 0;
+    with_cached_character(false, [&](game::mechanics::Character& ch) { value = ch.total_effect(spa, true, 0, true, true); });
+    return value;
 }
 
 std::int32_t GameConnection::spell_range_focus(const game::SpellData& s) const {
@@ -478,6 +511,11 @@ std::int32_t GameConnection::spell_damage_bonus() const {
     std::int32_t v = 0;
     with_cached_character(true, [&](game::mechanics::Character& ch) { v = ch.stats().spell_damage; });
     return v;
+}
+
+void GameConnection::with_player_stats(const std::function<void(game::mechanics::Character&)>& fn) const {
+    if (!profile_) return;
+    with_cached_character(true, fn);
 }
 
 int GameConnection::spell_landing_slot(std::uint32_t spell, std::optional<std::uint32_t> existing) const {
@@ -502,7 +540,7 @@ int GameConnection::spell_landing_slot(std::uint32_t spell, std::optional<std::u
         ctx.spell_state = &state;
         ctx.character = &ch;
         ctx.strings = &strings_;
-        ctx.class_id = profile_->class_;
+        ctx.class_id = rules_class();
         ctx.level = pstatus_.level;
         ctx.mana = static_cast<std::int32_t>(pstatus_.mana);
         ctx.now_ms = static_cast<std::uint32_t>(now_ms());
@@ -659,7 +697,7 @@ void GameConnection::memorize_tick(std::int64_t now) {
     namespace gems = game::mechanics::gems;
     gems::MemorizeBook book{m->gem, static_cast<std::int32_t>(m->spell), m->ticks_left};
     gems::MemorizeWorld w;
-    w.class_id = profile_ ? profile_->class_ : 0;
+    w.class_id = rules_class();
     w.now = static_cast<std::uint32_t>(now); // eq_time()'s clock
     w.last_tick = spells_.memorize_last_tick;
     w.item_pending = spells_.pending;
@@ -736,11 +774,11 @@ void GameConnection::update_usable_gems() {
     };
     while (n < game::kSpellGems && usable(n)) ++n;
     if (n != usable_gems_ && !stock)
-        log::info("spells: {} gems usable (the server's rule)", n);
+        log::debug("spells: {} gems usable (the server's rule)", n);
     else if (n != usable_gems_ && totals_known && profile_)
-        log::info("spells: {} gems usable (SPA 326: AA {}, buffs {}, items {})", n, aa, buff, item);
+        log::debug("spells: {} gems usable (SPA 326: AA {}, buffs {}, items {})", n, aa, buff, item);
     else if (n != usable_gems_)
-        log::info("spells: {} gems usable", n);
+        log::debug("spells: {} gems usable", n);
     usable_gems_ = n;
 }
 
@@ -893,7 +931,7 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
         with_character([&](game::mechanics::Character& ch) { v = ch.total_effect(spa, true, 0, true, true); });
         return v;
     };
-    MemorizeHandler q(spells_, *spell_table_, profile_ ? profile_->class_ : 0, scribed, memorized, forgotten, total,
+    MemorizeHandler q(spells_, *spell_table_, rules_class(), scribed, memorized, forgotten, total,
                       *this, m, now);
     auto& cast = spells_.casting;
     // Confirm the finish before the refresh clears the gem slot or starts the next melody cast.
@@ -1259,6 +1297,21 @@ void GameConnection::handle_spell_action(const Action& a, std::int64_t now, bool
         land_spell_on_me(a, now);
 }
 
+bool GameConnection::play_spell_stage_locally(bool landing, std::uint32_t caster, std::uint32_t target,
+                                              std::uint32_t spell, std::int32_t cast_ms) {
+    if (!spell_table_ || !spell_table_->get(spell)) return false;
+    SoundCue c;
+    c.kind = landing ? SoundCue::Kind::SpellLanded : SoundCue::Kind::BeginCast;
+    c.source = caster;
+    c.target = landing ? target : 0;
+    c.spell = spell;
+    c.cast_ms = landing ? 0 : cast_ms;
+    sound_cues_.push_back(c);
+    if (landing) effect_cues_.push_back({kImpactStage, target, target, spell, 0, caster});
+    else effect_cues_.push_back({kCastStage, caster, 0, spell, cast_ms});
+    return true;
+}
+
 void GameConnection::spell_missile_hit(const game::Missile& missile) {
     // EQMissile's destruction case for spell 859 calls IWasHit with flag zero only inside 40 horizontal units.
     // It is a local presentation: no OP_Action is sent, no success flag is manufactured, and no buff is applied.
@@ -1539,8 +1592,15 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                 // The target window's buffs (OP_TargetBuffs is OP_BuffCreate's layout).
                 if (spells_.target_buffs_entity != bi->entity_id || bi->all_buffs) spells_.target_buffs.clear();
                 spells_.target_buffs_entity = bi->entity_id;
+                // RefreshTargetBuffs @0x76a1b0 asks the current target (pinstTarget) whether it is a player or a
+                // mercenary; without one, the packet's spawn, and without that the smaller (a player's) count.
+                auto who = world_.spawns.find(world_.target_id);
+                if (who == world_.spawns.end()) who = world_.spawns.find(bi->entity_id);
+                const bool player_or_merc = who == world_.spawns.end() ||
+                    (!who->second.is_npc && !who->second.is_corpse) || who->second.mercenary;
+                const std::uint32_t slots = target_buff_slots(player_or_merc);
                 for (const auto& e : bi->entries) {
-                    if (e.slot >= kMaxSpawnBuffSlots) continue;
+                    if (e.slot >= slots) continue;
                     auto it = std::find_if(spells_.target_buffs.begin(), spells_.target_buffs.end(),
                                            [&](const auto& t) { return t.first == e.slot; });
                     if (e.spell_id == 0xffffffffu) {
@@ -1640,7 +1700,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     ctx.spell_state = &spells_;
     ctx.character = &ch;
     ctx.strings = &strings_;
-    ctx.class_id = profile_->class_;
+    ctx.class_id = rules_class();
     ctx.level = pstatus_.level;
     ctx.mana = static_cast<std::int32_t>(pstatus_.mana);
     ctx.drunkenness = drunkenness_;

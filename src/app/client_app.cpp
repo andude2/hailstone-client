@@ -1476,6 +1476,7 @@ int ClientApp::run() {
         // Whatever the scene's branches did, the frame ends on the true camera (also when no picking ran above).
         camera_.position = unshaken_camera;
         lap.mark("scene other");
+        if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
         const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
         ui_.render(*f, cached_hud);
         if (draw_hud && lua_ui_ && ui_.visible()) {
@@ -1793,9 +1794,19 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         }
     }
 
+    // /debug_m2_spell_play's landings whose cast time is up: queued as the server's OP_Action would queue them.
+    if (in_game && conn_ && !debug_spell_landings_.empty()) {
+        const auto now = std::chrono::steady_clock::now();
+        std::erase_if(debug_spell_landings_, [&](const DebugSpellLanding& l) {
+            if (l.at > now) return false;
+            conn_->play_spell_stage_locally(true, l.caster, l.target, l.spell);
+            return true;
+        });
+    }
     if (spell_particles_ && in_game && conn_) {
         apply_missile_particle_cues();
         auto cues = conn_->take_spell_effect_cues();
+        note_recent_spells(cues);
         auto effect_packets = conn_->take_effect_packets();
         if (!spell_effects_) { // /showspelleffects off: let removals still stop what is shown.
             cues.clear();
@@ -1821,6 +1832,18 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         // An extension's missile looks fly on the projectiles, in place of their own drawing (game/effect_hooks.h).
         if (spell_bolts_)
             spell_bolts_->hide(spell_particles_->update_projectiles(*conn_, spell_bolts_->projectiles(), bolt_now, dt));
+    }
+}
+
+void ClientApp::note_recent_spells(std::span<const net::SpellEffectCue> cues) {
+    for (const net::SpellEffectCue& c : cues) {
+        if (c.spell == 0) continue;
+        const std::uint32_t caster = c.stage == 2 ? c.source : c.caster;
+        const auto it = conn_->world().spawns.find(caster);
+        std::erase_if(recent_spells_, [&](const RecentSpell& r) { return r.spell == c.spell; });
+        recent_spells_.insert(recent_spells_.begin(),
+                              {c.spell, it != conn_->world().spawns.end() ? it->second.name : std::string()});
+        if (recent_spells_.size() > kRecentSpells) recent_spells_.pop_back();
     }
 }
 

@@ -1368,8 +1368,21 @@ typedef struct PluginHostApi {
      * Returns 1, or 0 without the 'ui' capability. Needs 'ui'. Added later in ABI 4: test
      * HAILSTONE_HOST_HAS(host, request_ui_refresh) first. */
     int (*request_ui_refresh)(void* host, uint32_t delay_ms);
+    /* EXTEND: a new player class, an extension past RoF2 for a server with more classes than RoF2's 16. `class_id`
+     * is 17, 18 or 19 (20-35 are the guildmasters). `like_class` is the stock class (1-16) whose rules the client
+     * applies to it wherever this plugin's hooks do not answer: spell levels, skills and their caps, HP / mana /
+     * endurance, songs, items, AAs and the rest. The hooks are asked with the class the rules see (`like_class`),
+     * except spell_level_needed, which is asked with the class itself. `name` (1 to 32 bytes) and `short_name` (0 to
+     * 4; empty shows the name), without control characters, are shown wherever the client names the class, as
+     * set_class_name's are. Everything sent to and read from the server keeps the class's own id. `like_class` 0 takes
+     * this plugin's class back. Returns 1, or 0 when refused (nothing changes; the first refusal writes a line in the
+     * log). The class goes when the plugin unloads, when the server's rules take `extend` away, and when the session
+     * leaves the server; when two plugins or scripts register one id, the latest call wins. Added later in ABI 4: test
+     * HAILSTONE_HOST_HAS(host, register_class) first. */
+    int (*register_class)(void* host, uint32_t class_id, const char* name, const char* short_name,
+                          uint32_t like_class);
     /* ---- ABI 6: this branch's own calls, appended after upstream's ABI 4 table (set_ui_contribution through
-     * request_ui_refresh above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
+     * register_class above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);

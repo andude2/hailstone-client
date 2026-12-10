@@ -1,13 +1,17 @@
-// mpqdump [--locale LOCALE] PATH [list | check | find NAME | extract NAME [OUT] | texture NAME [OUT.png] |
-//                                  model NAME [OUT.glb]]
+// mpqdump [--locale LOCALE] [--casc INSTALL [--casc-product NAME]] PATH
+//         [list | check | find NAME | extract NAME [OUT] | texture NAME [OUT.png] | model NAME [OUT.glb]]
 // Looks inside MPQ archives (assets/mpq/mpq.h, docs/m2-models.md "Looking inside"). PATH is one archive or an archive
-// folder (searched as a pack's m2/assets.txt mpq is, assets/mpq/mpq_archive_set.h).
+// folder (searched as a pack's m2/assets.txt mpq is, assets/mpq/mpq_archive_set.h); with --casc, the local CASC install
+// INSTALL is searched after the folder's archives (as a pack's casc is), and PATH may be - for the install alone.
+// list and check cover the archives only (an install keeps no names to list).
 //   (nothing)      an archive: its format and table sizes; a folder: its archives in search order
 //   list           the names the archives' own listfiles give
 //   check          reads every listed file of every archive, and counts what is read and what is refused, by why
 //   find NAME      which archive a name is read from
 //   extract NAME   writes the file to OUT, or to its own name (without folders) here
 //   texture NAME   decodes a texture (BLP, DDS ...): its format, and with OUT.png its first level as a PNG
+//   db2 NAME [N]   reads a DB2 table (WDC5): its rows, how each field is stored, and its first N rows (5), each
+//                  field's elements as numbers (and as a string when an inline field's value points at one)
 //   model NAME     reads an M2, its skin and its .anim files: its static mesh, what is left out, and how its faces
 //                  wind; its parts (where each lies, which bones move it) and batches (texture, material, and the
 //                  animations it is seen in: docs/m2-models.md "Looking inside"); with OUT.glb the mesh as a binary
@@ -16,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -28,7 +33,9 @@
 #include <vector>
 
 #include "assets/blp/blp.h"
+#include "assets/dbc/db2.h"
 #include "assets/dbc/dbc.h"
+#include "assets/file_ids.h"
 #include "assets/gltf_mesh.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/m2_creatures.h"
@@ -43,9 +50,9 @@ using namespace hailstone::assets;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: mpqdump [--locale LOCALE] PATH\n"
+    std::fprintf(stderr, "usage: mpqdump [--locale LOCALE] [--casc INSTALL [--casc-product NAME]] PATH\n"
                          "       [list | check | find NAME | extract NAME [OUT] | texture NAME [OUT.png] |\n"
-                         "        model NAME [OUT.glb]]\n");
+                         "        model NAME [OUT.glb] | db2 NAME [N]]\n");
     return 2;
 }
 
@@ -215,9 +222,11 @@ int show_model(const std::string& name, const ReadFile& read, const std::string&
         std::fprintf(stderr, "mpqdump: no file %s\n", name.c_str());
         return 1;
     }
-    const auto skin_bytes = read(m2_skin_name(name));
+    std::optional<std::vector<std::byte>> skin_bytes;
+    for (const std::string& skin : m2_skin_names(name, *m2))
+        if ((skin_bytes = read(skin))) break;
     std::string why;
-    auto model = read_m2(*m2, &why);
+    auto model = read_m2(*m2, &why, [&](std::uint32_t id) { return read(file_id_name(id, "skel")); });
     if (!model) {
         std::fprintf(stderr, "mpqdump: %s\n", why.c_str());
         return 1;
@@ -225,6 +234,15 @@ int show_model(const std::string& name, const ReadFile& read, const std::string&
     std::printf("M2 version %u \"%s\": %zu vertices, %zu textures, %zu materials, %u skins, flags 0x%x\n",
                 model->version, model->name.c_str(), model->vertices.size(), model->textures.size(),
                 model->materials.size(), model->skin_profiles, model->global_flags);
+    if (model->chunked) {
+        std::printf("  chunked (MD21): %zu skins and %zu .anim files by number", model->skin_files.size(),
+                    model->anim_files.size());
+        for (std::size_t i = 0; i < model->skeleton_files.size(); ++i)
+            std::printf(i ? ", its parent fileid %u" : ", its skeleton fileid %u", model->skeleton_files[i]);
+        if (model->skeleton_file && model->skeleton_files.empty())
+            std::printf(", its skeleton fileid %u", model->skeleton_file);
+        std::printf("%s\n", skin_bytes ? "" : "; its first skin is not found");
+    }
     for (const M2Texture& t : model->textures)
         std::printf("  texture type %u: %s\n", t.type,
                     t.file.empty() ? "(given by the game's tables)" : t.file.c_str());
@@ -273,7 +291,7 @@ int show_model(const std::string& name, const ReadFile& read, const std::string&
     for (std::size_t q = 0; model->animation_error.empty() && q < model->sequences.size(); ++q) {
         const M2Sequence& s = model->sequences[q];
         if (s.alias() || s.in_model()) continue;
-        const auto bytes = read(m2_anim_name(name, s));
+        const auto bytes = read(m2_anim_name(name, model->anim_files, s));
         if (bytes && read_m2_anim(*model, q, *bytes)) ++anims_read;
         else ++anims_missing;
     }
@@ -320,6 +338,40 @@ int show_model(const std::string& name, const ReadFile& read, const std::string&
     return 0;
 }
 
+int show_db2(const std::vector<std::byte>& data, const std::string& count) {
+    std::string error;
+    const auto t = read_db2(data, &error);
+    if (!t) {
+        std::fprintf(stderr, "mpqdump: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("DB2 (WDC5): %u rows (%u left out, encrypted), %u fields, layout hash %08x\n", t->rows(),
+                t->rows_left_out(), t->fields(), t->layout_hash());
+    static constexpr const char* kKinds[] = {"inline", "bits", "default+exceptions", "pallet", "pallet array",
+                                             "signed bits"};
+    for (std::uint32_t f = 0; f < t->fields(); ++f) {
+        const auto s = t->storage(f);
+        std::printf("  field %u: %s, %u bits at bit %u, %u elements\n", f, s.kind < 6 ? kKinds[s.kind] : "?",
+                    s.size_bits, s.offset_bits, t->elements(f));
+    }
+    const std::uint32_t n = count.empty() ? 5u : static_cast<std::uint32_t>(std::strtoul(count.c_str(), nullptr, 10));
+    for (std::uint32_t row = 0; row < t->rows() && row < n; ++row) {
+        std::printf("row %u: id %u, parent %u\n", row, t->id(row), t->parent(row));
+        for (std::uint32_t f = 0; f < t->fields(); ++f) {
+            std::printf("  %u:", f);
+            for (std::uint32_t e = 0; e < t->elements(f); ++e) {
+                std::printf(" %u", t->u32(row, f, e));
+                if (t->storage(f).kind == 0) {
+                    const std::string_view s = t->string(row, f, e);
+                    if (!s.empty()) std::printf(" \"%.*s\"", static_cast<int>(s.size()), s.data());
+                }
+            }
+            std::printf("\n");
+        }
+    }
+    return 0;
+}
+
 int write_file(const std::vector<std::byte>& data, const std::string& name, const std::string& out_arg) {
     std::string out = out_arg.empty() ? name : out_arg;
     if (out_arg.empty())
@@ -339,25 +391,32 @@ int write_file(const std::vector<std::byte>& data, const std::string& name, cons
 int main(int argc, char** argv) {
     std::vector<std::string_view> args(argv + 1, argv + argc);
     std::string locale;
-    if (args.size() >= 2 && args[0] == "--locale") {
-        locale = args[1];
+    CascFolder casc;
+    while (args.size() >= 2 && (args[0] == "--locale" || args[0] == "--casc" || args[0] == "--casc-product")) {
+        if (args[0] == "--locale") locale = args[1];
+        else if (args[0] == "--casc")
+            casc.folder = std::filesystem::path{std::u8string(args[1].begin(), args[1].end())};
+        else casc.product = args[1];
         args.erase(args.begin(), args.begin() + 2);
     }
     if (args.empty()) return usage();
-    const std::filesystem::path path{std::string(args[0])};
+    if (args[0] == "-" && casc.folder.empty()) return usage();
+    const std::filesystem::path path{args[0] == "-" ? std::string() : std::string(args[0])};
     const std::string_view command = args.size() > 1 ? args[1] : std::string_view{};
     const std::string name = args.size() > 2 ? std::string(args[2]) : std::string();
     const std::string out = args.size() > 3 ? std::string(args[3]) : std::string();
-    if ((command == "find" || command == "extract" || command == "texture" || command == "model") && name.empty())
+    if ((command == "find" || command == "extract" || command == "texture" || command == "model" ||
+         command == "db2") &&
+        name.empty())
         return usage();
     register_blp_decoder();
     if (!command.empty() && command != "list" && command != "check" && command != "find" && command != "extract" &&
-        command != "texture" && command != "model")
+        command != "texture" && command != "model" && command != "db2")
         return usage();
 
     try {
         std::error_code ec;
-        if (std::filesystem::is_regular_file(path, ec)) {
+        if (casc.folder.empty() && std::filesystem::is_regular_file(path, ec)) {
             const MpqArchive a = MpqArchive::open(path);
             if (command.empty()) {
                 describe(a, path_utf8(path.filename()));
@@ -382,14 +441,16 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "mpqdump: no file %s\n", name.c_str());
                 return 1;
             }
+            if (command == "db2") return show_db2(*data, out);
             return command == "texture" ? show_texture(*data, out) : write_file(*data, name, out);
         }
 
-        const auto set = MpqArchiveSet::open(path, locale);
+        const auto set = MpqArchiveSet::open(path, locale, casc);
         if (command.empty()) {
             std::printf("%s, locale %s, searched first to last:\n", path_utf8(set->data_folder()).c_str(),
                         set->locale().empty() ? "(none)" : set->locale().c_str());
             for (const auto& a : set->archives()) describe(a.mpq, a.name);
+            if (set->casc()) std::printf("then the CASC install %s\n", path_utf8(set->casc()->folder()).c_str());
             return 0;
         }
         if (command == "list") {
@@ -404,6 +465,10 @@ int main(int argc, char** argv) {
         if (command == "model") return show_model(name, [&](const std::string& n) { return set->read(n); }, out);
         const auto* source = set->source(name);
         if (command == "find") {
+            if (!source && set->in_casc(name)) {
+                std::printf("the CASC install\n");
+                return 0;
+            }
             if (!source) {
                 std::printf("not found (or hidden by a delete marker)\n");
                 return 1;
@@ -411,11 +476,12 @@ int main(int argc, char** argv) {
             std::printf("%s\n", source->name.c_str());
             return 0;
         }
-        const auto data = set->read(name);
+        const auto data = command == "db2" ? set->read_table(name) : set->read(name);
         if (!data) {
             std::fprintf(stderr, "mpqdump: no file %s\n", name.c_str());
             return 1;
         }
+        if (command == "db2") return show_db2(*data, out);
         return command == "texture" ? show_texture(*data, out) : write_file(*data, name, out);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "mpqdump: %s\n", e.what());

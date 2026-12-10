@@ -133,7 +133,7 @@ struct EffectSource {
     std::optional<std::vector<std::byte>> (*read_texture)(std::string_view name) = nullptr;
     // An effect of the model `model` (a held item's glow, assets::ItemGlow) at size `scale`, playing over and over
     // until it is dropped, or null when the source has no such model. `item_parts`: the held item's own model, of
-    // which only the moving parts its still mesh leaves out (ItemGlow::own). May be null.
+    // which only its particles and ribbons (ItemGlow::own; its mesh is the character's). May be null.
     std::unique_ptr<EffectRun> (*model_effect)(std::string_view model, float scale, bool item_parts) = nullptr;
     // The sounds for the stage, into `out` (app::SoundEvents, as the game's stage sound would play): true when the
     // source answers it (with none, silence), false when the next source, then the game's sound, answer.
@@ -143,6 +143,14 @@ struct EffectSource {
     // its units to the converted model's, running for ever on the spawn's bones (EffectRun::set_spawn_pose); null when
     // the source has no such model or it has none. May be null.
     std::unique_ptr<EffectRun> (*spawn_model_effect)(std::string_view model, float scale) = nullptr;
+    // /debug_m2_spell_change: `keys` ("key = value" lines, the source's own file's) as the block for effect (else
+    // spell) `number`, in place of its own, until untry_spell_blocks drops it; false with why not in `why`. May be
+    // null.
+    bool (*try_spell_block)(bool effect, std::int32_t number, std::string_view keys, std::string* why) = nullptr;
+    // A tried block dropped (`number` 0: every one, of both kinds); whether there was one. May be null.
+    bool (*untry_spell_blocks)(bool effect, std::int32_t number) = nullptr;
+    // What each stage of the request's spell and effect plays, as lines for a person to read. May be null.
+    std::vector<std::string> (*describe_spell)(const SpellStageRequest& request) = nullptr;
 };
 
 // Adds `source` for every later effect; false when its spell_stage is null or 8 are registered.
@@ -161,6 +169,13 @@ bool start_extra_spell_sound(const SpellStageRequest& request, std::vector<Stage
 std::unique_ptr<EffectRun> start_extra_model_effect(std::string_view model, float scale, bool item_parts = false);
 // The first source's effect of a spawn's own model (EffectSource::spawn_model_effect), or null.
 std::unique_ptr<EffectRun> start_extra_spawn_model_effect(std::string_view model, float scale);
+// /debug_m2_spell_change: the first source that tries spell blocks takes `keys` as effect (else spell) `number`'s;
+// false with why not in `why` (none does: no source of spell looks).
+bool try_extra_spell_block(bool effect, std::int32_t number, std::string_view keys, std::string* why);
+// Every source drops that tried block (`number` 0: every one); whether one had it.
+bool untry_extra_spell_blocks(bool effect, std::int32_t number);
+// Every source's lines on what the request's spell and effect play; empty when none describes them.
+std::vector<std::string> describe_extra_spell(const SpellStageRequest& request);
 // The first source's texture of that name, or nullopt.
 std::optional<std::vector<std::byte>> read_extra_effect_texture(std::string_view name);
 

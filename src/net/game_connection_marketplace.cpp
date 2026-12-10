@@ -10,6 +10,7 @@
 #include "game/item_preview.h"
 #include "net/game_connection.h"
 #include "net/item_packets.h"
+#include "net/reward_packets.h"
 
 namespace hailstone::net {
 
@@ -43,7 +44,7 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
             return true;
         }
         m.catalog = std::move(*v);
-        log::info("marketplace: {} entries", m.catalog.size());
+        log::debug("marketplace: {} entries", m.catalog.size());
         w.pre_populate();
         if (m.open) {
             w.populate(m.catalog, kInGame);
@@ -62,8 +63,8 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
         // HWM case 0x77a7: ignored while a catalog waits for the next show.
         auto v = decode_marketplace_states(p);
         if (w.stale) {
-            log::info("marketplace: states for {} entries ignored (the window has not shown this catalog yet)",
-                      v ? v->size() : 0);
+            log::debug("marketplace: states for {} entries ignored (the window has not shown this catalog yet)",
+                       v ? v->size() : 0);
             return true;
         }
         if (!v) return true;
@@ -81,8 +82,8 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
         for (const auto& r : w.rows)
             if (r.state != game::kMarketplaceUncounted) ++counted;
         // Rows stay hidden until this feed: the log says what it reached (the first store server tried showed none).
-        log::info("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", v->size(),
-                  unknown, counted, w.rows.size());
+        log::debug("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", v->size(),
+                   unknown, counted, w.rows.size());
         if (categories) w.rebuild_tree(kInGame);
         // 0x6d2180: the selected entry's id (0 none or stale).
         if (changed || !w.selected_entry(m.catalog)) {
@@ -181,7 +182,7 @@ void GameConnection::set_marketplace_open(bool open) {
     }
     w.reset_view(m.catalog, kInGame);
     send_zone(encode_marketplace_request(kOpMarketplaceReady));
-    log::info("marketplace: opened with {} catalog entries, Ready sent", m.catalog.size());
+    log::debug("marketplace: opened with {} catalog entries, Ready sent", m.catalog.size());
     m.ping_ms = 0;
     m.processing_ms = 0;
     w.last_find_ms = 0;
@@ -327,8 +328,13 @@ void GameConnection::marketplace_buy() {
     auto& w = m.window;
     const net::MarketplaceEntry* e = w.selected_entry(m.catalog);
     if (!marketplace_buy_enabled() || w.page != game::MarketplacePage::Main || !e) return;
-    // Kind 3 asks PendingRewardMgr whether the quest rewards waiting have reached their cap (exe text @0x9f1368
-    // then); this client keeps no pending rewards, so it goes on as kind 0 (docs/unknowns.md).
+    // WndNotification @0x6e1f70, MKPW_BuyBtn: kind 3 is refused while the claimable rewards waiting fill
+    // PendingRewardList::MaxPending (0x6e4670; ZoneMaxPending, 0x465b00, is 0 and off). The popup is the window's
+    // dialog 0 with the exe's own sentence (@0x9f1368); nothing is disabled, and its OK only re-enables the buttons.
+    if (e->kind == 3 && rewards_.lane(game::RewardLane::Pending).tabs.size() >= kMaxPendingRewards) {
+        marketplace_popup("You must claim one or more of your quest rewards before purchasing this item.");
+        return;
+    }
     if (e->kind == 4) return; // the funding page (the publisher's service)
     if (!m.zip_on_file) w.page = game::MarketplacePage::TaxInfo;
     else if (e->kind == 6) return; // the credit card pages (the publisher's service)
@@ -376,8 +382,13 @@ void GameConnection::marketplace_inspect(bool shift) {
     const auto* r = m.window.selected_row();
     const auto* e = m.window.selected_entry(m.catalog);
     if (m.busy || !e) return;
-    // Kind 3 goes to PendingRewardMgr (0x463c10), which this client does not have (docs/unknowns.md).
-    if (e->kind == 3 || !r) return;
+    // 0x6d2d00: kind 3 asks the claimable reward manager about the entry (0x463c10: 0x6411 action 8, the entry's
+    // id); the server's answer to it is not traced (docs/unknowns.md). Other kinds link the row's item.
+    if (e->kind == 3) {
+        if (reward_request_ready()) send_zone(encode_reward_marketplace_inspect(e->id));
+        return;
+    }
+    if (!r) return;
     request_item_link(r->item_id, e->name, 0, shift); // Send_OP_ItemLinkResponse @0x69baf0
 }
 

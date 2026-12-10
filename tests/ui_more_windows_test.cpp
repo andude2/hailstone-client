@@ -536,6 +536,20 @@ TEST_CASE("Story window: a page's href links are followed, web links are not") {
     CHECK(t.api->child_text("StoryWnd", "Display") == guide);
 }
 
+// CStmlWnd (@0x884340) lays out a run of whitespace as one blank and none at a row's start: a page written with
+// blanks after its <br>s (a server's guide index) lines up behind its &nbsp;s.
+TEST_CASE("STML pages: whitespace collapsed as CStmlWnd lays it out") {
+    using app::collapse_stml_whitespace;
+    CHECK(collapse_stml_whitespace("Guides\r\n<br>\r\nAll   info.<br>    \r\n&nbsp;&nbsp;<a href=\"x.txt\">Bard</a><br>   \r\n"
+                                   "&nbsp;&nbsp;<a href=\"y.txt\">Monk</a><br>") ==
+          "Guides <br>All info.<br>&nbsp;&nbsp;<a href=\"x.txt\">Bard</a><br>&nbsp;&nbsp;<a href=\"y.txt\">Monk</a><br>");
+    CHECK(collapse_stml_whitespace("  \t lead") == "lead");                 // none at the text's start
+    CHECK(collapse_stml_whitespace("a <c \"#FF0000\"> b</c>") == "a <c \"#FF0000\">b</c>"); // a tag between: still one run
+    CHECK(collapse_stml_whitespace("<P>  x <BR/> y</p>  z") == "<P>x <BR/>y</p>z");
+    CHECK(collapse_stml_whitespace("<c\n\"#FF0000\">x</c>") == "<c \"#FF0000\">x</c>"); // new lines in a tag: blanks
+    CHECK(collapse_stml_whitespace("1 <  3   x") == "1 < 3 x");               // a "<" with no ">" is text
+}
+
 TEST_CASE("Server select (stock page): the worlds, Play, the last world's quick connect, Logout") {
     const GameDir* game = test::game_dir();
     if (!game) return;

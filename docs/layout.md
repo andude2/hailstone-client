@@ -23,6 +23,9 @@ hailstone/
                              MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
                              (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
                              lists; replaced by an update
+  m2/db2/dbdef/               shipped with the M2 models extension: WoWDBDefs' table definitions (.dbd files and
+                             manifest.json, CC BY-SA 4.0, with their LICENSE.md), unchanged: the columns of a CASC
+                             install's DB2 tables (docs/m2-models.md "A CASC install"); replaced by an update
   flora/                     shipped: Hailstone's flora rules for zones without flora of their own (docs/graphics.md
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced
@@ -113,7 +116,13 @@ hailstone/
   logs/hailstone.log         the log of this run, also on stdout; the earlier runs' are hailstone.1.log to .3.log;
                              the viewers write viewer.log, a second client hailstone.<pid>.log (removed at a later
                              start, but for the newest 5 and those written in the last day). A run's file stops at
-                             100 MiB with a last line saying so; stdout and stderr still get every line
+                             100 MiB with a last line saying so; stdout and stderr still get every line. Each line
+                             starts with its time in the player's time zone, to the millisecond, then the level:
+                             "[2026-12-09 14:03:22.123] [info] ...". It holds technical lines only (loading,
+                             connection, zoning, assets, GPU, settings, plugins, problems). Chat and the player's
+                             own actions in play (an item used, a spell cast, a door clicked, a trade, nav's walking)
+                             are not in it: the player's chat log (/log, eqlog_*.txt) keeps what the game said, and
+                             --verbose adds the actions as debug lines
   logs/hailstone.lock        held while a client writes hailstone.log, so a second one writes its own (left behind
                              on Linux and macOS, where it is only locked; Windows deletes it at exit)
   logs/crash-<time>.txt      a crash's report (crash-<time>.reported.txt once bundled into bug-reports/)
@@ -124,7 +133,7 @@ hailstone/
                              each other by them (docs/plugins.md "Actors"). The .lock is held while the client
                              runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
   addons/                    the add-on manager's (docs/addons.md): installed.txt (each add-on installed from GitHub,
-                             its source, version, accepted capabilities, key and files) and its copy
+                             its source, version, accepted capabilities, key, files and any declined removal reason's hash) and its copy
                              installed.bak.txt, its downloads, an
                              install's journal and the add-on index (index.txt); the add-ons themselves go in
                              scripts/lua/<name>/ and plugins/<name>/
@@ -817,6 +826,7 @@ files are in `servers/<profile>/characters/<world>/<name>/` (`core/character_fil
 | `IgnoreList.txt` | the mail ignore list (the address book's Ignore button), the same format |
 | `GuildNotes.txt` | the guild window's personal notes ("%08X %s %s" lines) |
 | `chat.ini` | chat filters and user colours |
+| `nameplates.txt` | Applied nameplate layout and named profiles. A fresh character has Classic configured with custom plates off. If this file is absent, Hailstone checks the character's Crest settings. |
 | `options.ini` | the game options (Options window, /hidecorpses, /lootnodrop, /trackplayers, /log ...) |
 | `<name>_<character>_<server>.txt` | the chat log (/log; `eqlog` unless named), named as the original names it so log parsers read the player and the server from the name. `<server>` is the server's short name (`__ServerName`), from the world's OP_LogServer before a character is chosen, so a session writes one file; Hailstone uses the login's server name when the server sent none. Hailstone: written by a thread of its own, not the frame; a line after a quiet second goes out at once, the lines after it together a second later, so a parser reading the file is at most a second behind (the original writes and flushes each line). A plugin's or a script's own lines (`print`, `/echo`, `WriteChatf`) are not in it. Kept open while logging; `/log off` closes it once its lines are out |
 
@@ -826,6 +836,12 @@ The blocked buff lists in `hotbuttons.ini` are `[BlockedSpells]` `BlockedSpellID
 The asset folder's `defaults.ini`, `eqclient.ini` and `UI_<name>_<server>.ini` are read as defaults under these files
 and never written; so are its `userdata/AddressBook.txt` and `userdata/IgnoreList.txt`, the books a character starts
 from when it has none.
+
+For nameplates the first existing store takes precedence. Hailstone checks `nameplates.txt`, then the same
+character's `plugin-config/crest/crest-settings.txt`, then the archived Lua Crest file under
+`scripts/config/crest/crest/characters/` in the client data folder. The archived filename and parent directory
+encode the exact character name and login world's host and name as hex. Hailstone reads the Lua file as saved table
+data. Applying or editing named profiles saves `nameplates.txt` and leaves both Crest files intact.
 
 #### Character settings import
 
@@ -999,7 +1015,9 @@ The report is posted in public, so every text in it is scrubbed:
 - every saved server's address, and this login's, becomes `<server>` (the whole name, any case); `report.txt` names
   the server by its saved name, not its address;
 - every LAN address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16) becomes `<lan>`, a zone or chat server's too;
-- in the logs and the crash report, the words of every chat line (`[info] chat: ...`) are taken out; the line stays.
+- the client no longer writes chat to its log; in a log from an earlier version (`hailstone.1.log` to `.3.log`) and
+  the crash report, the words of every chat line (`[info] chat: ...`, with or without the time before it) are taken
+  out; the line stays.
 
 A Windows `.dmp` goes in unchanged (see above); screenshots are not touched.
 

@@ -5,16 +5,21 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "assets/file_ids.h"
+#include "assets/m2/m2.h"
 #include "assets/mpq/mpq_archive_set.h"
 #include "core/path_utf8.h"
 #include "mpq/mpq_writer.h"
+#include "platform/casc_storage.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -103,6 +108,59 @@ TEST_CASE("MPQ archive set: a name reads from the first archive that has it; a d
     CHECK_THROWS(MpqArchiveSet::open(empty.path() / "missing"));
 }
 
+TEST_CASE("MPQ archive set: a file named by number (fileid\\<n>.<ext>) is the one listed as that number") {
+    // The names a chunked model gives its files (assets/file_ids.h).
+    CHECK(file_id_name(775194, "blp") == "fileid\\775194.blp");
+    CHECK(file_id_of("fileid\\775194.blp") == 775194u);
+    CHECK(file_id_of("FileID/12.skin") == 12u);
+    CHECK_FALSE(file_id_of("fileid\\x\\12.skin"));
+    CHECK_FALSE(file_id_of("fileid\\12a.skin"));
+    CHECK_FALSE(file_id_of("World\\12.blp"));
+    CHECK_FALSE(file_id_of("fileid\\4294967296.blp")); // past 32 bits
+    CHECK(file_name_number("Cache\\build-1\\2\\916542.bin") == 916542u);
+    CHECK_FALSE(file_name_number("Cache\\Tree01.blp"));
+
+    // A listfile kept apart from the archives (tools/m2races --listfile): a number, ';', a name.
+    const auto e = listfile_entry("4036659;creature/centaur2_male/centaur2_male_body_1.blp\r");
+    REQUIRE(e);
+    CHECK(e->first == 4036659u);
+    CHECK(e->second == "creature/centaur2_male/centaur2_male_body_1.blp");
+    CHECK_FALSE(listfile_entry(""));
+    CHECK_FALSE(listfile_entry("id;name"));
+    CHECK_FALSE(listfile_entry("12;"));
+    CHECK_FALSE(listfile_entry("a/12;x.blp"));
+    CHECK(name_folder("creature/Centaur2_Male/x.blp") == "creature\\centaur2_male");
+    CHECK(name_folder("Creature\\centaur2_male\\x.m2") == "creature\\centaur2_male");
+    CHECK(name_folder("x.blp").empty());
+
+    test::ScratchDir dir("mpq_numbered");
+    const auto data = dir.path() / "Data";
+    write_file(data / "patch-A.MPQ", make_mpq({{"Cache\\build-1\\2\\916542.bin", mpq_bytes("a skin")},
+                                               {"Cache\\build-1\\2\\775194.bin", mpq_bytes("a texture")},
+                                               {"World\\Tree.blp", mpq_bytes("a named texture")}}));
+    MpqTestFile hidden{"Gone\\775194.blp"};
+    hidden.delete_marker = true;
+    write_file(data / "patch-B.MPQ", make_mpq({{"Other\\916542.skin", mpq_bytes("the patch's skin")}, hidden}));
+    const auto set = MpqArchiveSet::open(dir.path());
+    REQUIRE(set);
+    CHECK(set->read("fileid\\775194.blp") == mpq_bytes("a texture"));
+    // Listed by both: the first in listed_names' order (sorted by name).
+    CHECK(set->numbered_name(916542) == "Cache\\build-1\\2\\916542.bin");
+    CHECK(set->read("FILEID/916542.skin") == mpq_bytes("a skin"));
+    REQUIRE(set->source("fileid\\916542.skin"));
+    CHECK(set->source("fileid\\916542.skin")->name == "patch-A.MPQ");
+    CHECK_FALSE(set->read("fileid\\1.blp"));
+    CHECK_FALSE(set->numbered_name(1));
+    CHECK(set->read("World\\Tree.blp") == mpq_bytes("a named texture"));
+    // Another name whose file name is a number, as a modified client's tables give them: the same file. A delete
+    // marker of that name still hides it; a name that is not a number is not looked for by one.
+    CHECK(set->read("retail\\ethereal\\775194.m2") == mpq_bytes("a texture"));
+    REQUIRE(set->source("retail\\ethereal\\775194.m2"));
+    CHECK_FALSE(set->read("Gone\\775194.blp"));
+    CHECK_FALSE(set->source("Gone\\775194.blp"));
+    CHECK_FALSE(set->read("retail\\ethereal\\a775194.m2"));
+}
+
 TEST_CASE("MPQ archive set: the process's folder opens on first use and again when it changes") {
     test::ScratchDir dir("mpq_global");
     write_file(dir.path() / "models.MPQ", make_mpq({MpqTestFile{"tree.m2", mpq_bytes("tree")}}));
@@ -118,6 +176,82 @@ TEST_CASE("MPQ archive set: the process's folder opens on first use and again wh
     set_mpq_folder(dir.path() / "missing");
     CHECK_FALSE(mpq_archives()); // does not open: null, logged
     set_mpq_folder({});
+}
+
+TEST_CASE("MPQ archive set: a CASC install that does not open is left out, or refused when it is all there is") {
+    CHECK(platform::casc_locale_flag("enUS") == 0x2u);
+    CHECK(platform::casc_locale_flag("DEDE") == 0x20u);
+    CHECK_FALSE(platform::casc_locale_flag("xxXX"));
+
+    test::ScratchDir dir("mpq_casc");
+    write_file(dir.path() / "models.MPQ", make_mpq({MpqTestFile{"tree.m2", mpq_bytes("tree")}}));
+    const auto not_install = dir.path() / "not-an-install"; // a folder without .build.info
+    std::filesystem::create_directories(not_install);
+    CHECK_THROWS_AS(platform::CascStorage::open(not_install), std::runtime_error);
+    CHECK_THROWS_AS(platform::CascStorage::open(not_install, {}, "xxXX"), std::runtime_error);
+
+    // Beside archives that open: left out (logged), and the archives read as before.
+    const auto set = MpqArchiveSet::open(dir.path(), {}, CascFolder{not_install, {}});
+    REQUIRE(set);
+    CHECK_FALSE(set->casc());
+    CHECK(set->read("tree.m2") == mpq_bytes("tree"));
+    CHECK_FALSE(set->read("fileid\\1.m2"));
+    CHECK_FALSE(set->in_casc("fileid\\1.m2"));
+    CHECK_FALSE(set->has_numbered(1));
+    // Alone: nothing to search, so refused.
+    CHECK_THROWS_AS(MpqArchiveSet::open({}, {}, CascFolder{not_install, {}}), std::runtime_error);
+    // The process's setting takes the install too, and a changed install opens the set again.
+    set_mpq_folder(dir.path());
+    const auto first = mpq_archives();
+    REQUIRE(first);
+    set_mpq_folder(dir.path(), {}, CascFolder{not_install, {}});
+    const auto second = mpq_archives();
+    REQUIRE(second);
+    CHECK(second != first);
+    CHECK_FALSE(second->casc());
+    set_mpq_folder({}, {}, CascFolder{not_install, {}});
+    CHECK_FALSE(mpq_archives()); // the install alone does not open: null, logged
+    set_mpq_folder({});
+}
+
+// HAILSTONE_CASC_DIR: a real local CASC install (the folder holding .build.info; HAILSTONE_CASC_PRODUCT: which of its
+// products, else the first). Without it this passes and checks nothing. A newer client's model by number
+// (HAILSTONE_CASC_FILEID, else the retail centaur's, 4036647) reads through the set from the install, with its
+// skeleton and first skin by number.
+TEST_CASE("MPQ archive set: a real CASC install's numbered model reads through the set") {
+    const char* env = std::getenv("HAILSTONE_CASC_DIR");
+    if (!env || !*env) {
+        MESSAGE("HAILSTONE_CASC_DIR is not set: skipped");
+        return;
+    }
+    const char* product = std::getenv("HAILSTONE_CASC_PRODUCT");
+    const char* id_env = std::getenv("HAILSTONE_CASC_FILEID");
+    const std::uint32_t id =
+        id_env && *id_env ? static_cast<std::uint32_t>(std::strtoul(id_env, nullptr, 10)) : 4036647u;
+    const auto set = MpqArchiveSet::open({}, {}, CascFolder{std::filesystem::path(env), product ? product : ""});
+    REQUIRE(set);
+    REQUIRE(set->casc());
+    const std::string name = file_id_name(id, "m2");
+    CAPTURE(name);
+    REQUIRE(set->has_numbered(id));
+    CHECK(set->in_casc(name));
+    std::optional<std::vector<std::byte>> bytes;
+    REQUIRE_NOTHROW(bytes = set->read(name));
+    REQUIRE(bytes);
+    REQUIRE(bytes->size() >= 4);
+    const std::string magic(reinterpret_cast<const char*>(bytes->data()), 4);
+    CHECK((magic == "MD21" || magic == "MD20"));
+    std::string error;
+    const auto m = read_m2(*bytes, &error, [&](std::uint32_t skel) { return set->read(file_id_name(skel, "skel")); });
+    REQUIRE_MESSAGE(m, error);
+    CHECK_MESSAGE(m->animation_error.empty(), m->animation_error);
+    CHECK_FALSE(m->sequences.empty());
+    std::optional<std::vector<std::byte>> skin;
+    for (const std::string& s : m2_skin_names(name, *bytes))
+        if ((skin = set->read(s))) break;
+    CHECK(skin);
+    MESSAGE(name << ": " << bytes->size() << " bytes, " << m->sequences.size() << " sequences, "
+                 << m->bones.size() << " bones");
 }
 
 // HAILSTONE_MPQ_DIR: a real archive folder (one holding Data, or the archives). Without it this passes and checks

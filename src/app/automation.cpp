@@ -5,6 +5,7 @@
 #include <set>
 #include <format>
 #include <future>
+#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -21,6 +22,7 @@
 #include "game/eq_names.h"
 #include "game/mq_colors.h"
 #include "game/nameplate_canvas.h"
+#include "game/spells.h"
 #include "mq/commands.h"
 #include "mq/lua_mq.h"
 #include "mq/chat_text_filter.h"
@@ -309,6 +311,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     m.ctx.window_open = [&m](std::string_view w) { return m.env.window_open && m.env.window_open(w); };
     m.ctx.window_child = m.env.window_child;
     m.ctx.window_act = m.env.window_act;
+    m.ctx.cursor_attachment = m.env.cursor_attachment;
     m.ctx.plugin_loaded = [&m](std::string_view p) { return m.plugins && m.plugins->loaded(p); };
     m.ctx.ability = m.env.ability;
     m.ctx.foreground = m.env.foreground;
@@ -317,6 +320,37 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     m.ctx.headless = m.env.headless;
     m.ctx.viewer_connected = m.env.viewer_connected;
     m.ctx.config_path = path_utf8(m.env.data_dir / "scripts" / "config"); // the scripts' config_dir below
+    m.ctx.run_command = [&m](std::string_view line) {
+        m.run(std::string(line));
+        return true;
+    };
+    m.ctx.act = [&m](std::string_view action, std::int64_t arg) {
+        net::GameConnection* c = m.conn();
+        if (!c) return false;
+        // A read that acts, held to what /removebuff and /removeaura need (as the window methods are).
+        if ((plugin::caller_caps() & plugin::kCapActions) == 0) {
+            c->ui_message(std::format("{}: the {} method needs the server's 'actions' permission", plugin::caller_name(),
+                                      action == "remove_aura" ? "aura's Remove" : "buff's Remove"));
+            return false;
+        }
+        if (action == "remove_buff" && arg >= 0 && arg < game::kBuffSlots) {
+            c->remove_buff(static_cast<int>(arg));
+            return true;
+        }
+        if (action == "remove_aura" && arg > 0 && arg <= std::numeric_limits<std::uint32_t>::max()) {
+            c->remove_aura(static_cast<std::uint32_t>(arg));
+            return true;
+        }
+        return false;
+    };
+    m.ctx.lua_dir = path_utf8(m.env.data_dir / "scripts" / "lua");
+    m.ctx.lua_modules_dir = path_utf8(m.env.data_dir / "scripts" / "lua_modules");
+    m.ctx.lua_scripts = [&m]() {
+        std::vector<mq::LuaScriptInfo> out;
+        if (!m.scripts) return out;
+        for (auto& i : m.scripts->list()) out.push_back({std::move(i.name), std::move(i.status), std::move(i.args)});
+        return out;
+    }; // the scripts' config_dir below
     // A script's own folder in it (plugin::caller_name() is the running script's or plugin's name; a plugin of a
     // running script's name would get that folder, which it may write anyway).
     m.ctx.caller_config_path = [&m]() -> std::optional<std::string> {

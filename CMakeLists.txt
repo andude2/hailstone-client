@@ -152,6 +152,7 @@ add_library(hailstone_engine STATIC
   src/net/zone_guide_packets.cpp
   src/net/server_files_packets.cpp
   src/net/server_files.cpp
+  src/mq/buff_search.cpp
   src/mq/calc.cpp
   src/mq/tlo.cpp
   src/mq/tlo_game.cpp
@@ -487,6 +488,13 @@ add_library(hailstone_engine STATIC
   src/app/nameplate_layer.cpp
   src/app/nameplate_canvas_context.cpp
   src/app/nameplate_canvas_painter.cpp
+  src/app/nameplate_manager_settings.cpp
+  src/app/nameplate_manager_render.cpp
+  src/app/nameplate_manager_presentation.cpp
+  src/app/nameplate_manager_geometry.cpp
+  src/app/nameplate_manager_observation.cpp
+  src/app/nameplate_manager_personal.cpp
+  src/app/nameplate_manager_stacking.cpp
   src/app/nameplate_input.cpp
   src/app/spawn_pick.cpp
   src/game/nameplate_canvas.cpp
@@ -706,6 +714,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_mail.cpp
   src/app/lua_ui_merc.cpp
   src/app/lua_ui_chat.cpp
+  src/app/lua_ui_nameplate_manager.cpp
   src/app/lua_ui_chat_bubbles.cpp
   src/app/chat_tab_bar.cpp
   src/app/chat_bubble_feed.cpp
@@ -763,6 +772,7 @@ add_library(hailstone_engine STATIC
   src/app/debug_hide.cpp
   src/app/debug_m2_creature.cpp
   src/app/debug_m2_item.cpp
+  src/app/debug_m2_spell.cpp
   src/app/world_objects.cpp
   src/app/world_objects_ladder.cpp
   src/render/vma_impl.cpp
@@ -799,6 +809,10 @@ if(MSVC)
   set_source_files_properties(src/audio/codec_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
 else()
   set_source_files_properties(src/audio/codec_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+# The MQ TLO members outgrow MSVC's default object file (C1128, too many sections).
+if(MSVC)
+  set_source_files_properties(src/mq/tlo_game.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()
 # The character rules reproduce the original's x87 rounding step by step (src/game/mechanics/fpu.h): no fused
 # multiply-adds there.
@@ -883,7 +897,7 @@ if(HAILSTONE_CLANG_TIDY)
   set_target_properties(hailstone_engine PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
 endif()
 target_compile_definitions(hailstone_engine PUBLIC VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
-target_link_libraries(hailstone_engine PUBLIC imgui hailstone_audio_headers hailstone_bcdec hailstone_stb hailstone_cgltf hailstone_recast hailstone_monocypher webpdemux)
+target_link_libraries(hailstone_engine PUBLIC imgui hailstone_audio_headers hailstone_bcdec hailstone_stb hailstone_vorbis hailstone_cgltf hailstone_recast hailstone_monocypher webpdemux)
 # The updater (app/updater.h, docs/updater.md): the address of the release feed's manifest, and the release key's
 # public half (64 hex digits) its signature is checked with: update-key.pub at the top of the tree, or this option.
 # Without a key the build has no updates.
@@ -1155,6 +1169,7 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the logi
 # The licence (GPL-2.0-only, NOTICE.md) and the third-party notices travel with the binary.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt DESTINATION licenses)
 if(HAILSTONE_MOLTENVK_DYLIB)
   # macOS: Vulkan itself, beside the binary (platform/paths.h bundled_vulkan_library), with its licence.
   install(FILES ${HAILSTONE_MOLTENVK_DYLIB} DESTINATION .)
@@ -1581,6 +1596,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plate_test_test.cpp
     tests/nameplate_overlap_test.cpp
     tests/nameplate_style_test.cpp
+    tests/nameplate_manager_render_test.cpp
+    tests/nameplate_manager_settings_test.cpp
+    tests/nameplate_manager_ui_test.cpp
     tests/qol_options_test.cpp
     tests/qol_policy_test.cpp
     tests/map_pick_test.cpp
@@ -1608,6 +1626,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/debug_hide_test.cpp
     tests/debug_m2_creature_test.cpp
     tests/debug_m2_item_test.cpp
+    tests/debug_m2_spell_test.cpp
     tests/doors_test.cpp
     tests/touching_switch_test.cpp
     tests/position_tracker_test.cpp
@@ -1773,6 +1792,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zoning_vectors_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/gpu_limits_test.cpp
     tests/player_placement_test.cpp
     tests/step_landing_test.cpp
     tests/jump_hang_test.cpp
@@ -1950,7 +1970,7 @@ if(HAILSTONE_LIBFUZZER)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "HAILSTONE_LIBFUZZER needs Clang")
   endif()
-  set(HAILSTONE_FUZZ_TARGETS pfs wld texture soe packets decoders zip gpucache models server_cfg)
+  set(HAILSTONE_FUZZ_TARGETS pfs wld texture sound soe packets decoders zip gpucache models server_cfg)
   if(HAILSTONE_M2)
     list(APPEND HAILSTONE_FUZZ_TARGETS m2) # the M2 models extension's readers (cmake/extensions/m2.cmake)
   endif()
