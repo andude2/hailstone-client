@@ -4247,6 +4247,7 @@ void GameConnection::set_player_motion(const glm::vec3& position, float heading,
     heading_ = heading;
     velocity_ = velocity;
     moving_ = moving;
+    motion_known_ = true;
     if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) {
         it->second.position = position;
         it->second.heading = heading;

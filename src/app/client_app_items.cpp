@@ -164,24 +164,27 @@ void ClientApp::draw_items() {
 
 net::SlotClickKeys ClientApp::command_keys() const {
     if (forced_keys_) return *forced_keys_;
+    if (parked_conn_) return {};
     const ImGuiIO& io = ImGui::GetIO();
     return {io.KeyShift, io.KeyCtrl, io.KeyAlt};
 }
 
 void ClientApp::run_with_keys(std::string_view line, net::SlotClickKeys keys) {
     while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
-    if (!conn_ || line.empty()) return;
+    auto* c = automation_conn();
+    if (!c || line.empty()) return;
+    UiHost& host = automation_ability_host();
     const std::optional<net::SlotClickKeys> before = forced_keys_; // (nested: /shiftkey /nomodkey ...)
-    const auto mods_before = ui_host_.forced_mods;
+    const auto mods_before = host.forced_mods;
     forced_keys_ = keys;
-    ui_host_.forced_mods = std::array<bool, 2>{keys.shift, keys.ctrl};
-    conn_->send_command(std::string(line));
+    host.forced_mods = std::array<bool, 2>{keys.shift, keys.ctrl};
+    c->send_command(std::string(line));
     forced_keys_ = before;
-    ui_host_.forced_mods = mods_before;
+    host.forced_mods = mods_before;
 }
 
 void ClientApp::notify_command(std::string_view args) {
-    if (conn_) run_notify_command(ui_host_, ui_api_.get(), args);
+    if (automation_conn()) run_notify_command(automation_ability_host(), parked_conn_ ? nullptr : ui_api_.get(), args);
 }
 
 bool ClientApp::window_act(std::string_view window, std::string_view child, std::string_view action) {
@@ -193,13 +196,14 @@ bool ClientApp::window_act(std::string_view window, std::string_view child, std:
 // MQ clicks the slot's window, so a closed bag's slot works only through its fallbacks; here every slot works as if
 // its window were open.
 void ClientApp::itemnotify_command(std::string_view args) {
-    if (!conn_) return;
+    auto* c = automation_conn();
+    if (!c) return;
     const game::ItemNotify n = game::parse_item_notify(args);
     if (!n.error.empty()) {
-        conn_->ui_message(n.error);
+        c->ui_message(n.error);
         return;
     }
-    const auto& inv = conn_->inventory();
+    const auto& inv = c->inventory();
     std::optional<net::ItemSlot> slot = n.slot;
     if (!slot) { // an item carried, by id or exact name: the first in slot order, bags' contents after their bag
         auto match = [&](const net::Item& it) {
@@ -219,8 +223,8 @@ void ClientApp::itemnotify_command(std::string_view args) {
             if (slot) break;
         }
         if (!slot) {
-            conn_->ui_message(n.item_id ? std::format("Item '#{}' not found.", n.item_id)
-                                        : std::format("Item '{}' not found.", n.item_name));
+            c->ui_message(n.item_id ? std::format("Item '#{}' not found.", n.item_id)
+                                     : std::format("Item '{}' not found.", n.item_name));
             return;
         }
     }
@@ -228,33 +232,70 @@ void ClientApp::itemnotify_command(std::string_view args) {
     if (slot->sub >= 0) {
         const net::Item* bag = inv.at(slot->parent());
         if (!bag || !bag->is_bag()) {
-            conn_->ui_message(std::format("There was no container in slot {}", slot->slot));
+            c->ui_message(std::format("There was no container in slot {}", slot->slot));
             return;
         }
         if (slot->sub >= bag->bag_slots) {
-            conn_->ui_message(std::format("{} is not a valid slot for this container.", slot->sub));
+            c->ui_message(std::format("{} is not a valid slot for this container.", slot->sub));
             return;
         }
     }
     const net::SlotClickKeys keys = command_keys();
     switch (n.notification) {
-    case game::ItemNotification::LeftMouseUp: conn_->click_slot(*slot, keys.shift, keys.ctrl); break;
+    case game::ItemNotification::LeftMouseUp: c->click_slot(*slot, keys.shift, keys.ctrl); break;
     case game::ItemNotification::RightMouseUp:
-        if (ui_api_) ui_api_->right_click_item(*slot, keys);
-        else conn_->right_click_item(*slot, keys);
+        if (!parked_conn_ && ui_api_) ui_api_->right_click_item(*slot, keys);
+        else c->right_click_item(*slot, keys);
         break;
     case game::ItemNotification::RightMouseHeld: {
+        if (parked_conn_ || !item_ui_) break;
         const net::Item* it = nullptr;
         if (slot->type == net::kInvCorpse) {
-            const auto& loot = conn_->loot_session();
+            const auto& loot = c->loot_session();
             if (loot && loot->open)
                 if (auto f = loot->items.find(slot->slot); f != loot->items.end()) it = &f->second;
         } else {
             it = inv.at(*slot);
         }
-        if (it && item_ui_) item_ui_->inspect(*it);
+        if (it) item_ui_->inspect(*it);
         break;
     }
+    }
+}
+
+void ClientApp::click_target_command(std::string_view args) {
+    auto* c = automation_conn();
+    if (!c) return;
+    std::string button, where;
+    {
+        std::string_view rest = args;
+        auto next = [&rest] {
+            while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+            const std::size_t end = std::min(rest.find(' '), rest.size());
+            std::string w(rest.substr(0, end));
+            rest.remove_prefix(end);
+            for (char& ch : w) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return w;
+        };
+        button = next();
+        where = next();
+    }
+    if ((button != "left" && button != "right") || where != "target") {
+        c->ui_message("[MQ] /click: only /click left target and /click right target are supported.");
+        return;
+    }
+    const std::uint32_t id = c->world().target_id;
+    if (!id || !c->world().spawns.contains(id)) return;
+    if (parked_conn_) {
+        if (button == "left") {
+            if (c->inventory().cursor() || c->held_coin()) c->give_to(id);
+            else c->set_target(id);
+        } else {
+            app::right_click_spawn(*c, id, false);
+        }
+    } else {
+        if (button == "left") left_click_spawn(id);
+        else right_click_spawn(id);
     }
 }
 

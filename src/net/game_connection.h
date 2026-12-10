@@ -729,7 +729,16 @@ public:
     // ... and the velocity, world units per tick (the movement's 50 ms step; MQ2Nav's SpeedX/Y/Z).
     const glm::vec3& player_velocity() const { return velocity_; }
     bool player_stationary() const { return !moving_ && velocity_ == glm::vec3(0.0f) && speed_run_ == 0.0f; }
-    float player_heading() const { return heading_; }
+    glm::vec3 player_position() const {
+        if (motion_known_) return position_;
+        if (const game::Spawn* me = world_.player()) return me->position;
+        return position_;
+    }
+    float player_heading() const {
+        if (motion_known_) return heading_;
+        if (const game::Spawn* me = world_.player()) return me->heading;
+        return heading_;
+    }
     // Zone points of the current zone (OP_SendZonepoints): targets by zone_points.number.
     const std::vector<ZonePoint>& zone_points() const { return zone_points_; }
     // The server's zone connections for the map's zone finder (net/zone_link_packets.h): asked at most once a session,

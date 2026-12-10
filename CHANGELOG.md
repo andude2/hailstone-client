@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `/tar` now acts as an alias for MacroQuest's `/target` spawn-search syntax (such as `/tar pc <name>` and `/tar id <n>`), matching scripts that shorten `/target` to `/tar`.
+- When you view or drive a headless crew character in the graphical window, your parked character now honours summons (such as Call of the Hero), zone-change requests (such as entering instances or ports), server position corrections, and client automation commands instead of dropping them while parked.
 - MacroQuest Lua scripts can read `mq.TLO.Lua.Dir()` (the folder the scripts are in) and `mq.TLO.Lua.Script[name].Status()`, and `ImHashStr(text)` is a script global again. A TLO the client does not have (`mq.TLO.SmartLoot`, say) now reads as NULL, as MacroQuest gives it, so a script's `if not mq.TLO.X then` test answers as it does there; a TLO that is there stays a TLO value even when its value is NULL.
 - MacroQuest Lua scripts that `require('mq.ICONS')` (or `mq/icons`, `mq.icons`, `mq/Icons`, in any case) now load the icon names: the spelling was fixed to four exact names, while scripts ask for it in the case they were written with.
 - MacroQuest Lua scripts that `require('mq.Set')` (or `mq.set`, `mq/Set`, `mq/set`, in any case) now load: the client's own set type, with `Set.new(table)` and the set's `:add`, `:remove`, `:contains`, `:toList()` and `:print()`.

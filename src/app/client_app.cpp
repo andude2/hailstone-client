@@ -2,6 +2,7 @@
 
 #include "app/client_app_internal.h"
 #include "app/headless_app.h"
+#include "app/parked_teleport.h"
 #include "app/ui_visibility.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
@@ -227,7 +228,7 @@ int ClientApp::run() {
         }
         frame_steps_ = step_clock_.advance(static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(now - start_time_).count()));
-        if (conn_) {
+        if (conn_ || parked_conn_) {
             // The steps on the connection's clock, for its timers that run once a frame (memorizing, the ticks).
             std::optional<std::vector<std::int64_t>> steps;
             if (step_clock_.fixed()) {
@@ -237,7 +238,8 @@ int ClientApp::run() {
                 for (const auto& st : frame_steps_)
                     steps->push_back(conn_now - std::max<std::int64_t>(0, real_ms - static_cast<std::int64_t>(st.ms)));
             }
-            conn_->set_game_steps(std::move(steps));
+            if (parked_conn_) parked_conn_->set_game_steps(steps);
+            if (conn_) conn_->set_game_steps(std::move(steps));
         }
 
         // The Update phase's sections, for the hitch log: a zone's load runs in update_connection, a new race's
@@ -1876,6 +1878,10 @@ void ClientApp::update_guide() {
 void ClientApp::pump_parked_connection() {
     if (!parked_conn_) return;
     parked_conn_->update();
+    auto floor_below = [this](const glm::vec3& pos) -> std::optional<float> {
+        return parked_uses_loaded_collision() ? collision_->floor_below(pos, 1.0f) : std::nullopt;
+    };
+    app::apply_parked_motion_correction(*parked_conn_, floor_below);
     // Extended targets are the parked character's too: a change here says whether the server cleared them while
     // another character was shown or the return path does.
     {
@@ -2054,6 +2060,7 @@ bool ClientApp::switch_to_crew(const std::filesystem::path& file, bool interact,
         parked_server_name_ = std::exchange(char_view_.server_name, {});
         parked_stats_ = std::make_unique<StatsUi>(game_);
         parked_ability_host_.conn = parked_conn_.get();
+        if (parked_conn_ && !parked_conn_->has_line_of_sight()) install_connection_hooks(*parked_conn_);
         automation_->set_parked_character(parked_conn_.get(), parked_server_name_, false);
         if (!reuse_scene) unload_zone();
     } else {
@@ -2202,7 +2209,7 @@ void ClientApp::release_observe() {
     if (conn_) {
         if (reuse_scene) rebind_observe_scene();
         else if (auto pending = conn_->take_zone_to_load()) load_zone(*pending);
-        else if (const auto& current = conn_->zone_info()) load_zone(current->zone_short_name);
+        else if (conn_->in_zone() && conn_->zone_info()) load_zone(conn_->zone_info()->zone_short_name);
         log::info("crew: back to {}", conn_->character_name());
     }
 }

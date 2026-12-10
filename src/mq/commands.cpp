@@ -220,53 +220,52 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
         run_nested(args);
         --squelch_;
     });
-    h.add_command(
-        owner_, "/target",
-        [this](std::string_view args) {
-            const Context& ctx = env_.context();
-            if (!ctx.conn || !env_.set_target) return;
-            args = trim_target(args);
-            const game::WorldState& world = ctx.conn->world();
-            // MQ: /target with nothing, or with "myself" among its words, targets the player (MQCommands.cpp
-            // Target: myself anywhere wins over the rest of the search). Words split at a space or a tab, as in a
-            // spawn search.
-            if (args.empty() || has_word(args, "myself")) {
-                env_.set_target(world.player_id);
-                return;
-            }
-            if (iequals(args, "clear")) {
-                env_.set_target(0);
-                return;
-            }
-            if (iequals(args, "mycorpse")) {
-                std::string mine = ctx.conn->character_name() + "'s corpse";
-                SpawnSearch q = parse_spawn_search("pccorpse");
-                for (const game::Spawn* s : search_spawns(q, world, sources_of(*ctx.conn)))
-                    if (icontains(s->name, ctx.conn->character_name())) {
-                        env_.set_target(s->id);
-                        return;
-                    }
-                say("There are no spawns matching: (" + mine + ")");
-                return;
-            }
-            SearchSources sources = sources_of(*ctx.conn);
-            sources.can_see = ctx.can_see;
-            const SpawnSearch search = parse_spawn_search(args, sources.guild);
-            const auto found = search_spawns(search, world, sources);
-            // RoF2's choice is a plain /target's; next / prev ask for cycling, which it cannot answer.
-            if (search.direction == SpawnSearch::Direction::Nearest && search.kind == SpawnSearch::Kind::Any &&
-                !search.id && !search.name.empty()) {
-                if (const game::Spawn* s = rof2_target_choice(found, search.name, world)) {
+    auto target_cmd = [this](std::string_view args) {
+        const Context& ctx = env_.context();
+        if (!ctx.conn || !env_.set_target) return;
+        args = trim_target(args);
+        const game::WorldState& world = ctx.conn->world();
+        // MQ: /target with nothing, or with "myself" among its words, targets the player (MQCommands.cpp
+        // Target: myself anywhere wins over the rest of the search). Words split at a space or a tab, as in a
+        // spawn search.
+        if (args.empty() || has_word(args, "myself")) {
+            env_.set_target(world.player_id);
+            return;
+        }
+        if (iequals(args, "clear")) {
+            env_.set_target(0);
+            return;
+        }
+        if (iequals(args, "mycorpse")) {
+            std::string mine = ctx.conn->character_name() + "'s corpse";
+            SpawnSearch q = parse_spawn_search("pccorpse");
+            for (const game::Spawn* s : search_spawns(q, world, sources_of(*ctx.conn)))
+                if (icontains(s->name, ctx.conn->character_name())) {
                     env_.set_target(s->id);
                     return;
                 }
-            } else if (const game::Spawn* s = pick_target(search, found, world)) {
+            say("There are no spawns matching: (" + mine + ")");
+            return;
+        }
+        SearchSources sources = sources_of(*ctx.conn);
+        sources.can_see = ctx.can_see;
+        const SpawnSearch search = parse_spawn_search(args, sources.guild);
+        const auto found = search_spawns(search, world, sources);
+        // RoF2's choice is a plain /target's; next / prev ask for cycling, which it cannot answer.
+        if (search.direction == SpawnSearch::Direction::Nearest && search.kind == SpawnSearch::Kind::Any &&
+            !search.id && !search.name.empty()) {
+            if (const game::Spawn* s = rof2_target_choice(found, search.name, world)) {
                 env_.set_target(s->id);
                 return;
             }
-            say(std::format("There are no spawns matching: ({})", args));
-        },
-        plugin::kCapTarget);
+        } else if (const game::Spawn* s = pick_target(search, found, world)) {
+            env_.set_target(s->id);
+            return;
+        }
+        say(std::format("There are no spawns matching: ({})", args));
+    };
+    h.add_command(owner_, "/target", target_cmd, plugin::kCapTarget);
+    h.add_command(owner_, "/tar", target_cmd, plugin::kCapTarget);
     h.add_command(
         owner_, "/face",
         [this](std::string_view args) {

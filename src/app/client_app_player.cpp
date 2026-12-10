@@ -584,37 +584,7 @@ void ClientApp::update_player(float dt) {
     // Spell sight lines test the current scene, including doors and moving objects.
     // Each new connection is given its hooks once. (Not a test on the connection's address: a new connection can be
     // allocated where the freed one was, after /camp or a return to character select.)
-    if (!conn_->has_line_of_sight()) {
-        conn_->set_line_of_sight([this](const glm::vec3& a, const glm::vec3& b) {
-            return world_line_of_sight(a, b);
-        });
-        // OP_RequestClientZoneChange: DoTeleportB on the player (a #goto in this zone moves without zoning).
-        // Capture the owning connection so a parked character's summon never moves the active crew view's body.
-        const net::GameConnection* owner = conn_.get();
-        conn_->set_teleport_handler([this, owner](const game::TeleportBArgs& a) {
-            if (conn_.get() == owner) teleport_b(a, "zone change request");
-        });
-        // The slash commands whose original works on the Actions window's state (net::GameConnection::
-        // set_app_commands).
-        conn_->set_app_commands([this](std::string_view handler, const std::string& args) {
-            if (handler == "Cmd_stopsocial") { // Cmd_stopsocial @0x4e8a80: Social_Stop(-1, 0)
-                if (actions_ui_) actions_ui_->stop_social();
-                return true;
-            }
-            if (handler == "Cmd_bodytint") { // Cmd_bodytint @0x4ebca0: toggles CBodyTintWnd
-                if (ui_api_) ui_api_->toggle("BodyTintWnd");
-                return true;
-            }
-            if (handler == "Cmd_facepick") { // Cmd_facepick @0x4ebc80: __ExecuteCmd(0x1ec, 1, 0)
-                player_customization_key();
-                return true;
-            }
-            if (handler != "Cmd_doability" || !actions_ui_) return false;
-            actions_ui_->doability_command(*conn_, stats_ui_ ? stats_ui_->character() : nullptr, ability_view(), args,
-                                           [this](std::string_view name) { return use_ability_named(ui_host_, name); });
-            return true;
-        });
-    }
+    if (!conn_->has_line_of_sight()) install_connection_hooks(*conn_);
     // The player's own move, turn or strafe keys this frame (not a script's /keypress): they end /nav's walk, and
     // they alone end /follow when its mesh help strafed (below).
     bool player_moved = false;
@@ -1415,6 +1385,55 @@ void ClientApp::update_player(float dt) {
         customization_camera_on_ = false;
         camera_.fov_units = customization_saved_fov_;
     }
+}
+
+void ClientApp::install_connection_hooks(net::GameConnection& target) {
+    // Capture the owning connection so a parked character's sight lines, summons, and app commands keep acting on
+    // its own connection rather than leaking onto or being dropped by the active crew view.
+    const net::GameConnection* owner = &target;
+    target.set_line_of_sight([this, owner](const glm::vec3& a, const glm::vec3& b) {
+        if (conn_.get() == owner) return world_line_of_sight(a, b);
+        if (parked_conn_.get() == owner) return parked_line_of_sight(a, b);
+        return true;
+    });
+    // OP_RequestClientZoneChange: DoTeleportB on the owning player (a #goto in this zone moves without zoning).
+    target.set_teleport_handler([this, owner](const game::TeleportBArgs& a) {
+        if (conn_.get() == owner) teleport_b(a, "zone change request");
+        else if (parked_conn_.get() == owner) teleport_parked_b(a, "zone change request");
+    });
+    // The slash commands whose original works on the Actions window's state (net::GameConnection::
+    // set_app_commands).
+    target.set_app_commands([this, owner](std::string_view handler, const std::string& args) {
+        if (conn_.get() == owner) {
+            if (handler == "Cmd_stopsocial") { // Cmd_stopsocial @0x4e8a80: Social_Stop(-1, 0)
+                if (actions_ui_) actions_ui_->stop_social();
+                return true;
+            }
+            if (handler == "Cmd_bodytint") { // Cmd_bodytint @0x4ebca0: toggles CBodyTintWnd
+                if (ui_api_) ui_api_->toggle("BodyTintWnd");
+                return true;
+            }
+            if (handler == "Cmd_facepick") { // Cmd_facepick @0x4ebc80: __ExecuteCmd(0x1ec, 1, 0)
+                player_customization_key();
+                return true;
+            }
+            if (handler != "Cmd_doability" || !actions_ui_) return false;
+            actions_ui_->doability_command(*conn_, stats_ui_ ? stats_ui_->character() : nullptr, ability_view(), args,
+                                           [this](std::string_view name) { return use_ability_named(ui_host_, name); });
+            return true;
+        }
+        if (parked_conn_.get() == owner) {
+            if (handler == "Cmd_stopsocial" || handler == "Cmd_bodytint" || handler == "Cmd_facepick") return true;
+            if (handler != "Cmd_doability" || !actions_ui_) return false;
+            actions_ui_->doability_command(*parked_conn_, parked_stats_ ? parked_stats_->character() : nullptr,
+                                           parked_ability_view(), args,
+                                           [this](std::string_view name) {
+                                               return use_ability_named(parked_ability_host_, name);
+                                           });
+            return true;
+        }
+        return false;
+    });
 }
 
 } // namespace hailstone::app::client_internal

@@ -1,6 +1,7 @@
 // ClientApp: Mouse picking, clicks on spawns, doors and ground objects, zone-line teleports.
 
 #include "app/client_app_internal.h"
+#include "app/parked_teleport.h"
 
 namespace hailstone::app::client_internal {
 
@@ -836,6 +837,23 @@ bool ClientApp::teleport_b(const game::TeleportBArgs& a, const char* what,
         log::info("{}: moved within the zone to ({:.1f}, {:.1f}, {:.1f})", what, p.x, p.y, p.z);
     }
     return ok;
+}
+
+bool ClientApp::parked_uses_loaded_collision() const {
+    return parked_conn_ && collision_ && !loaded_zone_name_.empty() &&
+           iequals(loaded_zone_name_, parked_conn_->world().zone_short_name);
+}
+
+bool ClientApp::parked_line_of_sight(const glm::vec3& a, const glm::vec3& b) const {
+    return !parked_uses_loaded_collision() || collision_->line_of_sight(a, b);
+}
+
+bool ClientApp::teleport_parked_b(const game::TeleportBArgs& a, const char* what) {
+    if (!parked_conn_) return false;
+    auto floor_below = [this](const glm::vec3& pos) -> std::optional<float> {
+        return parked_uses_loaded_collision() ? collision_->floor_below(pos, 0.0f) : std::nullopt;
+    };
+    return app::apply_parked_teleport(*parked_conn_, a, floor_below, what).handled;
 }
 
 } // namespace hailstone::app::client_internal

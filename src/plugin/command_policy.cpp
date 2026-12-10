@@ -89,7 +89,7 @@ constexpr std::pair<std::string_view, std::string_view> kStockAliases[] = {
 };
 
 constexpr std::string_view kCommonShortNames[] = {
-    "/alt", "/autoinv", "/con", "/disc", "/g", "/inv", "/loc", "/r", "/t", "/wh",
+    "/alt", "/autoinv", "/con", "/disc", "/g", "/inv", "/loc", "/r", "/t", "/tar", "/wh",
 };
 
 constexpr std::pair<std::string_view, std::string_view> kStockDescriptions[] = {

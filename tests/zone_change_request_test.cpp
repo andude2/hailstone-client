@@ -2,7 +2,9 @@
 // connection a teleport handler: a #goto in the player's own zone moves the player instead of zoning.
 #include <doctest/doctest.h>
 
+#include "app/parked_teleport.h"
 #include "core/byte_io.h"
+#include "net/movement_packets.h"
 #include "net/packet_io.h"
 #include "net/zone_packets.h"
 #include "mq_test_world.h"
@@ -112,4 +114,147 @@ TEST_CASE("OP_NewZone: a short name that is a path is not used for the zone's fi
     c.receive_zone_packet_for_test(net::encode(nz));
     CHECK(c.world().zone_short_name == "qeynos2");
     CHECK(c.take_zone_to_load() == std::optional<std::string>("qeynos2"));
+}
+
+namespace {
+
+net::AppPacket make_zone_change_request(std::uint16_t zone, std::uint16_t instance, std::uint32_t arg8,
+                                        float server_y, float server_x, float server_z, float heading,
+                                        std::uint32_t reason) {
+    ByteWriter b;
+    b.le<std::uint16_t>(zone);
+    b.le<std::uint16_t>(instance);
+    b.le<std::uint32_t>(arg8);
+    b.f32(server_y);
+    b.f32(server_x);
+    b.f32(server_z);
+    b.f32(heading);
+    b.le<std::uint32_t>(reason);
+    for (int i = 0; i < 144 / 4 + 1; ++i) b.le<std::uint32_t>(0);
+    return net::make_packet(net::Op::RequestClientZoneChange, std::move(b));
+}
+
+void set_zone_and_instance(net::GameConnection& c, std::uint16_t zone_id, std::uint16_t instance_id,
+                           float safe_x = 0.0f, float safe_y = 0.0f, float safe_z = 0.0f) {
+    net::NewZone nz;
+    nz.zone_short_name = "sebilis";
+    nz.zone_long_name = "The Ruins of Sebilis";
+    nz.zone_id = zone_id;
+    nz.safe_x = safe_x;
+    nz.safe_y = safe_y;
+    nz.safe_z = safe_z;
+    c.receive_zone_packet_for_test(net::encode(nz));
+    net::PlayerProfile pp;
+    pp.zone_id = zone_id;
+    pp.zone_instance = instance_id;
+    c.set_profile_for_test(pp);
+}
+
+} // namespace
+
+TEST_CASE("Parked connection honours same-zone OP_RequestClientZoneChange (Call of the Hero) independently") {
+    mq_test::World parked_world("hailstone_parked_same_zone_test");
+    mq_test::World active_world("hailstone_active_view_same_zone_test");
+    net::GameConnection& parked = *parked_world.conn;
+    net::GameConnection& active = *active_world.conn;
+    set_zone_and_instance(parked, 89, 968);
+    active.set_player_motion({50.0f, 60.0f, 7.0f}, 40.0f, glm::vec3(0.0f), false);
+
+    app::ParkedTeleportResult res;
+    parked.set_teleport_handler([&](const game::TeleportBArgs& a) {
+        res = app::apply_parked_teleport(
+            parked, a, [](const glm::vec3&) -> std::optional<float> { return std::nullopt; }, "zone change request");
+    });
+
+    parked.receive_zone_packet_for_test(make_zone_change_request(89, 968, 0xffffffffu, -186.0f, -371.0f, 4.0f, 128.0f, 1));
+    CHECK(res.handled);
+    CHECK(res.local);
+    CHECK_FALSE(res.move_to_zone);
+    CHECK(parked.player_position().x == doctest::Approx(-186.0f));
+    CHECK(parked.player_position().y == doctest::Approx(-371.0f));
+    CHECK(parked.player_position().z == doctest::Approx(4.0f));
+    CHECK(parked.player_heading() == doctest::Approx(128.0f));
+    REQUIRE(parked.world().player() != nullptr);
+    CHECK(parked.world().player()->position.x == doctest::Approx(-186.0f));
+    CHECK(parked.world().player()->position.y == doctest::Approx(-371.0f));
+    CHECK(parked.world().player()->position.z == doctest::Approx(4.0f));
+    CHECK(active.player_position().x == doctest::Approx(50.0f));
+    CHECK(active.player_position().y == doctest::Approx(60.0f));
+    CHECK(active.player_position().z == doctest::Approx(7.0f));
+
+    // Sentinel coordinates (>= 999999 / heading 513) preserve the parked player's existing pose.
+    res = {};
+    parked.receive_zone_packet_for_test(
+        make_zone_change_request(89, 968, 0xffffffffu, 1000000.0f, 1000000.0f, 12.5f, 513.0f, 1));
+    CHECK(res.handled);
+    CHECK(res.local);
+    CHECK(parked.player_position().x == doctest::Approx(-186.0f));
+    CHECK(parked.player_position().y == doctest::Approx(-371.0f));
+    CHECK(parked.player_position().z == doctest::Approx(12.5f));
+    CHECK(parked.player_heading() == doctest::Approx(128.0f));
+}
+
+TEST_CASE("Parked connection routes cross-zone OP_RequestClientZoneChange (instance entry) to move_to_zone") {
+    mq_test::World parked_world("hailstone_parked_cross_zone_test");
+    net::GameConnection& parked = *parked_world.conn;
+    set_zone_and_instance(parked, 89, 968);
+    parked.set_player_motion({5.0f, 6.0f, 7.0f}, 32.0f, glm::vec3(0.0f), false);
+
+    app::ParkedTeleportResult res;
+    parked.set_teleport_handler([&](const game::TeleportBArgs& a) {
+        res = app::apply_parked_teleport(
+            parked, a, [](const glm::vec3&) -> std::optional<float> { return std::nullopt; }, "zone change request");
+    });
+
+    parked.receive_zone_packet_for_test(make_zone_change_request(108, 42, 0xffffffffu, 10.0f, 20.0f, 3.0f, 64.0f, 0));
+    CHECK(res.handled);
+    CHECK_FALSE(res.local);
+    REQUIRE(res.move_to_zone);
+    CHECK(res.move_to_zone->zone == static_cast<std::int32_t>(108u | (42u << 16)));
+    CHECK(res.move_to_zone->x == doctest::Approx(10.0f));
+    CHECK(res.move_to_zone->y == doctest::Approx(20.0f));
+    CHECK(res.move_to_zone->z == doctest::Approx(3.0f));
+    CHECK(res.move_to_zone->heading == 64);
+    CHECK(parked.player_position().x == doctest::Approx(5.0f));
+    CHECK(parked.player_position().y == doctest::Approx(6.0f));
+    CHECK(parked.player_position().z == doctest::Approx(7.0f));
+}
+
+TEST_CASE("apply_parked_motion_correction drains pending rubberband and floor-settle corrections") {
+    mq_test::World w("hailstone_parked_motion_correction_test");
+    net::GameConnection& c = *w.conn;
+    set_zone_and_instance(c, 89, 0, 200.0f, 100.0f, 50.0f);
+    {
+        auto& world = net::GameConnectionTestAccess::world(c);
+        auto it = world.spawns.find(world.player_id);
+        REQUIRE(it != world.spawns.end());
+        it->second.heights.avatar_height = 5.0f;
+    }
+
+    ByteWriter rubber;
+    rubber.le<std::uint32_t>(1);
+    rubber.f32(78.5f);
+    rubber.f32(-54.25f);
+    rubber.f32(12.0f);
+    rubber.f32(128.0f);
+    rubber.le<std::uint64_t>(0);
+    rubber.le<std::uint32_t>(0);
+    c.receive_zone_packet_for_test(net::AppPacket(net::kOpRubberbandPlayer, rubber.take()));
+
+    CHECK(app::apply_parked_motion_correction(c, [](const glm::vec3&) { return std::optional<float>(999.0f); }));
+    CHECK_FALSE(c.take_server_motion_correction().has_value());
+    CHECK(c.player_position().x == doctest::Approx(78.5f));
+    CHECK(c.player_position().y == doctest::Approx(-54.25f));
+    CHECK(c.player_position().z == doctest::Approx(12.0f));
+    CHECK(c.player_heading() == doctest::Approx(128.0f));
+    CHECK(c.world().player()->position.x == doctest::Approx(78.5f));
+    CHECK_FALSE(app::apply_parked_motion_correction(c, [](const glm::vec3&) { return std::nullopt; }));
+
+    // kOpRestoreLocalPosition settles onto floor + avatar_height.
+    c.receive_zone_packet_for_test(net::AppPacket(net::kOpRestoreLocalPosition));
+    CHECK(app::apply_parked_motion_correction(c, [](const glm::vec3&) { return std::optional<float>(40.0f); }));
+    CHECK_FALSE(c.take_server_motion_correction().has_value());
+    CHECK(c.player_position().x == doctest::Approx(100.0f)); // NewZone safe_y -> world x
+    CHECK(c.player_position().y == doctest::Approx(200.0f)); // NewZone safe_x -> world y
+    CHECK(c.player_position().z == doctest::Approx(45.0f));  // floor 40 + avatar_height 5
 }

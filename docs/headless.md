@@ -255,7 +255,9 @@ worker's inventory and dialog state.
 
 The worker keeps its own plugins and scripts running. The graphical character's
 plugins and scripts also keep receiving pulses and reading its original
-connection while parked. Their windows and overlays return with **Release**.
+connection while parked, and its connection still honours summons, zone-change
+requests, and server position corrections in the background. Their windows and
+overlays return with **Release**.
 Controls tied to the graphical scene, such as navigation and keypresses,
 are unavailable to the parked character. The viewer follows
 live server packets and the worker's position and state about ten times a

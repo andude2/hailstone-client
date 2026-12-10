@@ -569,6 +569,27 @@ AbilityView ClientApp::ability_view() const {
     return v;
 }
 
+AbilityView ClientApp::parked_ability_view() const {
+    AbilityView v;
+    if (!parked_conn_) return v;
+    v.position = parked_conn_->player_position();
+    v.heading = parked_conn_->player_heading();
+    v.velocity = parked_conn_->player_velocity();
+    const auto& world = parked_conn_->world();
+    if (auto it = world.spawns.find(world.target_id); it != world.spawns.end()) {
+        if (parked_uses_loaded_collision()) {
+            const game::Spawn* me = world.player();
+            const float eye = me ? me->heights.avatar_height : 0.0f;
+            const glm::vec3 from = v.position + glm::vec3(0.0f, 0.0f, eye);
+            const glm::vec3 to = it->second.position + glm::vec3(0.0f, 0.0f, 1.0f);
+            v.can_see_target = collision_->line_of_sight(from, to);
+        } else {
+            v.can_see_target = true;
+        }
+    }
+    return v;
+}
+
 // The player's melee range of a spawn (__get_melee_range over both spawns' MeleeRadius, model scale and
 // AvatarHeight), for /stick's default distance; nullopt without such a spawn.
 std::optional<float> ClientApp::melee_range_to(std::uint32_t id) const {

@@ -75,6 +75,27 @@ TEST_CASE("Automation: /foreground raises this client window") {
     CHECK(h.window_raises == 1);
 }
 
+TEST_CASE("Automation: /tar aliases MQ /target spawn search and stock command catalog") {
+    AutomationHost h;
+    std::string line = "/tar pc Groupie";
+    CHECK(h.automation->hooks().command(line));
+    CHECK(h.world.conn->world().target_id == 12);
+
+    line = "/tar id 10";
+    CHECK(h.automation->hooks().command(line));
+    CHECK(h.world.conn->world().target_id == 10);
+
+    line = "/tar clear";
+    CHECK(h.automation->hooks().command(line));
+    CHECK(h.world.conn->world().target_id == 0);
+
+    CHECK(plugin::canonical_command_name("/tar") == "/target");
+    const auto rows = plugin::command_catalog(h.automation->hooks().commands());
+    CHECK(std::none_of(rows.begin(), rows.end(), [](const plugin::CommandCatalogEntry& e) {
+        return e.name == "/tar";
+    }));
+}
+
 TEST_CASE("Automation: crew view preserves the parked native plugin's pulses and XTargets") {
     mq_test::World graphical{"crew_automation_graphical"};
     mq_test::World observer{"crew_automation_observer"};

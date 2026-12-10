@@ -707,19 +707,19 @@ public:
         // MacroQuest's commands that act for the player (docs/commands.md), registered as the client's so they come
         // before the game's abbreviations (/click is /clickthrough there, /memspell /memspellset).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/makemevisible", [this](std::string_view) {
-            if (conn_) conn_->make_me_visible(false); // CharacterZoneClient::MakeMeVisible(0, false), as MQ calls it
+            if (auto* c = automation_conn()) c->make_me_visible(false); // CharacterZoneClient::MakeMeVisible(0, false), as MQ calls it
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/removelev", [this](std::string_view) {
-            if (conn_) conn_->removelev_command();
+            if (auto* c = automation_conn()) c->removelev_command();
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/removeaura", [this](std::string_view args) {
-            if (conn_) conn_->removeaura_command(args);
+            if (auto* c = automation_conn()) c->removeaura_command(args);
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/removebuff", [this](std::string_view args) {
-            if (conn_) conn_->removebuff_command(args);
+            if (auto* c = automation_conn()) c->removebuff_command(args);
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/removepetbuff", [this](std::string_view args) {
-            if (conn_) conn_->removepetbuff_command(args);
+            if (auto* c = automation_conn()) c->removepetbuff_command(args);
         }, plugin::kCapActions);
         // MQ's /beep: a sound only, as /echo writes only (beep_command).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/beep", [this](std::string_view args) {
@@ -738,26 +738,27 @@ public:
         for (const auto& entry : kPopups) {
             const mq::PopupKind kind = entry.second; // (not a structured binding: Apple Clang will not capture one)
             automation_->hooks().add_command(plugin::Hooks::kClient, entry.first, [this, kind](std::string_view args) {
-                if (!conn_) return;
+                auto* c = automation_conn();
+                if (!c) return;
                 mq::Popup p = mq::parse_popup(args, kind);
                 if (!p.usage.empty()) {
-                    conn_->client_message(p.usage); // the client's own codes
+                    c->client_message(p.usage); // the client's own codes
                     return;
                 }
                 // The player's escapes as codes, the BEL a ${...} brought in out (mq/typed_escapes.h), as /echo.
                 p.text = mq::typed_line(p.text, !plugin::caller_name().empty());
-                mq::show_popup(conn_->text_overlay(), p, static_cast<std::uint32_t>(net::GameConnection::now_ms()));
-                if (kind == mq::PopupKind::Echo) conn_->client_message(mq::popup_echo_line(p));
+                mq::show_popup(c->text_overlay(), p, static_cast<std::uint32_t>(net::GameConnection::now_ms()));
+                if (kind == mq::PopupKind::Echo) c->client_message(mq::popup_echo_line(p));
             });
         }
         automation_->hooks().add_command(plugin::Hooks::kClient, "/memspell", [this](std::string_view args) {
-            if (conn_) conn_->memspell_command(args);
+            if (auto* c = automation_conn()) c->memspell_command(args);
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/itemnotify", [this](std::string_view args) {
             itemnotify_command(args);
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/combine", [this](std::string_view args) {
-            if (conn_) conn_->combine_command(args);
+            if (auto* c = automation_conn()) c->combine_command(args);
         }, plugin::kCapActions);
         automation_->hooks().add_command(plugin::Hooks::kClient, "/notify", [this](std::string_view args) {
             notify_command(args);
@@ -778,29 +779,7 @@ public:
         // (LeftClickedOnPlayer: with an item on the cursor, the item is given; RightClickedOnPlayer: loot, talk ...).
         // MQ's other places (center, item, a screen point) are not here.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/click", [this](std::string_view args) {
-            if (!conn_) return;
-            std::string button, where;
-            {
-                std::string_view rest = args;
-                auto next = [&rest] {
-                    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-                    const std::size_t end = std::min(rest.find(' '), rest.size());
-                    std::string w(rest.substr(0, end));
-                    rest.remove_prefix(end);
-                    for (char& c : w) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    return w;
-                };
-                button = next();
-                where = next();
-            }
-            if ((button != "left" && button != "right") || where != "target") {
-                conn_->ui_message("[MQ] /click: only /click left target and /click right target are supported.");
-                return;
-            }
-            const std::uint32_t id = conn_->world().target_id;
-            if (!id || !conn_->world().spawns.contains(id)) return;
-            if (button == "left") left_click_spawn(id);
-            else right_click_spawn(id);
+            click_target_command(args);
         }, plugin::kCapActions);
         stats_ui_->set_open(opts_.show_stats);
         // The performance window (app/perf_ui.h): Ctrl+Shift+P, /perf, or ui.perf_window=1.
@@ -1552,9 +1531,12 @@ private:
     // __ExecuteCmd(0x1ec) (key 492, /facepick): the player customization window.
     void player_customization_key();
     AbilityView ability_view() const;
+    AbilityView parked_ability_view() const;
     std::optional<bool> can_see_spawn(std::uint32_t id) const;
     bool world_line_of_sight(const glm::vec3& from, const glm::vec3& to,
                              const game::IsoReveal* reveal = nullptr) const;
+    bool parked_uses_loaded_collision() const;
+    bool parked_line_of_sight(const glm::vec3& a, const glm::vec3& b) const;
     void prepare_target_cycle();
     std::optional<float> melee_range_to(std::uint32_t id) const;
     void abilities_test(MovementKeys& mk);
@@ -1601,6 +1583,7 @@ private:
     net::SlotClickKeys command_keys() const;
     // /nomodkey, /shiftkey, /ctrlkey: `line` run through the command interpreter with these keys forced.
     void run_with_keys(std::string_view line, net::SlotClickKeys keys);
+    void click_target_command(std::string_view args);
     std::optional<net::SlotClickKeys> forced_keys_;
     void lua_social_command(std::string_view args); // /luasocial (app/client_app_draw.cpp)
     bool server_management_ui() const { return lua_ui_ && ui_host_.trusted_ui && ui_name_ == "modern"; }
@@ -1865,6 +1848,8 @@ private:
     // here, nothing sent; another zone goes through MoveToZone. `what` names the caller in the log.
     bool teleport_b(const game::TeleportBArgs& a, const char* what,
                     std::optional<glm::vec3> zone_line_position = std::nullopt);
+    bool teleport_parked_b(const game::TeleportBArgs& a, const char* what);
+    void install_connection_hooks(net::GameConnection& target);
     void drive_pick_test(MovementKeys& mk);
     int pick_test_step_ = 0;
     std::vector<std::uint32_t> pick_test_ids_;
@@ -2064,6 +2049,7 @@ private:
     std::unique_ptr<net::GameConnection> parked_conn_;
     std::unique_ptr<StatsUi> parked_stats_;
     UiHost parked_ability_host_;
+    net::GameConnection* automation_conn() const { return parked_conn_ ? parked_conn_.get() : conn_.get(); }
     UiHost& automation_ability_host() { return parked_conn_ ? parked_ability_host_ : ui_host_; }
     ui::InGameView parked_game_view_;
     std::filesystem::path parked_ui_character_dir_;
