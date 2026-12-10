@@ -365,6 +365,10 @@ if(HAILSTONE_ACTORS_ZMQ)
   # then passes -D_WIN32_WINNT="" (sdkddkver.h's C1017). Windows 10 is the client's floor.
   if(WIN32)
     set(ZMQ_WIN32_WINNT 0x0A00 CACHE STRING "" FORCE)
+    # Autodetect picks poll (WSAPoll) for the I/O threads, and its poller aborts inside zmq_ctx_new ("FATAL ERROR:
+    # OUT OF MEMORY" from the reaper) before the login screen finishes loading. select is the poller the working
+    # builds used (set by hand in the cache until now).
+    set(POLLER select CACHE STRING "" FORCE)
   endif()
   set(hailstone_zmq_policy_minimum "${CMAKE_POLICY_VERSION_MINIMUM}")
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
