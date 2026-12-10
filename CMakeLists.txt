@@ -813,6 +813,7 @@ endif()
 # The MQ TLO members outgrow MSVC's default object file (C1128, too many sections).
 if(MSVC)
   set_source_files_properties(src/mq/tlo_game.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+  set_source_files_properties(src/app/client_app.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()
 # The character rules reproduce the original's x87 rounding step by step (src/game/mechanics/fpu.h): no fused
 # multiply-adds there.

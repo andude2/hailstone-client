@@ -367,8 +367,10 @@ if(HAILSTONE_ACTORS_ZMQ)
     set(ZMQ_WIN32_WINNT 0x0A00 CACHE STRING "" FORCE)
     # Autodetect picks poll (WSAPoll) for the I/O threads, and its poller aborts inside zmq_ctx_new ("FATAL ERROR:
     # OUT OF MEMORY" from the reaper) before the login screen finishes loading. select is the poller the working
-    # builds used (set by hand in the cache until now).
+    # builds used (set by hand in the cache until now). libzmq refuses IPC with the select poller on Windows (#error
+    # in ipc_listener.cpp), so IPC is off too: the actors mesh uses tcp and inproc only.
     set(POLLER select CACHE STRING "" FORCE)
+    set(ZMQ_HAVE_IPC OFF CACHE BOOL "" FORCE)
   endif()
   set(hailstone_zmq_policy_minimum "${CMAKE_POLICY_VERSION_MINIMUM}")
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
