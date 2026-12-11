@@ -25,8 +25,9 @@
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
- * ABI 7 is upstream ABI 4 (with register_class last) followed by the headless loot, inventory, task and
- * spell-icon calls. Rebuild plugins built with the old headless ABI 5 or 6, whose offsets differ.
+ * ABI 8 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running last)
+ * followed by the headless loot, inventory, task and spell-icon calls. Rebuild plugins built with the
+ * old headless ABI 5, 6 or 7, whose offsets differ.
  * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
@@ -56,7 +57,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 7
+#define HAILSTONE_PLUGIN_ABI 8
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)
@@ -1381,8 +1382,26 @@ typedef struct PluginHostApi {
      * HAILSTONE_HOST_HAS(host, register_class) first. */
     int (*register_class)(void* host, uint32_t class_id, const char* name, const char* short_name,
                           uint32_t like_class);
-    /* ---- ABI 6: this branch's own calls, appended after upstream's ABI 4 table (set_ui_contribution through
-     * register_class above). Nothing there moved; test HAILSTONE_HOST_HAS before using any of these. ---- */
+    /* Hosted add-ons (docs/addons.md "Hosted add-ons"): code this plugin runs itself, from a folder its manifest
+     * offers (`hosts <slot> ...`), that the add-on manager installed there. Ask before loading one: the state of the
+     * hosted add-on `name` in this plugin's `slot` (both any case). HAILSTONE_HOSTED_NOT_MANAGED: the manager did not
+     * install it there (a copy put in by hand; this plugin decides, as before). HAILSTONE_HOSTED_MAY_LOAD: load it.
+     * HAILSTONE_HOSTED_MUST_NOT_LOAD: do not, and `why` (may be NULL) gets the reason, NUL-terminated and cut to fit:
+     * the player switched it off in Add-ons, an add-on it requires does not run, the server's add-on policy blocks it,
+     * or its record in installed.txt does not read. The answer can change between calls (a switch, a zone-in): ask at
+     * each load. -1 for a NULL or bad slot or name, or off the client's thread. Needs no capability. Call on the client's thread or on a thread
+     * using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, hosted_addon_status) first. */
+    int (*hosted_addon_status)(void* host, const char* slot, const char* name, char* why, size_t why_size);
+    /* Tells the client this plugin loaded (`running` 1) or unloaded (0) the hosted add-on `name` from its `slot`, so
+     * it counts as running for another add-on's `requires` and for addon_version while it runs. Everything this
+     * plugin reported stops running when it unloads. Returns 1, or 0 when refused: a bad slot or name, or a name the
+     * manager installed as another kind, or into another plugin or slot. Needs no capability. Call on the client's
+     * thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
+     * hosted_addon_running) first. */
+    int (*hosted_addon_running)(void* host, const char* slot, const char* name, int running);
+    /* ---- This branch's own calls (added in ABI 6), appended after upstream's ABI 4 table
+     * (set_ui_contribution through hosted_addon_running above). Nothing there moved; test
+     * HAILSTONE_HOST_HAS before using any of these. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);
@@ -1444,6 +1463,10 @@ typedef struct PluginHostApi {
      * (headless, unknown icon, or missing READ/UI). Added in ABI 6 after task_rows: test HAILSTONE_HOST_HAS first. */
     int (*spell_icon)(void* host, uint32_t icon, HailstoneNameplateImage* out);
 } PluginHostApi;
+/* What hosted_addon_status answers. The values are stable. */
+#define HAILSTONE_HOSTED_NOT_MANAGED 0
+#define HAILSTONE_HOSTED_MAY_LOAD 1
+#define HAILSTONE_HOSTED_MUST_NOT_LOAD 2
 /* What use_ability and ability_state take: the kinds of ability the Ability Book lists. The values are stable. */
 enum HS_AbilityKinds {
     HS_ABILITY_SKILL = 0,      /* a skill (Bash, Kick, ...) */

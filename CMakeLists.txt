@@ -145,6 +145,7 @@ add_library(hailstone_engine STATIC
   src/plugin/consent.cpp
   src/plugin/policy.cpp
   src/plugin/command_policy.cpp
+  src/net/handshake_packets.cpp
   src/net/settings_packets.cpp
   src/net/server_management_packets.cpp
   src/net/quest_npc_packets.cpp
@@ -402,6 +403,7 @@ add_library(hailstone_engine STATIC
   src/app/updater.cpp
   src/app/update_install.cpp
   src/app/addon_dependency_gate.cpp
+  src/app/addon_hosted.cpp
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_suggest.cpp
@@ -1458,6 +1460,12 @@ if(HAILSTONE_BUILD_TESTS)
     tests/ui_pack_windows2_test.cpp
     tests/ui_pack_windows3_test.cpp
     tests/ui_pack_windows4_test.cpp
+    tests/gamepad_buffs_test.cpp
+    tests/gamepad_books_test.cpp
+    tests/gamepad_quests_test.cpp
+    tests/gamepad_xt_hotbar_test.cpp
+    tests/gamepad_guild_misc_test.cpp
+    tests/gamepad_markets_test.cpp
     tests/aa_columns_ui_test.cpp
     tests/ui_pack_stale_state_test.cpp
     tests/net_session_test.cpp
@@ -1757,7 +1765,11 @@ if(HAILSTONE_BUILD_TESTS)
     tests/frame_gen_test.cpp
     tests/click_intent_test.cpp
     tests/iso_occlusion_test.cpp
+    tests/gamepad_advinv_test.cpp
     tests/gamepad_bindings_test.cpp
+    tests/gamepad_chat_test.cpp
+    tests/gamepad_options_test.cpp
+    tests/gamepad_alpha_test.cpp
     tests/anim_vectors_test.cpp
     tests/anim_layers_test.cpp
     tests/hit_by_spell_vectors_test.cpp
@@ -1852,6 +1864,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zone_models_test.cpp
     tests/addon_tool_test.cpp
     tests/addon_upscaler_test.cpp
+    tests/addon_hosted_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
   add_dependencies(hailstone_tests hailstone_shared_cache_probe)

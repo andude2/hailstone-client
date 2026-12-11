@@ -620,6 +620,12 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Combat, abilities and spells
 
+- **A melee push while riding.** `player`
+  - Unknown: IWasHit (@0x5a07b0) adds a melee hit's force to the rider's own speeds, never the mount's; whether the
+    rider's speeds move it while seated was not traced (getting off copies the mount's speeds over them, @0x590510).
+  - Now: a mounted player is not pushed (`GameConnection::report_successful_hit`); on foot the push applies.
+  - Settle: the rider's per-frame physics while mounted in DoMainLoop, or a mounted player hit with force on a stock
+    server under the original client.
 - **A cure's counters after a fade.** `player` EQEmu fades a fully cured buff before the cure's landing OP_Action.
   - Now: the client skips its counter prediction for that type only when both arrive in the same network update (one `GameConnection::update`).
   - In different updates, the next debuff of that type shows fewer counters than the server holds (its icon stays;
@@ -1094,6 +1100,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **The race change result's starting city.** `server` Handle_RaceChangeResult @0x4ba750 stores the reply's +8 at
+  the character's +0x295c; the client decodes it but keeps it nowhere. Settle: what reads +0x295c in the original.
 - **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
   - Now: a Luclin body variant resolves to its Luclin definition, and only on a miss to a classic one of the same
     name (`CharacterTables::other_materials`).
@@ -1220,6 +1228,13 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Unknown: how the original's ActorAnimation finds a borrowed track by name across the loaded WLDs, and whether it
     would lend the classic ELF's few shared bones. The "most bones" threshold is this client's.
   - Settle: tracing that lookup, or watching a Luclin human throw in the original.
+- **A Luclin model whose donor's Luclin model is off.** `trace` (docs/research/animation-packs.md).
+  - Now: only the Luclin archives eqclient.ini turns on load. With `UseLuclinDarkElfMale=TRUE` and
+    `UseLuclinWoodElfMale=FALSE`, the Luclin dark elf male finds no clips from its donor (the Luclin ELM): 28
+    one-frame clips, and a T-pose (seen 2026-12-07 with a Project Lazarus eqclient.ini). DAF, HIF and HAF the same.
+  - Unknown: whether `ConfigureLuclinModels` loads a donor's `global<code>_chr` anyway, or the original shows the same
+    T-pose.
+  - Settle: `ConfigureLuclinModels` traced, or the original seen with that eqclient.ini.
 - **Race 127's IVM** `player` (the enchanter pet, docs/formats/characters.md).
   - Now: a world click takes it through the spawn-size sphere a spawn without a model gets. In the nameplate depth test
     only its posed held items hide a plate.
@@ -1468,7 +1483,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: `/import` loads the compatible window and chat layout through `UI.ini`. Pack-specific windows use their own placement.
   - Settle: confirm the equivalent windows and placement rules in each pack.
 
-- **Quest Journal and Quest Tracker** `player` (modern).
+- **Quest Journal and Quest Tracker** `player` (modern; the gamepad pack's HUD tracker and Shared page too).
   - Not checked live: quest updates across zoning, timed quest expiry, shared roster updates and membership actions,
     mouse move/resize.
   - The journal keeps the server's objective group boundaries as separators; a quest's groups are not labelled as numbered stages.

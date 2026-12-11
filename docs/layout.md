@@ -60,6 +60,9 @@ hailstone/
   textures/<pack>/           texture packs; display.texture_folder names one (empty: textures/default/). A pack built
                              by Hailstone Texture Studio or tools/texpack holds by-hash/<hash>[.m|.k|.n|.r].dds and
                              pack.ini (what it was built with)
+  plugins/<host>/<slot>/<name>/  hosted add-ons, in a folder their host plugin offers (docs/addons.md "Hosted
+                             add-ons"), the add-on manager's; what the host writes there (HSMono's per-character
+                             copies) is the player's
   tools/<name>/              tool add-ons, each a program of its own with its files (docs/addons.md "Tools"): the
                              add-on manager's alone, as nothing else is put there
   upscalers/<name>/          upscaler add-ons, each a temporal upscaler (docs/addons.md "Upscalers"): <name>.so (.dll,
@@ -389,8 +392,8 @@ its position and size. Assigned abilities, skills and socials stay in their slot
 
 The paging rules are a Hailstone extension: RoF2 bars change page only by hand. They are saved per character in the
 bar's UI.ini section (`HotbarStartPage`, `HotbarShiftPage`, `HotbarCtrlPage`, `HotbarAltPage`, `HotbarCombatPage`,
-`HotbarPetPage`), so they apply in every interface pack, the Gamepad pack included, although only the Modern manager
-edits them. The Gamepad pack shows a bar's page in the accent colour while a rule holds, with the reason on hover,
+`HotbarPetPage`), so they apply in every interface pack, the Gamepad pack included. The Modern manager edits them,
+and so does the Gamepad pack's Options > Hot Bars (each change saved at once). The Gamepad pack shows a bar's page in the accent colour while a rule holds, with the reason on hover,
 and a line above the cross hotbar names each of its bars a rule has turned, since the pad's page keys and the arrows
 change the page picked by hand, not the one shown. A bar with no rules behaves as RoF2's.
 
@@ -399,12 +402,16 @@ copies in this manager store the bars' appearance, visibility, paging and positi
 Layout Profiles, Hotbutton Sets and key assignments. Loading a layout keeps the current locks. Copies are kept
 in the character's `ui-modern.txt` file.
 
-#### Quest preferences
+#### Quest and achievement preferences
 
 The modern UI's quest state (tracked IDs, tracker visibility, collapsed quests, journal category and section:
 `tasks.tracked.*`, `tasks.tracker.*`, `tasks.category`, `tasks.section.*`) is per character in `ui-modern.txt`, with
 no shared fallback; Copy layout does not copy it. The tracker's position, size and lock are ordinary `hud.*` layout
 keys.
+
+Achievement pins (`achievements.tracked`, an ordered list of stable IDs) are also per character and per UI pack.
+Modern's `achievements.collapsed.*` settings keep each pinned achievement's expanded state. Neither setting falls
+back to the shared layout or gets copied with it.
 
 #### Scripts and plugins in the install
 
@@ -524,9 +531,12 @@ geometry. A **classic folder** fills them in: another install with the old files
 - bazaar.s3d, highpasshold.s3d, barter.eqg and freeporttemple.eqg are RoF2's alone, so a server's `assets/` brings
   them.
 
-Live also has new `.eqg` zones under the RoF2 names arena, bazaar, highpasshold, lavastorm and nektulos. Those load as
-`.s3d` when there is one. With a live base and none, the `.eqg` loads only when the server's own files bring it or the
-safe point sent at zone-in (OP_NewZone) has its floor at most 10 units under it (`is_revamped_zone_name`,
+Live also has new `.eqg` zones under the RoF2 names arena, bazaar, highpasshold, lavastorm and nektulos. In a live
+folder those load as `.s3d` when there is one. A RoF2 folder keeps the original's rule, the `.eqg` first: RoF2's own
+lavastorm.eqg is the Dragons of Norrath revamp, and a server that adds the classic lavastorm.s3d beside it (Project
+Lazarus) runs the revamp, which RoF2 loads there. Only a `.s3d` the server's assets or the classic folder bring wins
+over a RoF2 folder's `.eqg` (`is_eqg_zone`). With a live base and no `.s3d`, the `.eqg` loads only when the server's
+own files bring it or the safe point sent at zone-in (OP_NewZone) has its floor at most 10 units under it (`is_revamped_zone_name`,
 `game/revamped_zone.h`); otherwise the zone is refused rather than loaded as the revamp. With both files (arena and
 nektulos in a live folder), the same test picks: the `.eqg` when the safe point stands on its floor, the `.s3d` when it
 does not or when no safe point has come (`Zone::from_eqg` records which). A file the server's own assets bring decides
@@ -842,6 +852,10 @@ character's `plugin-config/crest/crest-settings.txt`, then the archived Lua Cres
 `scripts/config/crest/crest/characters/` in the client data folder. The archived filename and parent directory
 encode the exact character name and login world's host and name as hex. Hailstone reads the Lua file as saved table
 data. Applying or editing named profiles saves `nameplates.txt` and leaves both Crest files intact.
+
+Copy Layout's **Nameplates** option uses the same source order. It can look up an archived Lua Crest file for another
+character on the current world. A successful copy replaces the destination's `nameplates.txt` and applies the
+layout immediately. A missing or invalid source leaves the destination's saved nameplates intact.
 
 #### Character settings import
 

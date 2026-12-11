@@ -350,6 +350,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Use the gamepad action with a physical controller.
 - [x] **Stock achievements:** bounded compressed catalog, primary state and counters, categories/search/status filters, linked details, nearby-player comparisons, reward views and refresh, both UI packs. Live use reported generally working (2026-11-12); targeted acceptance below.
 - [x] **Achievement browser usability:** collapsible categories with deduplicated totals, compact rows, inline objectives and reward actions, responsive layouts in both packs. No request runs from filtering or drawing.
+- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs; reads known progress and retires pins on confirmed completion.
 - [x] **Catalog reloads keep the decoding schema of in-flight comparison/link requests.** Valid retired replies drain without updating newer views; malformed replies and timeouts keep their guards.
 - [x] Reward-window presentation: numbered choices with measured long-name captions, full item details and tile/name inspection, prominent claim/confirmation controls, separate maintenance actions in both packs.
 - [x] **Stock XML category badges:** base/hover/selected variants, native aspect, right-aligned counts; missing art keeps the category name. Reward selection uses full-card choices, grant summaries and a fixed claim/confirmation footer in both packs.
@@ -511,6 +512,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] UseLuclinElementals off: whether the original also skips those archives when `GlobalLoad.txt` names them (docs/unknowns.md); they still load here.
 - [ ] **Hero's forge pieces without bones on Luclin models.** Bracers' UVs land on the mail fill; gloves beside the hands. Needs the DLL's rigid attach traced (ChangeBoneAttachment @0x10042c60).
 - [x] Head items: the head's armour colour on helms (110650f); "keep head" has no effect in the original; the Velious helms beyond the table don't exist in the RoF2 files.
+- [ ] **Animation packs** (docs/research/animation-packs.md): pack-supplied clips replacing a model's own or borrowed ones, stacked with precedence; the Luclin Dark Elf's model-only archives (globaldam/globaldaf_chr hold no clips; their whole set is borrowed from the wood-elf donor, and gating that donor off leaves a T-pose) are the first case. Not built.
 Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-feel pass, not ports (user, 2026-10-29: "make it look good"). Branches: `look-atmosphere` and `look-surfaces`.
 
 - [x] Fog and haze: eased between places, the sky's colour, a storm band, lightning (e069ae2). The original's area fog has no data in either install.
@@ -597,7 +599,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **The login screen's corner:** this build, whether it is up to date, What's new (this version's part of the shipped CHANGELOG.md) and the GitHub page, in both packs and the client's own. Open: seen with a real update check.
 - [x] **The login screen laid out again** (both packs): characters first, the account form a click away, a top bar (Modern) or pages (Gamepad) for the servers, settings, box set and add-ons, a first-start setup (`login.first_login_done`), and each error's fix beside it (`status.kind`). Unit and UI pack tests, screenshots in the dev client. Open: a live login and box set against the test server with the new screens; a first start from a truly fresh install; the client's own ImGui screen (`ui/dev_screens.cpp`) keeps its old layout.
 - [x] **Box sets for big boxes** (both packs): named sets per server (`boxsets.ini`), start spacing (a fixed delay, or wait until fewer than N load), grid arranging, background frame rate, relaunch after a crash, retries on connect errors, a launch view (`hs.BoxLaunch`, BoxLaunchWnd), tags, bulk edits, export / import, one password for several accounts, and copying a character's settings to others with Undo (`core/character_copy.h`). Unit, Lua bridge and UI pack tests. Live on the stock PEQ test server: a three-account set with an 8-second delay and the grid (two characters reached the world, a characterless account stopped at character select, `quit` through the command file closed a window). Again live: Copy settings from Hailtest to Hsprobe (files, backup and Hsprobe's layout in the world) and Undo after a restart (Hsprobe's files back byte for byte); Wait until ready with one loading at a time; a window killed with SIGSEGV started again and re-entered the world; `focus` taken; Close all camping every window.
-  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack has no copy settings, tags or import / export; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
+  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack makes, copies and deletes sets and edits their accounts and options but has no copy settings, tags, import / export or one password for several accounts; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
 - [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
@@ -798,6 +800,10 @@ The lists below name only what is still missing (checked against the registered 
   - Objectives/Description/Rewards sections, individual hidden objective rows with native group separators, per-character tracking flags.
   - The tracker reads authoritative active tasks while the journal is closed and uses the shared HUD move/resize/lock/roll-up behaviour.
   - Open: live quest updates across zoning, shared roster updates and membership actions, mouse interaction.
+- [x] **Gamepad quest tracker, Track toggle and Shared page buttons; compass marks; target distance** (`hs.UI.session.TargetDistance`, UI API 1.21). UI pack tests only.
+  - Open: a live session with a physical pad (tracking across zoning, shared task membership actions, the marks).
+- [x] **Gamepad Extended Target window, Options > Hot Bars (paging rules, key bindings view), out-of-range tint on the cross hotbar and hot bars, raid member search.** UI pack tests only.
+  - Open: a live session with a physical pad (the slot menu's actions, a paging rule saved and holding, the range tint).
 
 - [x] **Labels: combat timer, breath, respawn gauge, aggro meter, title, ATK, regeneration, and more EQTypes**, in the modern and gamepad packs (90aa43f; checked live). ATK leaves out profile +0x3468. Untracked label and gauge types are in unknowns.md.
 - [x] Buff icon fading below 19 s; gauge colours for special values (not seen live).
@@ -837,7 +843,8 @@ The lists below name only what is still missing (checked against the registered 
   - Keep and Sell marks per item (in bulk too); Sell marked at a merchant; Stack / Sort / Tidy.
   - The EQ menu row after Inventory, and a button in the inventory window, whose search, Stack / Sort and ... menu moved here.
   - Keep (`game/kept_items.h`, `kept_items.txt` per character) blocks destroying, dropping, trading, giving, selling, parcels, barter sales, bazaar offers, buyer compensation and tribute (docs/mechanics.md "Kept items"). Bulk Keep marks write kept_items.txt once.
-  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially); the gamepad pack's page; a key binding.
+  - The gamepad pack's window (`ui/gamepad/inventorymanager.lua`): the same filters, marks and bulk actions with the pad; marks, Stack / Sort and Sell marked in its inventory, bank and merchant.
+  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially; the gamepad window with a physical pad); a key binding; the gamepad pack keeps Sell marks in its own settings, not the modern pack's.
 - [x] **The bank as last seen** (`game/bank_snapshot.h`, `bank.dat` per character; docs/mechanics.md "The bank as last seen"). EQEmu's `Inventory:LazyLoadBank` sends the bank only near a banker, so the Advanced Inventory and `/finditem` list the last copy until then, marked stale and out of reach (`hs.BankSeen`). Seen live (playprobe `--bank-file`).
   - Open: a server with the rule off, the real client's window live (docs/unknowns.md); socketed augments are not listed or searched yet.
 - [x] **Modern UI item marks are kept per server and character** (junk, locked slots, bag filters; `ui/modern/lib/itemtools.lua`). `items.` keys are the character's settings (`LuaUi::character_setting`), in `servers/<profile>/.../ui-modern.txt`. Marks from the shared file are read until the character changes them; a layout copy leaves them.
@@ -870,7 +877,7 @@ The lists below name only what is still missing (checked against the registered 
 - [x] **The map's World view and zone finder** (docs/navigation.md "Zone atlas"; modern pack). Atlas pages zoomed and panned; zones searched by name; another zone's map; routes over the server script's zone links or the zone points learned per server; the exits on the map and "Walk there" through the next zone line. Not tried live.
 - [ ] **Zone atlas, open.**
   - Live against a server with the script and a stock one.
-  - The World view in the gamepad pack.
+  - The World view in the gamepad pack (its map has the markers, exits, the route and a zone search by name).
   - The route going on by itself after each zone (with `/travel`).
   - While another zone's map is shown the minimap draws it too (they share the map state).
 - [x] `/stick` (distance, behind, id; the `Stick` TLO), the `LineOfSight` TLO and `Spawn.LineOfSight` (the abilities' own check). Not tried live.

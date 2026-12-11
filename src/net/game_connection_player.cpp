@@ -88,6 +88,11 @@ float GameConnection::distance_to(std::uint32_t spawn_id) const {
     return game::player_distance(&at, &it->second.position);
 }
 
+std::optional<float> GameConnection::target_distance() const {
+    if (!world_.target_id || !world_.player() || !world_.spawns.contains(world_.target_id)) return std::nullopt;
+    return distance_to(world_.target_id);
+}
+
 bool GameConnection::is_ignored(const std::string& name) const {
     // CEverQuest::BeingIgnored @0x516a00: the chat server's ignore list, 'server.' prefixes stripped.
     std::string n = base_name(name);

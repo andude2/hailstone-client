@@ -1004,6 +1004,37 @@ int h_request_ui_refresh(void* h, std::uint32_t delay_ms) {
     return 1;
 }
 
+// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
+std::string_view hosted_word(const char* s) {
+    if (!s) return {};
+    std::size_t len = 0;
+    while (len <= 32 && s[len] != '\0') ++len;
+    return len == 0 || len > 32 ? std::string_view{} : std::string_view(s, len);
+}
+
+int h_hosted_addon_status(void* h, const char* slot, const char* name, char* why, std::size_t why_size) {
+    const Loaded& l = Loaded::of(h);
+    const std::string_view s = hosted_word(slot), n = hosted_word(name);
+    if (s.empty() || n.empty()) return -1;
+    if (why && why_size > 0) why[0] = '\0';
+    if (!l.host->env.hosted_status) return HAILSTONE_HOSTED_NOT_MANAGED;
+    std::string reason;
+    const int state = l.host->env.hosted_status(l.name, s, n, reason);
+    if (state == HAILSTONE_HOSTED_MUST_NOT_LOAD && why && why_size > 0) {
+        const std::size_t len = std::min(reason.size(), why_size - 1);
+        std::memcpy(why, reason.data(), len);
+        why[len] = '\0';
+    }
+    return state;
+}
+
+int h_hosted_addon_running(void* h, const char* slot, const char* name, int running) {
+    const Loaded& l = Loaded::of(h);
+    const std::string_view s = hosted_word(slot), n = hosted_word(name);
+    if (s.empty() || n.empty() || !l.host->env.hosted_running) return 0;
+    return l.host->env.hosted_running(l.name, s, n, running != 0) ? 1 : 0;
+}
+
 int h_addon_version(void* h, const char* name, char* out, std::size_t out_size) {
     const Loaded& l = Loaded::of(h);
     if (!name || !l.host->env.addon_version) return 0;
@@ -4040,6 +4071,7 @@ void discard(NativePlugins::Impl& m, std::unique_ptr<Loaded> l, bool shutdown) {
     m.world_placement.retire(l->owner);
     std::erase(m.world_owners, l->owner);
     if (shutdown && l->shutdown) guarded(*l, "ShutdownPlugin", [&] { l->shutdown(); });
+    if (m.env.unloaded) m.env.unloaded(l->name);
     if (l->tlo_caller) l->tlo_caller->revoke();
     m.env.hooks->remove(l->owner);
     if (m.env.web) m.env.web->close_owner(web_owner(*l));
@@ -4153,7 +4185,14 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         // The merged table puts upstream's register_class ahead of the ABI 6 calls, so every ABI 6 offset
         // after request_ui_refresh moved by one slot; an old ABI 6 plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 7 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 8 SDK", name));
+    }
+    if (got == 7) {
+        // The merged table puts upstream's hosted_addon_status and hosted_addon_running ahead of the
+        // headless calls, so every ABI 7 offset after register_class moved by two slots; an old ABI 7
+        // plugin would call the wrong host functions.
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 8 SDK", name));
     }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
@@ -4316,7 +4355,10 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.frame_section = main_only<h_frame_section>;
     p.table.request_ui_refresh = main_only<h_request_ui_refresh>;
     p.table.addon_version = main_only<h_addon_version>;
-    // ABI 6: this branch's own calls, appended after upstream's table so its layout never moves.
+    p.table.hosted_addon_status = main_only_or<h_hosted_addon_status, -1>; // off the thread "bad call", not "by hand"
+    p.table.hosted_addon_running = main_only<h_hosted_addon_running>;
+    // This branch's own calls (added in ABI 6), appended after upstream's table so its layout never
+    // moves; upstream's hosted add-on calls ahead of them moved their offsets in ABI 8.
     p.table.get_loot_data_bulk = main_only<h_get_loot_data_bulk>;
     p.table.loot_corpse = main_only<h_loot_corpse>;
     p.table.loot_item = main_only<h_loot_item>;
