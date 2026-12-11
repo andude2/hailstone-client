@@ -1642,6 +1642,12 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - `String.Replace` results are cut to 2047 bytes (MQ's MAX_STRING less one is assumed).
   - `mq.doevents` handles events queued while it runs in the same call, one thread per event, returning to Lua between them.
   - Neither is checked against MacroQuest. Settle: its `MQ2StringType` Replace and `LuaEventProcessor::RunEvents`.
+- **ImPlot plots.** `player`
+  - Now: `require('ImPlot')` loads, every call is a no-op and `BeginPlot` says false, so a script's plots are
+    skipped rather than drawn (docs/plugins.md). The `ImAxis`, `ImPlotAxisFlags` and `ImPlotLineFlags` globals
+    hold implot.h's values.
+  - Settle: vendoring the plot library and binding it as MacroQuest's lua_ImPlot.cpp does, so a script's plots
+    draw in its window (the headless client draws no window in any case).
 - **`Math.Dec` past 32 bits** `player` (`${Math.Dec[123456789ab]}`).
   - Held at 0xFFFFFFFF (-1), as strtoul does. MQ reads it with MSVC's `sscanf("%x")`, whose result there is not checked.
   - A blank-only index (where MQ's sscanf returns EOF and MQ uses an unset value) is NULL here.

@@ -3205,6 +3205,14 @@ assert(bit32.bor(1, 4, 8) == 13)
 assert(bit32.band(13, 5) == 5)
 assert(bit32.lshift(1, 4) == 16)
 assert(IM_COL32(255, 128, 64, 255) == 0xFF4080FF)
+assert(ImVec4(0.2, 0.8, 0.2, 1.0):ToImU32() == 0xFF33CC33)
+assert(ImVec4(1, 0, 0, 1):ToImU32() == IM_COL32(255, 0, 0, 255))
+assert(ImVec4(0.5, 0.25, 0.75, 1):ToImU32() == IM_COL32(128, 64, 191, 255))
+assert(ImVec4(2, -1, 0.5, 1):ToImU32() == IM_COL32(255, 0, 128, 255))
+assert(ImVec4():ToImU32() == 0)
+assert(ImVec4(1, 0, 0):ToImU32() == IM_COL32(255, 0, 0, 0))
+local plain_vec4 = ImVec4(1, 2, 3, 4)
+assert(plain_vec4.x == 1 and plain_vec4.y == 2 and plain_vec4.z == 3 and plain_vec4.w == 4)
 assert(ImGuiChildFlags.Border > 0)
 assert(ImGuiTableBgTarget.RowBg0 > 0)
 assert(ImGuiSortDirection.Ascending > 0)
@@ -3238,6 +3246,8 @@ mq.imgui.init('ext_imgui_test', function()
         if ImGui.BeginChild('Child', 0, 40, ImGuiChildFlags.Border) then
             local dl = ImGui.GetWindowDrawList()
             local c = ImGui.GetColorU32(0.5, 0.25, 0.75, 1.0)
+            assert(ImVec4(0.5, 0.25, 0.75, 1.0):ToImU32() == c)
+            assert(ImGui.GetStyleColorVec4(ImGuiCol.Text):ToImU32() == ImGui.GetColorU32(ImGuiCol.Text))
             dl:AddRectFilled(ImVec2(0, 0), ImVec2(10, 10), c, 2)
             dl:AddRect(ImVec2(0, 0), ImVec2(10, 10), c, 2, 0, 1.0)
             dl:AddLine(ImVec2(0, 0), ImVec2(10, 10), c, 1.0)
@@ -3608,6 +3618,30 @@ Set.new({ 1 }):print()
     CHECK(h.printed_line("bad false"));
     CHECK(h.printed_line("empty 0"));
     CHECK(h.printed_line("1"));
+}
+
+TEST_CASE("MQ Lua: ImPlot loads, begins no plot and draws nothing") {
+    Host h;
+    h.write("plot.lua", R"(
+local ImPlot = require('ImPlot')
+print('again', require('ImPlot') == ImPlot)
+print('begin', ImPlot.BeginPlot('t'))
+if ImPlot.BeginPlot('t') then ImPlot.PlotLine('x', {}, {}) end
+ImPlot.SetupAxes('x', 'y', ImPlotAxisFlags.None, ImPlotAxisFlags.AutoFit)
+ImPlot.SetupAxisLimits(ImAxis.X1, 0, 1, 2)
+ImPlot.SetupAxisLimitsConstraints(ImAxis.Y1, 0, math.huge)
+ImPlot.PlotScatter('anything', {1}, {2})
+ImPlot.EndPlot()
+print('enums', ImAxis.X1, ImAxis.Y1, ImAxis.COUNT, ImPlotAxisFlags.None, ImPlotAxisFlags.AutoFit,
+    ImPlotLineFlags.None, ImPlotLineFlags.Shaded)
+print('fields', ImPlot.ImAxis == ImAxis, ImPlot.ImPlotLineFlags.Shaded)
+)");
+    REQUIRE(h.scripts->run("plot", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("again true"));
+    CHECK(h.printed_line("begin false"));
+    CHECK(h.printed_line("enums 0 3 6 0 2048 0 16384"));
+    CHECK(h.printed_line("fields true 16384"));
 }
 
 TEST_CASE("MQ Lua: a TLO root that is not there is nil, as MacroQuest gives it; Lua.Dir, Lua.Script and ImHashStr") {

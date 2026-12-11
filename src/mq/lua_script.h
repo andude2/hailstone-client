@@ -103,6 +103,9 @@ void push_packageman_module(lua_State* L);
 void push_icons_module(lua_State* L);
 // require('mq.Set') (lua_mq.cpp): the set type MacroQuest's scripts require, made once per state.
 void push_set_module(lua_State* L);
+// require('ImPlot') (lua_mq.cpp): MacroQuest's plot library as a module that draws nothing (no plot library is
+// vendored; a headless script never draws one), made once per state.
+void push_implot_module(lua_State* L);
 // MacroQuest's chat link functions (mq/lua_mq_links.cpp): ExtractLinks, ParseItemLink, StripTextLinks and LinkTypes,
 // set in the mq table on top of the stack.
 void add_link_functions(lua_State* L);

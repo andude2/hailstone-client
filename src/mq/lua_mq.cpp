@@ -1591,6 +1591,10 @@ int find_module(lua_State* L, const char* given) {
         push_set_module(L);
         return 2;
     }
+    if (std::strcmp(given, "ImPlot") == 0) { // MQ's plot library, as a module that draws nothing (below)
+        push_implot_module(L);
+        return 2;
+    }
     Script& s = Script::of(L);
     ModuleFile& m = plugin::lua_keep<ModuleFile>(L);
     plugin::cxx_guard(L, [&] { search_module(s, given, m); });
@@ -1911,6 +1915,39 @@ void push_set_module(lua_State* L) {
     lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.set");
 }
 
+// require('ImPlot'): MacroQuest's plot library (its lua_ImPlot.cpp over ImPlot 0.17), as a module that draws
+// nothing. No plot library is vendored, and the headless client never draws a script's window, so a plot could
+// not be seen there in any case; what a script needs at load is the module and the enum globals it reads, and in
+// its draw code BeginPlot saying false, as ImPlot's own does when the plot cannot begin, so the plot's body is
+// skipped. Every other ImPlot call is a no-op. The enum values are implot.h's (0.17), as MQ binds them; a real
+// plot library would draw with the same values.
+constexpr const char* kImPlot = R"lua(
+local ImPlot = {}
+local function noop() end
+ImPlot.BeginPlot = function() return false end
+ImPlot.BeginSubplots = function() return false end
+ImAxis = {X1 = 0, X2 = 1, X3 = 2, Y1 = 3, Y2 = 4, Y3 = 5, COUNT = 6}
+ImPlotAxisFlags = {None = 0, NoLabel = 1, NoGridLines = 2, NoTickMarks = 4, NoTickLabels = 8, NoInitialFit = 16,
+    NoMenus = 32, NoSideSwitch = 64, NoHighlight = 128, Opposite = 256, Foreground = 512, Invert = 1024,
+    AutoFit = 2048, RangeFit = 4096, PanStretch = 8192, LockMin = 16384, LockMax = 32768, Lock = 49152,
+    NoDecorations = 15, AuxDefault = 258}
+ImPlotLineFlags = {None = 0, Segments = 1024, Loop = 2048, SkipNaN = 4096, NoClip = 8192, Shaded = 16384}
+ImPlot.ImAxis = ImAxis
+ImPlot.ImPlotAxisFlags = ImPlotAxisFlags
+ImPlot.ImPlotLineFlags = ImPlotLineFlags
+setmetatable(ImPlot, {__index = function() return noop end})
+return ImPlot
+)lua";
+
+void push_implot_module(lua_State* L) {
+    if (lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.implot") == LUA_TTABLE) return;
+    lua_pop(L, 1);
+    if (luaL_loadbufferx(L, kImPlot, std::strlen(kImPlot), "=ImPlot", "t") != LUA_OK) lua_error(L);
+    lua_call(L, 0, 1);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.implot");
+}
+
 namespace {
 
 // The Lua half of the mq module and MQ's ImGui table over the client's `ui` (ui/lua/lua_imgui.cpp).
@@ -2113,6 +2150,7 @@ function ImGui.GetContentRegionAvailVec() local x, y = ui.GetContentRegionAvail(
 function ImGui.GetWindowSizeVec() local x, y = ui.GetWindowSize(); return ImVec2(x, y) end
 function ImGui.GetWindowPosVec() local x, y = ui.GetWindowPos(); return ImVec2(x, y) end
 function ImGui.CalcTextSizeVec(text) local x, y = ui.CalcTextSize(text); return ImVec2(x, y) end
+function ImGui.GetStyleColorVec4(idx) return ImVec4(ui.GetStyleColor(idx)) end
 function ImGui.GetColorU32(a, b, c, d)
     if type(a) == 'table' then
         return ui.GetColorU32(a.x or a[1] or 1, a.y or a[2] or 1, a.z or a[3] or 1, a.w or a[4] or 1)
@@ -2197,7 +2235,16 @@ function ImGui.DrawTextureAnimation(anim, w, h)
     end
 end
 function ImVec2(x, y) return {x = x or 0, y = y or 0} end
-function ImVec4(x, y, z, w) return {x = x or 0, y = y or 0, z = z or 0, w = w or 0} end
+-- MQ's ImVec4 carries ToImU32(): ImGui::ColorConvertFloat4ToU32, each channel saturated to 0..1 then *255+0.5.
+local function float_to_int8_sat(v)
+    v = math.max(0, math.min(1, tonumber(v) or 0))
+    return math.floor(v * 255 + 0.5)
+end
+local vec4_mt = { __index = { ToImU32 = function(self)
+    return (float_to_int8_sat(self.w) << 24) | (float_to_int8_sat(self.z) << 16) |
+        (float_to_int8_sat(self.y) << 8) | float_to_int8_sat(self.x)
+end } }
+function ImVec4(x, y, z, w) return setmetatable({x = x or 0, y = y or 0, z = z or 0, w = w or 0}, vec4_mt) end
 function IM_COL32(r, g, b, a)
     r = math.floor(tonumber(r) or 0) & 0xFF
     g = math.floor(tonumber(g) or 0) & 0xFF
