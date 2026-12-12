@@ -642,7 +642,7 @@ struct profiler_state {
 		// Create new section
 		if (section_count >= PROFILER_MAX_SECTIONS) return -1;
 		int idx = section_count++;
-		strncpy_s(sections[idx].name, name, 63);
+		strncpy(sections[idx].name, name, 63);
 		sections[idx].name[63] = '\0';
 		sections[idx].active = true;
 		return idx;
@@ -3602,7 +3602,7 @@ iam_result iam_clip_save(ImGuiID clip_id, char const* path) {
 	if (!path) return iam_err_bad_arg;
 
 	FILE* f = nullptr;
-	fopen_s(&f, path, "wb");
+	f = fopen(path, "wb");
 	if (!f) return iam_err_bad_arg;
 
 	// Write header
@@ -3662,7 +3662,7 @@ iam_result iam_clip_load(char const* path, ImGuiID* out_clip_id) {
 	if (!path || !out_clip_id) return iam_err_bad_arg;
 
 	FILE* f = nullptr;
-	fopen_s(&f, path, "rb");
+	f = fopen(path, "rb");
 	if (!f) return iam_err_not_found;
 
 	// Read and verify header
