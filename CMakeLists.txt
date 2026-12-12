@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.5 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.6 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -124,6 +124,7 @@ endif()
 add_library(hailstone_engine STATIC
   src/core/log.cpp
   src/core/build_info.cpp
+  src/core/item_id_lines.cpp
   src/core/zip_write.cpp
   src/core/zip_read.cpp
   src/core/version.cpp
@@ -145,6 +146,8 @@ add_library(hailstone_engine STATIC
   src/plugin/consent.cpp
   src/plugin/policy.cpp
   src/plugin/command_policy.cpp
+  src/net/addon_message_packets.cpp
+  src/net/sell_items.cpp
   src/net/handshake_packets.cpp
   src/net/settings_packets.cpp
   src/net/server_management_packets.cpp
@@ -482,6 +485,8 @@ add_library(hailstone_engine STATIC
   src/platform/folder_dialog.cpp
   src/platform/open_folder_dialog.cpp
   src/platform/http_get.cpp
+  src/platform/curl_dl.cpp
+  src/platform/websocket.cpp
   src/platform/credentials.cpp
   src/platform/child_processes.cpp
   src/platform/helper_process.cpp
@@ -920,6 +925,12 @@ set(HAILSTONE_PROJECT_PAGE "https://github.com/projecthailstone/hailstone-client
 option(HAILSTONE_ALLOW_IN_EQ_FOLDER "Allow Hailstone's folder to be a subfolder of the EverQuest folder" OFF)
 set_property(SOURCE src/core/asset_folder_choice.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_ALLOW_IN_EQ_FOLDER=$<BOOL:${HAILSTONE_ALLOW_IN_EQ_FOLDER}>)
+# The plugins' WebSocket connections on Windows (platform/websocket.cpp's WinHTTP back end). Built with MSVC and
+# clang-cl and its tests run under Wine, but not yet run on Windows itself (docs/unknowns.md). Off, ws_open returns 0
+# on Windows: a way out if it misbehaves there. Compiled either way.
+option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end; not yet run on Windows itself)" ON)
+set_property(SOURCE src/platform/websocket.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             HAILSTONE_WINHTTP_WEBSOCKET=$<BOOL:${HAILSTONE_WINHTTP_WEBSOCKET}>)
 set(HAILSTONE_UPDATE_KEY_DEFAULT "")
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub)
   file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub HAILSTONE_UPDATE_KEY_DEFAULT REGEX "^[0-9a-fA-F]+$" LIMIT_COUNT 1)
@@ -1450,6 +1461,7 @@ if(HAILSTONE_BUILD_TESTS)
     ${HAILSTONE_TRIUNE_LOGIC}
     tests/tcp_socket_test.cpp
     tests/plugin_tcp_test.cpp
+    tests/websocket_test.cpp
     tests/merchant_buy_test.cpp
     tests/npc_interaction_distance_test.cpp
     tests/player_trade_distance_test.cpp
@@ -1465,6 +1477,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/gamepad_quests_test.cpp
     tests/gamepad_xt_hotbar_test.cpp
     tests/gamepad_guild_misc_test.cpp
+    tests/gamepad_boxset_atlas_test.cpp
     tests/gamepad_markets_test.cpp
     tests/aa_columns_ui_test.cpp
     tests/ui_pack_stale_state_test.cpp
@@ -1793,6 +1806,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_moves_vectors_test.cpp
     tests/item_sort_test.cpp
     tests/kept_items_test.cpp
+    tests/sell_items_test.cpp
     tests/inventory_manager_ui_test.cpp
     tests/commerce_edges_test.cpp
     tests/tribute_donation_test.cpp

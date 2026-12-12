@@ -24,27 +24,28 @@ constexpr auto kStackingBudget = 18ms;
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::draw(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, const ObservePlate& observe)
+    bool combat, const ObservePlate& observe, bool full_names)
 {
-    return build(registry, frame, settings, combat, observe, std::nullopt);
+    return build(registry, frame, settings, combat, observe, std::nullopt, full_names);
 }
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::draw_frame(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, std::uint32_t font_revision, const ObservePlate& observe)
+    bool combat, std::uint32_t font_revision, const ObservePlate& observe, bool full_names)
 {
-    return build(registry, frame, settings, combat, observe, font_revision);
+    return build(registry, frame, settings, combat, observe, font_revision, full_names);
 }
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, const ObservePlate& observe, std::optional<std::uint32_t> font_revision)
+    bool combat, const ObservePlate& observe, std::optional<std::uint32_t> font_revision, bool full_names)
 {
     if (!settings.boolean("enabled") || frame.candidates.empty() ||
         frame.candidates.size() > game::kCanvasMaxCandidates) return std::nullopt;
 
     const auto started = Clock::now();
     const auto count = frame.candidates.size();
+    const bool through_walls = settings.boolean("through_walls");
     const bool has_target = std::any_of(frame.candidates.begin(), frame.candidates.end(),
                                        [](const auto& candidate) { return candidate.context.target; });
     drawing_.begin(font_revision);
@@ -87,7 +88,7 @@ std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
         auto observation = observe ? observe(actor) : PlateObservations{};
         observation.combat = combat;
         observation.has_target = observation.has_target || has_target;
-        plate = presentation_.prepare_visible(frame, actor, settings, observation, registry, drawing_, style_);
+        plate = presentation_.prepare_visible(frame, actor, settings, observation, registry, drawing_, style_, full_names);
         if (!plate || plate->hide) {
             item.hide = true;
             continue;
@@ -126,7 +127,7 @@ std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
             model.bounds = plate->bounds;
             model.offset_y = static_cast<float>(item.offset_y);
             model.clickable = plate->clickable;
-            model.through_walls = plate->through_walls;
+            model.through_walls = through_walls || plate->through_walls;
         }
         // Check each model here so one extreme layout can fall back to a stock caption on its own.
         if (game::valid_canvas_model(model)) result.push_back(std::move(model));

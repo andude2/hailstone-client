@@ -194,7 +194,7 @@ close.
 | 256 | `packets` | see, change, drop and send raw packets (compiled plugins: `OnPacket`, `send_packet`) |
 | 512 | `extend` | change the client's rules as a server's own client does (compiled plugins: the server extension below) |
 | 1024 | `login` | run before the zone-in: from the world login and at character select (above) |
-| 2048 | `net` | open the plugin's own TCP connections (compiled plugins: `tcp_open`, below), for a service the server runs beside the game |
+| 2048 | `net` | open the plugin's own TCP and WebSocket connections (compiled plugins: `tcp_open` and `ws_open`, below), for a service the server runs beside the game; Lua scripts also message the server's add-ons with it (`hailstone.server_message`, docs/scripting-reference.md) |
 | 4096 | `web` | web pages: `/url`, `/www`, tabs of its own in the in-game browser (`mq.web`, `hs.Web*` in its windows, `web_*`); http and https only, on the hosts `[web] allow` names ("Web pages" below) |
 
 Every command (`mq.cmd`, `/docommand`, `/squelch`, a bind, `DoCommand`) is checked against the running code's
@@ -719,7 +719,7 @@ compiled plugin does. Each part needs the same capability as in a compiled plugi
 | `register_class(class_id, name, short_name, like)` | a new player class (17-19) whose rules are stock class `like`'s (1-16); see "New classes" below (`extend`) |
 | `on_packet(stream, direction, opcode, fn)` | `fn(opcode, data)` for each such packet (`'world'` / `'zone'`, `'in'` / `'out'`, opcode 0 all): `true` drops it, a string replaces its data. At most 256 a script (each call adds one until the script ends; an error past them). Use `string.pack` / `string.unpack` for layouts (`packets`) |
 | `send_packet(stream, opcode, data)` | a packet to the server (`packets`) |
-| `ui_function(name, fn)`, `option{name, label, min, max, get, set}`, `menu(label, command)` | for its windows, as a compiled plugin's (`ui`); `hs.UI.plugins.Get("<script name>")`. A Lua social cannot call them (an error) |
+| `ui_function(name, fn)`, `option{name, label, section, min, max, get, set}`, `menu(label, command)` | for its windows, as a compiled plugin's (`ui`); `hs.UI.plugins.Get("<script name>")`. A Lua social cannot call them (an error) |
 | `player()`, `spawn(id)`, `spawns()`, `spell(id)`, `item(slot [, sub])`, `buff(i)`, `xtarget(i)`, `raid()`, `eqstr(id, ...)`, `zone_name(id)`, `zone_long_name(id)`, `server()`, `world_container()`, `combine_pending()`, `inventory_revision()` | the game state as tables (`read`); see "Game state tables", "The raid roster" and "Item fields" below |
 | `spell(id)` display fields | raw spell data: `range`, `ae_range`, `push_back`, `duration_formula`, `duration_cap` (ticks), `spell_type`, `resist`, `resist_adj`, `spell_icon`, `category`, `subcategory`, `cast_on_you`, `cast_on_other`, `wear_off`, and `effects` (12 1-based entries with `effect`, `base`, `base2`, `max`, `formula`). Loaded record values, not computed descriptions |
 | `hs.DisplaySpellId(n)`, `hs.DisplayItemData(n)` | see "Display instances" below |
@@ -1426,11 +1426,10 @@ Several plugins may extend the client at once: they are asked in load order and 
 
 - Upstream plugins built for ABIs 1 through 4 still load. ABI 4 moved the client to Dear ImGui 1.93.0:
   ABI 3 and earlier plugins have no `OnUpdateImGui`, `imgui_context` or `web_view`.
-- This SDK reports ABI 8. The headless loot, inventory and task calls follow upstream's ABI 4 table, which
-  ends with `hosted_addon_running`. Rebuild local plugins compiled for the old headless ABI 5, 6 or 7. The
-  client rejects those binaries because some offsets overlap upstream's ABI 4 additions, and every ABI 6 or 7
-  offset after `request_ui_refresh` moved when `register_class` and the hosted add-on calls took the slots
-  ahead of them.
+- This SDK reports ABI 9. The headless loot, inventory and task calls follow upstream's ABI 4 table, which
+  ends with `add_option_in_section`. Rebuild local plugins compiled for the old headless ABI 5, 6, 7 or 8. The
+  client rejects those binaries because some offsets overlap upstream's ABI 4 additions, and every ABI 6, 7
+  or 8 offset after `hosted_addon_running` moved when upstream's calls took the slots ahead of them.
 - Calls added since keep the ABI they were added in: test `HAILSTONE_HOST_HAS(host, open_bank)` before such a call,
   since an older client has a shorter table. `use_ability`, `ability_state`, `get_ability_data_bulk` and the other
   calls under "added later in ABI 3" in `sdk/hailstone_plugin.h` are ABI 3; "Added in ABI 6" marks this branch's
@@ -2191,6 +2190,68 @@ Call `tcp_recv` each pulse; that also sends what was waiting.
 - When the plugin loses `net` (a narrower policy, a lowered ceiling) its connections close; later `tcp_*` calls see
   -1.
 
+### WebSocket connections
+
+A plugin with the `net` permission also reaches a service that is only offered as a WebSocket (`ws://`, or
+`wss://` over TLS), through the system's own HTTP and TLS: the system's libcurl on Linux and macOS, WinHTTP on Windows,
+with the system's certificates. The client ships no TLS library for it. Added later in ABI 4: test
+`HAILSTONE_HOST_HAS(host, ws_open)` first. Shaped like the TCP calls, and nothing waits on the network:
+
+| Function | What |
+|---|---|
+| `ws_open(url)` | starts connecting without waiting: a handle above 0, or 0 when refused (no `net`, already `HAILSTONE_WS_MAX` = 4 handles not given to `ws_close`, closed ones included, not a `ws://` or `wss://` address, no WebSocket support on this system; the log says which) |
+| `ws_state(handle)` | 1 connected, 0 still connecting, -1 closed |
+| `ws_send(handle, data, size)` | sends the bytes as one binary message (size 0: an empty message; a NULL `data` sends nothing and returns 0) and returns the count, or -1 once closed. What the system cannot take yet (and what is sent while still connecting) waits in the client, up to `HAILSTONE_WS_SEND_MAX` (16 MiB) per connection; past that the call returns -1 and the connection closes ("the peer stopped reading"). One message is at most that size |
+| `ws_recv(handle, out, size)` | the bytes of the binary messages that arrived, as one stream: the count, 0 for nothing yet, -1 once closed with nothing left |
+| `ws_error(handle, out, size)` | why it closed, as text: the HTTP status of a refused upgrade, a certificate failure, the server's close code and reason, a dropped connection |
+| `ws_close(handle)` | ends it, with a normal close (1000) when it was open; unloading a plugin closes its others |
+
+- **Addresses.** `ws://` or `wss://`, a host name, IPv4 address or `[IPv6]` address, an optional port (80 and 443
+  without one) and an optional path and query. A user name or password in the address, a fragment (`#`), spaces and
+  other characters outside printable ASCII are refused, as is an address longer than 2048 bytes.
+- **The request.** A plain upgrade with a generic User-Agent, `Hailstone/<version>`: no `Origin` header, no cookies,
+  no subprotocol, nothing that identifies the player or the computer. A redirect is not followed: its status refuses
+  the upgrade like any other. For `wss://` the certificate and the host name are always checked against the system's
+  certificates; nothing turns that off. The connect, with the name's lookup, may take 10 s, and the lookup, connect,
+  TLS and upgrade together 20 s; the client enforces that itself, also against a server that accepts the connection
+  and never answers. On Windows WinHTTP bounds each phase rather than the whole: the lookup 10 s, each address's
+  connect 10 s, each send and receive of TLS and of the request 20 s. A handshake that has used up the 20 s by the
+  time its request is out fails then; otherwise the wait for the server's answer gets what is left of the 20 s.
+- **A handle that closed** still counts against `HAILSTONE_WS_MAX` until the plugin gives it to `ws_close`, as for
+  TCP: a plugin that drops a failed handle without closing it cannot open a fifth.
+- **Messages.** The plugin sends binary messages, one per `ws_send`. What arrives is read as a byte stream: message
+  boundaries are not kept, so a protocol that needs them frames its own (a length before each message, say). A text
+  message from the server closes the connection with an error (close code 1003), and none of its bytes are passed on.
+  The client answers the server's pings itself, with the ping's payload, as soon as no message of the plugin's is
+  half sent (a ping never cuts into one); pongs are ignored. So one large message delays the answer for as long as it
+  takes to send: 16 MiB over a 1 Mbit/s uplink is two minutes, longer than many servers wait for a pong. Cut a long
+  upload into smaller messages. A ping is read only while there is room to read
+  (below). On Windows WinHTTP answers pings itself; whether with the payload, and how its answer fits around a
+  message being sent, is not documented and not yet checked there (docs/unknowns.md).
+- **Holding back.** At most 4 MiB that arrived and the plugin has not read waits per connection. Then the client stops
+  reading from the network until `ws_recv` makes room, so a server that sends faster than the plugin reads is held
+  back by TCP itself; nothing is dropped.
+- **Threads.** Each connection runs on a thread of its own (three on Windows), so every call returns at once; the
+  calls themselves are for the client's thread, as all host functions. The first `ws_open` of a session loads the
+  system's libcurl, once, unless the updater or the add-on manager already did. Closing never waits, and the
+  connection ends at once, also while it connects, except during a name lookup when the system's libcurl was built
+  with a blocking resolver, and on Windows: there a close while connecting takes effect when the WinHTTP call it
+  lands in times out (the handshake's bounds above), and a message still being sent gets 1 s to finish before the
+  connection is cut (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
+  once all the same, and the handle is free. At exit the client waits at most 1.5 s for connections still ending,
+  and leaves the rest behind.
+- **Where it is unavailable.** On Linux and macOS the system's libcurl must be 8.14.0 or later and list `ws` and
+  `wss` among its protocols (`curl --version`): 8.11 corrupts a large message under load, and 8.14.0 is the first
+  that lets the client answer pings itself. Without it `ws_open` returns 0 and the log says why. macOS's own libcurl
+  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). That
+  back end is built with MSVC and clang-cl and its tests run under Wine, but it has not yet run on Windows itself
+  (docs/unknowns.md lists what such a run must show). A build with the CMake option
+  `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off; `ws_open` then returns 0 on Windows.
+- **Rules.** As for TCP: `net` reaches any address, the server's `hailstone.cfg` grants it to the player's plugins only
+  when it says so, and when the plugin loses `net` its connections close and later `ws_*` calls see -1.
+
+Lua scripts (`mq`, `hs`) have no WebSocket calls.
+
 ### Plugin windows (ABI 2)
 
 A plugin's windows are Lua files in its folder, one set per UI pack:
@@ -2340,9 +2401,10 @@ Values cross both ways as plain data:
 
 It can also add:
 
-- **options**: `add_option(name, label, min, max, get, set, user)`. A switch when max is 1, else a slider. The packs'
-  Options windows list them under the plugin's name (Modern: a Plugins tab; Gamepad: a Plugins page;
-  `hs.PluginOptions`, `hs.SetPluginOption`); the plugin keeps the value.
+- **options**: `add_option(name, label, min, max, get, set, user)` or
+  `add_option_in_section(section, name, label, min, max, get, set, user)`. Both packs list them under the add-on's
+  name and section in **Options > Addons**. A range of 0 to 1 draws a switch. Other ranges use an integer slider
+  in Modern and left/right steps in Gamepad. The add-on keeps the value.
 - **menu entries**: `add_menu(label, command)`. The EQ menu (a Plugins submenu) and the gamepad pack's More page list
   them (`hs.PluginMenu`, `hs.PluginMenuClick`). Choosing one runs the command with the plugin's capabilities, even
   though the player chose it: one that needs more than the plugin may do is refused.
@@ -2350,10 +2412,50 @@ It can also add:
 Limits per owner (a compiled plugin or a script): 256 UI functions, 64 options and 32 menu entries
 (`UiBridge::kMaxFunctions`, `kMaxOptions`, `kMaxMenuEntries`).
 
-- Past them `add_ui_function`, `add_option` and `add_menu` return 0, and the `hailstone` module's `ui_function`,
+- Past them `add_ui_function`, `add_option`, `add_option_in_section` and `add_menu` return 0, and the `hailstone` module's `ui_function`,
   `option` and `menu` raise an error.
 - A function or option of a name the owner already has replaces it, and a menu entry of a label it already has
   changes that entry's command, without counting twice: a plugin that adds its entry at each load or zone keeps one.
+
+#### Sections in Addons
+
+Choose a section for each option that belongs to a named group, such as Display or Notifications. Sections belong to
+their registering add-on. Omit the section or pass an empty string to use **General**. A named section must contain
+nonblank text, use at most 128 UTF-8 bytes and contain no control characters. Invalid native registrations return 0
+and invalid Lua registrations raise an error. An earlier registration with the same name remains usable.
+
+A Lua add-on with the `ui` capability can register a switch:
+
+```lua
+local hs = require("hailstone")
+local showMarkers = true
+hs.option{
+    name = "show_markers",
+    label = "Show markers",
+    section = "Display",
+    min = 0,
+    max = 1,
+    get = function() return showMarkers end,
+    set = function(value) showMarkers = value ~= 0 end,
+}
+```
+
+For a compiled add-on, `add_option_in_section` is an optional entry appended to ABI 4. Check the host table before
+calling it. The original `add_option` places the option in General and works on hosts that predate sections.
+
+```c
+if (HAILSTONE_HOST_HAS(host, add_option_in_section)) {
+    host->add_option_in_section(host->host, "Display", "show_markers", "Show markers",
+                                0, 1, get_show_markers, set_show_markers, user);
+} else {
+    host->add_option(host->host, "show_markers", "Show markers",
+                     0, 1, get_show_markers, set_show_markers, user);
+}
+```
+
+`hs.UI.plugins.Options()` includes the registered `section` string, which is empty for General when omitted at
+registration. The same owner and name identify the option when its label or section changes. Use those two fields to
+write it through `hs.UI.plugins.SetOption(owner, name, value)`.
 
 #### Owners
 
@@ -2553,7 +2655,8 @@ large dialog or task offer).
 - the menus' rows: `hs.CascadeClick`, `hs.GameMenuClick`;
 - items and the cursor: `hs.ClickSlot`, `hs.BagSlotClick`, `hs.BankSlotClick`, `hs.PlaceClick`, `hs.PickUp`,
   `hs.SortItems`, `hs.SellJunk`, `hs.BulkItems` (sell, tribute, destroy or withdraw chosen items), `hs.StopItemJob`,
-  `hs.SetItemKept` / `hs.SetItemsKept` (a Keep mark taken off lets the item be destroyed), the parcels,
+  `hs.SetItemKept` / `hs.SetItemsKept` (a Keep mark taken off lets the item be destroyed),
+  `hs.SetItemSellMarked` / `hs.SetItemsSellMarked` (what the merchant's Sell marked sells), the parcels,
   `hs.gamepad.drop_cursor`;
 - hot buttons and gems: `hs.ClickHotButton`, `hs.PressButtonFrom`, `hs.ClearCursorButton`, `hs.SpellGemClick`;
 - spells and abilities: `hs.SpellBookClick`, `hs.SpellBookMemorize`, `hs.SpellBookSwap`, `hs.MemorizeSpellSet`,
@@ -2621,7 +2724,8 @@ the game.
 - Servers do not send providers. An opted-in add-on policy can require, allow or block one by repository, checked at
   the character's entry ("Opt-in add-on policies" below).
 - The player installs it with the add-on manager (kind `upscaler`, docs/addons.md "Upscalers") and picks it under
-  Options, Graphics, Upscaler (`display.upscaler = <name>`). It loads at the next start.
+  Options > Graphics & Display > Advanced rendering > Upscaler in Modern (`display.upscaler = <name>`).
+  It loads at the next start.
 - docs/graphics.md "Upscaler providers" covers the client's side.
 
 **Licence.** `sdk/hailstone_upscaler.h` is MIT. NOTICE.md's plugin and add-on exception covers a provider that talks
@@ -2839,7 +2943,7 @@ solid_ladders = on        ; the player's movement meets a ladder as one solid sl
                           ; small race slips between them and any race can stick partway up
 
 [qol]
-npc_level = on            ; the QoL tab's features (docs/dev-ui.md "QoL tab"), each on by default. Off: the feature
+npc_level = on            ; the QoL options (docs/dev-ui.md "QoL tab"), each on by default. Off: the feature
 npc_class = on            ; stops on this server, its row says so, and the player's choice stays for other servers.
 spell_slot_details = on   ; map_npcs holds the NPC map filter (and NPCConColor), map_target_line TargetLine;
 buff_slot_details = on    ; map_shift_nav also needs /nav allowed by [commands]
@@ -2874,7 +2978,7 @@ advisory: a modified client can ignore `hailstone.cfg`.
 
 #### QoL features
 
-`[qol]` turns off the features of the players' QoL options tab (docs/dev-ui.md "QoL tab") on this server. Each key is
+`[qol]` turns off the players' QoL options (docs/dev-ui.md "QoL tab") on this server. Each key is
 on unless set off; a server without the section, or without `hailstone.cfg`, leaves them all on. Off, the feature
 stops, the player's row reads "Off on this server", and their own choice is kept for other servers, as Fast Camp's
 rule does. `map_npcs` and `map_target_line` hold `/mapfilter`'s NPC and TargetLine options off the same way a
@@ -3071,7 +3175,8 @@ players out of the world. Use the versioned form only once your players run a cl
     stopped, paused or unloaded on that server.
   - A required compiled plugin still needs the player's approval of its bytes ("The server's compiled plugins ask
     first").
-  - A required upscaler must be the one picked under Options, Graphics, Upscaler and loaded (it loads only at start).
+  - A required upscaler must be selected in Options and loaded. Find Upscaler in Modern under **Graphics & Display →
+    Advanced rendering**. It loads at the next start.
   - A required tool is met by its intact installation; the client neither starts it nor can tell whether it runs.
 - **The server's own files** (its `scripts/` and `plugins/`, listed by hash at the zone-in) are not add-ons; the
   policy never refuses them. The server decides by sending them or not.

@@ -204,12 +204,12 @@ local function rig(pack)
  for _,name in ipairs({"DrawRectFilled","DrawRect","DrawCircleFilled","DrawCircle","DrawLine","DrawTriangleFilled"})do ui[name]=draw end
  ui=strict(ui,"ui")
  local color={text={1,1,1},muted={.6,.6,.6},faint={.4,.4,.4},accent={0,1,1},ink={0,0,0},mapBg={.1,.1,.1},
-  dim={.5,.5,.5},edge={.3,.3,.3},raised={.2,.2,.2},sunken={.1,.1,.1},onAccent={0,0,0}}
+  dim={.5,.5,.5},edge={.3,.3,.3},raised={.2,.2,.2},sunken={.1,.1,.1},onAccent={0,0,0},window={.1,.1,.1}}
  local theme={color=strict(color,"theme.color"),C=strict(color,"theme.C"),S=1,px=function(value)return value end,
   TextSize=ui.CalcTextSize,Text=function(_,_,value)ui.Text(value)end,Fit=function(value)return value end,Hit=function(id)return item(id,id)end,
   Button=function(id,_,_,_,_,_,label)return item(id,label)end,TakeRightClick=nop,
   button=function(id,label)return item(id,label)end, -- (the gamepad map's bottom row)
-  rect=draw,outline=draw,draw=draw,unfont=nop,font=pack=="modern"and{small=1,tiny=1,normal=1}or nop}
+  rect=draw,outline=draw,draw=draw,textIn=draw,fit=function(value)return value end,unfont=nop,font=pack=="modern"and{small=1,tiny=1,normal=1}or nop}
  local pad={connected=function()return true end,axis=function(key)return s.axes and s.axes[key]or 0 end,
   menuPressed=function(key)return s.pad[key]or false end,navVisible=function()return true end,
   focused=function()return ui.IsItemFocused()end,yActivated=function(clicked)return clicked and s.pad.y==true end}

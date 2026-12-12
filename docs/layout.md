@@ -102,6 +102,8 @@ hailstone/
                              (docs/autoexec.md);
                              kept_items.txt (the items marked Keep in the Advanced Inventory window, one
                              "<item id> <name>" a line; game/kept_items.h);
+                             sell_items.txt (the items marked Sell, which a merchant's Sell marked sells, in
+                             kept_items.txt's format, the name optional; net/sell_items.h; both UI packs share it);
                              bank.dat (the bank and shared bank as last seen, which the Advanced Inventory lists
                              while the server has not sent the bank; game/bank_snapshot.h);
                              ui-<pack>.txt, the UI's window layout for this character (places, sizes, scales,
@@ -241,8 +243,8 @@ shows the threads' counts and any save still made on the frame's thread.
 ### Shared archive memory
 
 Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default.
-To turn it on, use the Options window's **Advanced** tab (Share Asset Memory and Cache Size, in both UI packs), or add
-to the main `hailstone.ini`, then restart each client:
+To turn it on, use Share Asset Memory and Cache Size under **Files & Cache** in Modern Options or **Advanced** in
+Gamepad Options. You can also add these lines to the main `hailstone.ini`. Restart each client to apply the change.
 
 ```ini
 assets.shared_memory=auto
@@ -325,7 +327,7 @@ UI packs' script settings (`ui/settings/<pack>.txt`) are shared too; the window 
 #### Named layout profiles
 
 Open **Layout Profiles** from the Modern EQ menu, **More** or **All Windows** in the Gamepad main menu, or with
-`/layoutprofiles`. Modern also offers it under **Options → Display → Interface**. Save the current setup under a
+`/layoutprofiles`. Modern also offers it under **Options → Interface**. Save the current setup under a
 name such as Desktop, Handheld or Raid.
 Select a saved profile and choose **Visual Preview** to see where its visible windows sat at the saved screen
 size. You can close the diagram and keep playing with the current layout.
@@ -425,7 +427,7 @@ The client asks for the game install (RoF2, or a current one) at the first start
 #### The picker
 
 The picker shows when `hailstone.ini` has no `assets.path` that passes the check, or when `assets.pick=1` asks again
-(Options > Display, "Change Asset Folder").
+with **Change Asset Folder** under Options > Files & Cache in Modern.
 
 - It has a folder field, "Choose folder..." (`SDL_ShowOpenFolderDialog`) and the folders used before
   (`assets.recent`, newest first, at most 8).
@@ -597,13 +599,14 @@ RoF2 reads one maps folder file by file; this is a deliberate difference.
 
 A map pack is a subfolder of `maps/` in any of the four locations above.
 
-Choose **Map Pack** in the map window (on the Zone tab in Modern). In Gamepad, use the D-pad to focus the dropdown
-and A to open it. Options also offers the setting under Display > Interface in Modern and Interface in Gamepad.
-Both controls use the same per-character `[Main] MapSkin` setting in `UI.ini`.
+Choose **Map Pack** on the Map window's **Zone** tab in Modern. The **Map → Zone** shortcut in **Options → Interface**
+opens that tab. In Gamepad, use the D-pad to focus the dropdown and A to open it. Gamepad also offers the setting
+under **Options → Interface**.
+The selection uses the per-character `[Main] MapSkin` setting in `UI.ini`.
 
 The map looks in the chosen subfolder in all four locations first, then in the plain folders. **Default** uses
-the plain folders. The list holds the subfolders of all four. It is read again each time the map window opens, and
-with the map closed whenever Options asks for it, so a pack dropped in shows up without a restart.
+the plain folders. The list holds the subfolders of all four. It is read again each time you open the map or
+view the Gamepad Options control, so a pack dropped in shows up without a restart.
 
 #### Zone names
 

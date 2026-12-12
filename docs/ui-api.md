@@ -916,6 +916,33 @@ all counted objectives, and up to three unfinished `objectives` in browser order
 `text` and, when the count and goal are available, exact decimal strings `count` and `goal`. The read uses the
 player's own state even when a chat link or comparison is open.
 
+## Shared Sell marks
+
+UI API 1.23 moves the Sell marks (what the merchant's Sell marked sells, `hs.SellJunk`) into the client, as the Keep
+marks are, so the Modern and gamepad packs share them. They are kept per character in `sell_items.txt`
+(`net/sell_items.h`, docs/layout.md). In `hs.UI.inventory` (flat names alike):
+
+- `ItemSellMarked(id)`: whether the item is marked Sell.
+- `SellMarkedItems()`: every marked item id, in id order.
+- `SetItemSellMarked(id, name, on)` and `SetItemsSellMarked({{id=..., name=...}, ...}, on)` (up to 4096, validated
+  whole first; `name` is optional and only for a person reading the file): they mark or unmark every copy. They return
+  true when the marks are kept for a character, false before one is in the world (the marks then last the session
+  only). A kept item is not marked Sell, and marking an item Keep takes its Sell mark off. Both need the actions
+  capability.
+- `ItemsRevision()` returns a third counter, the Sell marks', for a window's cache of them.
+
+The two reads are game reads of state no hit point update changes, so a cached HUD keeps a window that reads them
+until a mark changes. Before 1.23 each pack kept its Sell marks in its own settings (`items.<name>.junk`); each pack
+now folds that key into the client's marks the first time it reads them for a character and then empties it.
+
+## Players to reply to
+
+UI API 1.24 adds `hs.UI.chat.ReplyNames()` (flat `hs.ChatReplyNames`): the players who told you last, newest first
+(at most 50), the names the chat window's Reply to... menu lists, as a new array of strings; `{}` with no connection.
+A name from another server keeps its leading `[`, as the menu shows it. Unlike `CycleReply` it is a read: the
+reply keys' place in the list stays where it was. A cached HUD draws a window that reads it again when a chat line
+or another packet arrives (a game read of the chat and the other area), not on hit point updates.
+
 ## Adding a new client feature
 
 1. Implement its authoritative model and public Lua binding in the client, with tests. Server-specific

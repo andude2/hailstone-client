@@ -10,7 +10,7 @@ does not bypass a function's own caller, screen or server-state checks.
 `API.version`, `API.Supports(module[, member])` and `API.Describe([module[, member]])`
 provide contract version and structural discovery. They confer no permissions.
 
-Coverage: **423/423 method implementation links**, **283/423 adjacent binding comment excerpts**, and **6/6 constant implementation links**. Excerpts below are verbatim binding comments; they preserve any documented signatures and results, and do not invent omitted arguments or results. **See binding** marks an author documentation gap.
+Coverage: **428/428 method implementation links**, **288/428 adjacent binding comment excerpts**, and **6/6 constant implementation links**. Excerpts below are verbatim binding comments; they preserve any documented signatures and results, and do not invent omitted arguments or results. **See binding** marks an author documentation gap.
 
 Unresolved method implementations: none.
 Unresolved constant implementations: none.
@@ -117,6 +117,7 @@ Unresolved constant implementations: none.
 | `API.chat.Page` | `dir = hs.ChatPage(slot)   -- the PAGEUP (-1) / PAGEDOWN (1) key for this window's output, once; nil otherwise` | `hs.ChatPage` · [source](../src/app/lua_ui_chat.cpp) | none (outer gate) | closed |
 | `API.chat.RemoveTextFilter` | `removed = hs.ChatRemoveTextFilter(text)   -- Hailstone: /filter name remove (case ignored); false when not listed` | `hs.ChatRemoveTextFilter` · [source](../src/app/lua_ui_chat.cpp) | commands | closed |
 | `API.chat.ReorderTab` | `moved = hs.ChatReorderTab(windowSlot, tab, delta)   -- moves left for a negative offset or right for a positive one.` | `hs.ChatReorderTab` · [source](../src/app/lua_ui_chat.cpp) | commands | closed |
+| `API.chat.ReplyNames` | `names = hs.ChatReplyNames()   -- the players to reply to, newest first, as the Reply to... menu lists them`<br>`(__LastTell, at most 50); {} with no connection. Reading them leaves the reply keys' index where it is.` | `hs.ChatReplyNames` · [source](../src/app/lua_ui_chat.cpp) | none (outer gate) | closed |
 | `API.chat.SelectTab` | `hs.ChatSelectTab(slot, tab)   -- the tab that is up (a click on it)` | `hs.ChatSelectTab` · [source](../src/app/lua_ui_chat.cpp) | commands | closed |
 | `API.chat.SetAlwaysHere` | `hs.ChatSetAlwaysHere(slot, on)   -- the menu's Always Chat Here for the tab that is up (set_locked)` | `hs.ChatSetAlwaysHere` · [source](../src/app/lua_ui_chat.cpp) | commands | closed |
 | `API.chat.SetBubbleSetting` | `ok = hs.ChatSetBubbleSetting(key, value); validate and apply a setting to the active character.` | `hs.ChatSetBubbleSetting` · [source](../src/app/lua_ui_chat_bubbles.cpp) | commands | closed |
@@ -322,6 +323,7 @@ Unresolved constant implementations: none.
 | `API.inventory.Item` | `hs.Item(slot [, bagSlot [, into]]) -> nil or { name, id, icon, count, charges, stackSize, stackable, bagSlots, weight,`<br>`magic, lore, type, size, ac, hp, mana, category, sellable, cooldown, cooldownLeftMs }; cooldown is the slot's recast shading fraction.`<br>`cooldownLeftMs is the remaining milliseconds. Both fields are absent while idle.`<br>`A plain into table receives the current fields, preserves caller fields and is returned. Empty slots return nil`<br>`without changing into. Omitting into or passing a value with a metatable or of another type gives a fresh record.` | `hs.Item` · [source](../src/app/lua_ui.cpp) | none (outer gate) | closed |
 | `API.inventory.ItemJob` | `done, total, mode, where = hs.ItemJob()   -- the job running (mode: "sort", "stack", "tidy", "sell", "destroy",`<br>`"tribute", "withdraw"; where:`<br>`"inventory", "bank" or "bag"); nil when none is` | `hs.ItemJob` · [source](../src/app/lua_ui.cpp) | none (outer gate) | closed |
 | `API.inventory.ItemKept` | **See binding** | `hs.ItemKept` · [source](../src/app/lua_ui_inventory_manager.cpp) | none (outer gate) | closed |
+| `API.inventory.ItemSellMarked` | `on = hs.ItemSellMarked(id): the item is marked Sell` | `hs.ItemSellMarked` · [source](../src/app/lua_ui_inventory_manager.cpp) | none (outer gate) | closed |
 | `API.inventory.ItemStats` | **See binding** | `hs.ItemStats` · [source](../src/app/lua_ui_inventory_manager.cpp) | none (outer gate) | closed |
 | `API.inventory.ItemsRevision` | **See binding** | `hs.ItemsRevision` · [source](../src/app/lua_ui_inventory_manager.cpp) | none (outer gate) | closed |
 | `API.inventory.LastBagSlot` | `= 32` | `hs.LastBagSlot` · [source](../src/app/lua_ui.cpp) | none (outer gate) | closed |
@@ -331,10 +333,13 @@ Unresolved constant implementations: none.
 | `API.inventory.PlaceClick` | `ok = hs.PlaceClick(place, button)   -- the slot logic at a place ("i:29:3", "b:0:2"; a bank place needs the bank`<br>`open): "left" picks up (Shift: the whole stack) or puts down, "open" opens the bag holding it (or the bag itself)` | `hs.PlaceClick` · [source](../src/app/lua_ui.cpp) | actions | closed |
 | `API.inventory.RetrieveParcel` | `hs.RetrieveParcel(slot)   -- takes one parcel;  hs.ClaimAllParcels()   -- takes them all, one after another` | `hs.RetrieveParcel` · [source](../src/app/lua_ui.cpp) | actions | closed |
 | `API.inventory.SellJunk` | `err = hs.SellJunk({ itemId, ... })   -- sells what you carry with those ids to the open merchant, one at a time` | `hs.SellJunk` · [source](../src/app/lua_ui.cpp) | actions | closed |
+| `API.inventory.SellMarkedItems` | `ids = hs.SellMarkedItems(): every item id marked Sell, in id order` | `hs.SellMarkedItems` · [source](../src/app/lua_ui_inventory_manager.cpp) | none (outer gate) | closed |
 | `API.inventory.SendParcel` | `err = hs.SendParcel(to, note, count [, place])   -- sends the item picked in the bags (or the one at the place,`<br>``"i:29:3") by parcel, `count` of a stack; err = hs.SendParcelMoney(to, note, pp, gp, sp, cp)   -- sends money.``<br>`err: why not (nil when sent; the server's answer comes in the chat)` | `hs.SendParcel` · [source](../src/app/lua_ui.cpp) | actions | closed |
 | `API.inventory.SendParcelMoney` | **See binding** | `hs.SendParcelMoney` · [source](../src/app/lua_ui.cpp) | actions | closed |
 | `API.inventory.SetItemKept` | **See binding** | `hs.SetItemKept` · [source](../src/app/lua_ui_inventory_manager.cpp) | actions | closed |
+| `API.inventory.SetItemSellMarked` | `stored = hs.SetItemSellMarked(id, name, on): marks or unmarks every copy (a kept item is not marked); stored: kept`<br>`for the character, false before one is in the world` | `hs.SetItemSellMarked` · [source](../src/app/lua_ui_inventory_manager.cpp) | actions | closed |
 | `API.inventory.SetItemsKept` | **See binding** | `hs.SetItemsKept` · [source](../src/app/lua_ui_inventory_manager.cpp) | actions | closed |
+| `API.inventory.SetItemsSellMarked` | `stored = hs.SetItemsSellMarked({{id=..., name=...}, ...}, on): hs.SetItemSellMarked for up to 4096 items, one write` | `hs.SetItemsSellMarked` · [source](../src/app/lua_ui_inventory_manager.cpp) | actions | closed |
 | `API.inventory.SlotItem` | `item = hs.SlotItem(name, child)   -- the item in an item slot of a window (loot, bank, trade, give, ...)`<br>`Active live inventory items include cooldownLeftMs (remaining recast milliseconds), as in hs.Item.` | `hs.SlotItem` · [source](../src/app/lua_ui.cpp) | none (outer gate) | closed |
 | `API.inventory.SlotName` | `hs.SlotName(slot) -> "Primary", ...` | `hs.SlotName` · [source](../src/app/lua_ui.cpp) | none (outer gate) | closed |
 | `API.inventory.SortItems` | `err = hs.SortItems(where, mode [, options])   -- where: "inventory", "bank" or a bag window ("Pack3"); mode: "sort",`<br>`"stack" (fill partial stacks from the later ones) or "tidy" (items into their filtered bags); options: { locked =`<br>`{ place, ... } (left alone), filters = { [bag place] = category } (hs.Item's category names) }. nil when it started`<br>`(or had nothing to do), else why not` | `hs.SortItems` · [source](../src/app/lua_ui.cpp) | actions | closed |
@@ -457,7 +462,7 @@ called it, by priority and registration order.
 | `API.plugins.Get` | `p = hs.Plugin(name)   -- name: a bare name or an owner tag; nil for none, and from a plugin's code for another's` | `hs.Plugin` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
 | `API.plugins.Menu` | `hs.PluginMenu(): {plugin, owner, label, command} each; a plugin's code sees its own entries alone, numbered as`<br>`hs.PluginMenuClick takes them.` | `hs.PluginMenu` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
 | `API.plugins.MenuClick` | `hs.PluginMenuClick(i): runs entry i of hs.PluginMenu() (the caller's own list) as its owner (run_plugin_menu).` | `hs.PluginMenuClick` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
-| `API.plugins.Options` | `hs.PluginOptions(): {plugin, owner (its tag: plugin::UiBridge::owner_tag), name, label, min, max, value} each` | `hs.PluginOptions` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
+| `API.plugins.Options` | `hs.PluginOptions(): {plugin, owner, name, label, section, min, max, value} each` | `hs.PluginOptions` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
 | `API.plugins.SetOption` | ``hs.SetPluginOption(plugin, name, value)   -- plugin: a name or an owner tag (an option's `owner`)`` | `hs.SetPluginOption` · [source](../src/app/lua_ui_plugins.cpp) | none (outer gate) | closed |
 
 ## pregame

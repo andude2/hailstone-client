@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <array>
 #include <cstddef>
@@ -23,10 +24,12 @@
 #include <utility>
 
 #include "platform/shared_library.h"
+#include "platform/websocket.h"
 
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
 #include "core/binary_measurement.h"
+#include "core/build_info.h"
 #include "core/frame_sections.h"
 #include "core/ui_revision.h"
 #include "core/log.h"
@@ -377,6 +380,13 @@ struct Loaded {
     };
     std::vector<std::unique_ptr<Tcp>> tcp;
     std::int32_t next_tcp = 1;
+    // Its WebSocket connections (ws_open ...), closed with it.
+    struct Ws {
+        std::int32_t id = 0;
+        std::unique_ptr<platform::WebSocket> conn;
+    };
+    std::vector<Ws> ws;
+    std::int32_t next_ws = 1;
 
     static Loaded& of(void* h) { return *static_cast<Loaded*>(h); }
     bool can(std::uint32_t cap) const { return (caps & cap) == cap; }
@@ -1468,20 +1478,28 @@ void h_out_end(void*, HailstoneOut* o) {
     if (o && !o->open.empty()) o->open.pop_back();
 }
 
-int h_add_option(void* h, const char* name, const char* label, int min, int max, HailstoneOptionGetFn get,
-                 HailstoneOptionSetFn set, void* user) {
+int h_add_option_in_section(void* h, const char* section, const char* name, const char* label, int min, int max,
+                            HailstoneOptionGetFn get, HailstoneOptionSetFn set, void* user) {
     Loaded& l = Loaded::of(h);
     if (!name || !*name || !get || !set || !l.host->env.ui || !may_ui(l, "add_option")) return 0;
+    const auto section_label = UiBridge::option_section_from_sdk(section);
+    if (!section_label) return 0;
     Loaded* lp = &l;
     UiBridge::Option o;
     o.plugin = l.name;
     o.name = name;
     o.label = label && *label ? label : name;
+    o.section = *section_label;
     o.min = min;
     o.max = std::max(min, max);
     o.get = [lp, get, user] { return guarded(*lp, "an option", [&] { return get(user); }); };
     o.set = [lp, set, user](int v) { guarded(*lp, "an option", [&] { set(user, v); }); };
     return l.host->env.ui->add_option(std::move(o)) ? 1 : 0;
+}
+
+int h_add_option(void* h, const char* name, const char* label, int min, int max, HailstoneOptionGetFn get,
+                 HailstoneOptionSetFn set, void* user) {
+    return h_add_option_in_section(h, nullptr, name, label, min, max, get, set, user);
 }
 
 int h_add_menu(void* h, const char* label, const char* command) {
@@ -3504,6 +3522,96 @@ int h_tcp_error(void* h, std::int32_t handle, char* out, std::size_t size) {
     return copy_out(t->conn->error(), out, size);
 }
 
+// ---- the plugin's WebSocket connections (HAILSTONE_CAP_NET; platform/websocket.h runs each on a thread of its own)
+
+// What arrived and the plugin has not taken, per connection: at it the connection stops reading (backpressure).
+constexpr std::size_t kWsRecvBufferMax = std::size_t{4} << 20;
+constexpr std::chrono::milliseconds kWsConnectTimeout{10000};   // TCP connect, with the name's lookup
+constexpr std::chrono::milliseconds kWsHandshakeTimeout{20000}; // connect, TLS and the upgrade together
+// How long the client's exit waits for connection threads still ending (a closed one ends at once, also while it
+// connects, unless a blocking name lookup holds it); past it the exit goes on without them.
+constexpr std::chrono::milliseconds kWsExitWait{1500};
+
+// As find_tcp: none once 'net' is gone.
+Loaded::Ws* find_ws(Loaded& l, std::int32_t handle) {
+    if (!l.can(kCapNet)) {
+        l.ws.clear();
+        return nullptr;
+    }
+    for (auto& w : l.ws)
+        if (w.id == handle) return &w;
+    return nullptr;
+}
+
+std::int32_t h_ws_open(void* h, const char* url) {
+    Loaded& l = Loaded::of(h);
+    if (!l.can(kCapNet)) {
+        l.denied("ws_open", kCapNet);
+        return 0;
+    }
+    if (!url || !*url) return 0;
+    // The log names the host and port only: a query may carry the plugin's token.
+    const auto parts = platform::parse_websocket_url(url);
+    const std::string where = parts ? std::format("{}://{}:{}", parts->secure ? "wss" : "ws", parts->host, parts->port)
+                                    : std::string("an address that is not ws:// or wss://");
+    if (l.ws.size() >= HAILSTONE_WS_MAX) {
+        log::warn("plugin {}: websocket to {}: already {} open", l.name, where, HAILSTONE_WS_MAX);
+        return 0;
+    }
+    platform::WebSocketOptions options;
+    options.user_agent = std::string("Hailstone/") + release_version();
+    options.connect_timeout = kWsConnectTimeout;
+    options.handshake_timeout = kWsHandshakeTimeout;
+    options.send_buffer_max = HAILSTONE_WS_SEND_MAX;
+    options.recv_buffer_max = kWsRecvBufferMax;
+    std::string error;
+    auto conn = platform::WebSocket::open(url, options, error);
+    if (!conn) {
+        log::warn("plugin {}: websocket to {}: {}", l.name, where, error);
+        return 0;
+    }
+    log::info("plugin {}: websocket to {}", l.name, where);
+    l.ws.push_back({l.next_ws++, std::move(conn)});
+    return l.ws.back().id;
+}
+
+std::int32_t h_ws_state(void* h, std::int32_t handle) {
+    Loaded::Ws* w = find_ws(Loaded::of(h), handle);
+    if (!w) return -1;
+    switch (w->conn->state()) {
+    case platform::WebSocket::State::Open: return 1;
+    case platform::WebSocket::State::Connecting: return 0;
+    default: return -1;
+    }
+}
+
+std::int64_t h_ws_send(void* h, std::int32_t handle, const void* data, std::size_t size) {
+    Loaded::Ws* w = find_ws(Loaded::of(h), handle);
+    if (!w) return -1;
+    // No bytes, no message: a null pointer sends nothing (as tcp_send). A size of 0 with a pointer is an empty message.
+    if (!data) return w->conn->state() == platform::WebSocket::State::Closed ? -1 : 0;
+    if (!w->conn->send(std::span<const std::byte>(static_cast<const std::byte*>(data), size))) return -1;
+    return static_cast<std::int64_t>(size);
+}
+
+std::int64_t h_ws_recv(void* h, std::int32_t handle, void* out, std::size_t size) {
+    Loaded::Ws* w = find_ws(Loaded::of(h), handle);
+    if (!w) return -1;
+    const auto n = w->conn->recv(std::span<std::byte>(static_cast<std::byte*>(out), out ? size : 0));
+    return n ? static_cast<std::int64_t>(*n) : -1;
+}
+
+void h_ws_close(void* h, std::int32_t handle) {
+    Loaded& l = Loaded::of(h);
+    std::erase_if(l.ws, [handle](const Loaded::Ws& w) { return w.id == handle; });
+}
+
+int h_ws_error(void* h, std::int32_t handle, char* out, std::size_t size) {
+    Loaded::Ws* w = find_ws(Loaded::of(h), handle);
+    if (!w) return -1;
+    return copy_out(w->conn->error(), out, size);
+}
+
 float h_max_camera_distance(void* h) {
     Loaded& l = Loaded::of(h);
     return l.host->env.max_camera_distance ? l.host->env.max_camera_distance() : 0.0f;
@@ -3828,6 +3936,10 @@ NativePlugins::NativePlugins(NativeEnv env) : impl_(std::make_unique<Impl>()) {
 
 NativePlugins::~NativePlugins() {
     unload_all();
+    // The unloads closed every WebSocket connection; their threads end on their own. Wait a bounded time, so none is
+    // inside the system's TLS library while the process tears it down at exit.
+    if (platform::websocket_workers() && !platform::websocket_wait_stopped(kWsExitWait))
+        log::warn("plugins: {} websocket connection(s) still ending at exit", platform::websocket_workers());
     if (impl_->env.hooks) impl_->env.hooks->remove(impl_->owner);
 }
 
@@ -4185,14 +4297,22 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         // The merged table puts upstream's register_class ahead of the ABI 6 calls, so every ABI 6 offset
         // after request_ui_refresh moved by one slot; an old ABI 6 plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 8 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 9 SDK", name));
     }
     if (got == 7) {
         // The merged table puts upstream's hosted_addon_status and hosted_addon_running ahead of the
         // headless calls, so every ABI 7 offset after register_class moved by two slots; an old ABI 7
         // plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 8 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 9 SDK", name));
+    }
+    if (got == 8) {
+        // The merged table puts upstream's WebSocket calls (ws_open through ws_error) and
+        // add_option_in_section ahead of the headless calls, so every ABI 8 offset after
+        // hosted_addon_running moved by seven slots; an old ABI 8 plugin would call the wrong
+        // host functions.
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 8; rebuild it with the ABI 9 SDK", name));
     }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
@@ -4330,6 +4450,12 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.get_map_policy = main_only<h_get_map_policy>;
     p.table.set_class_name = main_only<h_set_class_name>;
     p.table.register_class = main_only<h_register_class>;
+    p.table.ws_open = main_only<h_ws_open>;
+    p.table.ws_state = main_only<h_ws_state>;
+    p.table.ws_send = main_only<h_ws_send>;
+    p.table.ws_recv = main_only<h_ws_recv>;
+    p.table.ws_close = main_only<h_ws_close>;
+    p.table.ws_error = main_only<h_ws_error>;
     p.table.nameplate_register = main_only<h_nameplate_register>;
     p.table.nameplate_unregister = main_only<h_nameplate_unregister>;
     p.table.nameplate_submit = main_only<h_nameplate_submit>;
@@ -4357,8 +4483,9 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.addon_version = main_only<h_addon_version>;
     p.table.hosted_addon_status = main_only_or<h_hosted_addon_status, -1>; // off the thread "bad call", not "by hand"
     p.table.hosted_addon_running = main_only<h_hosted_addon_running>;
+    p.table.add_option_in_section = main_only<h_add_option_in_section>;
     // This branch's own calls (added in ABI 6), appended after upstream's table so its layout never
-    // moves; upstream's hosted add-on calls ahead of them moved their offsets in ABI 8.
+    // moves; upstream's WebSocket and add_option_in_section calls ahead of them moved their offsets in ABI 9.
     p.table.get_loot_data_bulk = main_only<h_get_loot_data_bulk>;
     p.table.loot_corpse = main_only<h_loot_corpse>;
     p.table.loot_item = main_only<h_loot_item>;
@@ -4592,8 +4719,11 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
         // No longer allowed windows: its Lua windows, functions, options and menu entries go.
         if (!l->can(kCapUi) && m.env.ui) m.env.ui->remove(l->name);
         else if (!l->can(kCapExtend) && m.env.ui) m.env.ui->remove_contributions(l->name);
-        // No longer allowed its own connections: they close (tcp_state -1 from now on).
-        if (!l->can(kCapNet)) l->tcp.clear();
+        // No longer allowed its own connections: they close (tcp_state and ws_state -1 from now on).
+        if (!l->can(kCapNet)) {
+            l->tcp.clear();
+            l->ws.clear();
+        }
     }
     for (const auto& n : drop) {
         m.say("[Plugin] " + n + ": it may not run here", zone_policy, notice_subject(n), true);

@@ -2104,6 +2104,10 @@ Fellowship chat uses channel 21 and colour 342.
 - `0x7a4d` shows eligible polls for the selected u32 ID or all listed polls when it is zero. Its trailing NUL-terminated text can override the title. `0x15e2` supplies the u16-counted poll catalog, `0x39bb` updates a poll's state, and `0x7497` supplies u32-counted eligibility entries of {u32 ID, u8 eligible}. These views list polls and titles.
 - `0x3588` offers PvP activation for 20 seconds. Accepting sends an empty `0x3588` and leaves the status update to the server. `0x1ff4` shows the successful Test Copy simulation notice.
 
+### Hailstone add-on messages
+
+An extension past RoF2 (`src/net/addon_message_packets.h`): OP_HailstoneAddonMessage (**0x143e**) carries a message between a client script and a server add-on (a Hailstorm zone's `addons/<name>`), both directions, with the same layout: `u8` name length (1-32), the add-on's name (letters, digits, `-` and `_`, not starting with `-` or `_`), `u16` payload length (at most 8192), the payload. The packet ends there; a packet whose lengths do not match it is dropped. Scripts use `hailstone.server_message` and `hailstone.on_server_message` (`net`). A stock EQEmu zone does not know the opcode and drops it.
+
 ## 5. Notes
 
 - **Item ids above 0xFFFFF**: ids that large make item links carry 8-digit ids (`SAY_LINK_BODY_SIZE` 77 in `rof2_limits.h`). `game/item_links.cpp` reads both widths.

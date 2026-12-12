@@ -599,16 +599,18 @@ end
     click("##row");
     REQUIRE(sets[0].entries.size() == 2);
     CHECK(sets[0].entries[1].username == "second");
-    // An entry's Plays list ends with its place: its character, Character select on the last world and on each
-    // world, then Move up (second's fifth row) and, last, Take out of the set.
-    click("##plays2");
-    click("##row", 4);
-    REQUIRE(sets[0].entries.size() == 2);
-    CHECK(sets[0].entries[0].username == "second");
+    // An entry's Plays list: its character, Character select on the last world and on each world, its tag, Start
+    // minimized, then its place, Take out of the set last. Nine rows for second, eight shown, scrolled to the one it
+    // plays (Character select): Move up is the seventh shown.
     click("##plays2");
     click("##row", 6);
-    REQUIRE(sets[0].entries.size() == 1);
+    REQUIRE(sets[0].entries.size() == 2);
     CHECK(sets[0].entries[0].username == "second");
+    // second, now first: Move down, then Take out of the set (its eighth row; nothing scrolled)
+    click("##plays1");
+    click("##row", 7);
+    REQUIRE(sets[0].entries.size() == 1);
+    CHECK(sets[0].entries[0].username == "first");
     click("##boxadd");
     click("##row");
     REQUIRE(sets[0].entries.size() == 2);
@@ -631,9 +633,10 @@ end
     click("##boxsetpick");
     click("##row", 4);
     REQUIRE(sets.size() == 3);
-    // Delete asks first; Delete is the confirmation's first row.
+    // Delete asks first (after Export and Import: nine rows, eight shown from the second); Delete is the
+    // confirmation's first row.
     click("##boxsetpick");
-    click("##row", 6);
+    click("##row", 7);
     REQUIRE(sets.size() == 3);
     click("##row");
     CHECK(sets.size() == 2);

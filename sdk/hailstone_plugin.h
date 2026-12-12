@@ -25,9 +25,9 @@
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
- * ABI 8 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running last)
- * followed by the headless loot, inventory, task and spell-icon calls. Rebuild plugins built with the
- * old headless ABI 5, 6 or 7, whose offsets differ.
+ * ABI 9 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
+ * WebSocket calls and add_option_in_section last) followed by the headless loot, inventory, task and
+ * spell-icon calls. Rebuild plugins built with the old headless ABI 5, 6, 7 or 8, whose offsets differ.
  * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
@@ -57,7 +57,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 8
+#define HAILSTONE_PLUGIN_ABI 9
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)
@@ -86,7 +86,7 @@ extern "C" {
 #define HAILSTONE_CAP_PACKETS 0x100u
 #define HAILSTONE_CAP_EXTEND 0x200u /* change the client's rules as its server's client does: hooks, set_flag, ... */
 #define HAILSTONE_CAP_LOGIN 0x400u  /* load before the zone-in: at the world login and character select */
-#define HAILSTONE_CAP_NET 0x800u    /* open the plugin's own TCP connections (tcp_open ...) */
+#define HAILSTONE_CAP_NET 0x800u    /* open the plugin's own TCP and WebSocket connections (tcp_open, ws_open ...) */
 #define HAILSTONE_CAP_WEB 0x1000u   /* web pages: /url, /www, the web_* tabs (ABI 3); http(s), within the server's [web] allow */
 
 /* MQ's game states (SetGameState) */
@@ -1399,8 +1399,35 @@ typedef struct PluginHostApi {
      * thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
      * hosted_addon_running) first. */
     int (*hosted_addon_running)(void* host, const char* slot, const char* name, int running);
+    /* NET. The plugin's own WebSocket connections (docs/plugins.md "WebSocket connections"), shaped like tcp_*:
+     * ws:// and wss:// through the system's own HTTP and TLS (on Linux and macOS the system's libcurl, 8.14.0 or later
+     * with WebSocket support; on Windows WinHTTP), the certificate and host name always checked for wss://.
+     * The request carries no Origin header, no cookies and no subprotocol; a redirect is not followed. Nothing waits
+     * for the network. ws_open starts connecting: a handle above 0, or 0 when refused (no permission,
+     * HAILSTONE_WS_MAX handles not yet given to ws_close, closed ones included; not a ws:// or wss:// address; no
+     * WebSocket support on this system; the log says which). ws_state: 1 connected, 0 still connecting, -1 closed.
+     * ws_send sends the bytes as one binary message (size 0: an empty message; a NULL data pointer sends nothing and
+     * returns 0) and returns the count, or -1 once closed: what the system cannot take yet, and what is sent while
+     * connecting, waits in the client, up to HAILSTONE_WS_SEND_MAX bytes; past that the call returns -1 and the
+     * connection closes. ws_recv gives the bytes of the binary messages that arrived, as one stream (message
+     * boundaries are not kept): the count, 0 for nothing yet, -1 once closed with nothing left. A text message from
+     * the peer closes the connection; pings are answered by the client. ws_error writes why it closed (the HTTP status
+     * of a refused upgrade, a certificate failure, the peer's close code) as eqstr does. ws_close ends one; unloading
+     * the plugin and losing `net` close them all. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, ws_open) first. */
+    int32_t (*ws_open)(void* host, const char* url);
+    int32_t (*ws_state)(void* host, int32_t handle);
+    int64_t (*ws_send)(void* host, int32_t handle, const void* data, size_t size);
+    int64_t (*ws_recv)(void* host, int32_t handle, void* out, size_t out_size);
+    void (*ws_close)(void* host, int32_t handle);
+    int (*ws_error)(void* host, int32_t handle, char* out, size_t out_size);
+    /* Like add_option, with an optional Options section for this add-on. NULL or empty uses General; otherwise
+     * pass a nonblank UTF-8 label of up to 128 bytes without control characters. Returns 0 for an invalid label,
+     * without changing any previously registered option. Re-registering an option by name may move its section.
+     * Needs 'ui'. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, add_option_in_section) first. */
+    int (*add_option_in_section)(void* host, const char* section, const char* name, const char* label, int min, int max,
+                                 HailstoneOptionGetFn get, HailstoneOptionSetFn set, void* user);
     /* ---- This branch's own calls (added in ABI 6), appended after upstream's ABI 4 table
-     * (set_ui_contribution through hosted_addon_running above). Nothing there moved; test
+     * (set_ui_contribution through add_option_in_section above). Nothing there moved; test
      * HAILSTONE_HOST_HAS before using any of these. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
@@ -1535,6 +1562,8 @@ typedef struct HS_BulkLootRecord {
 #define HAILSTONE_HOST_HAS(h, field)                                                                                   \
     ((h) && (h)->size >= offsetof(PluginHostApi, field) + sizeof((h)->field) && (h)->field)
 #define HAILSTONE_TCP_MAX 8
+#define HAILSTONE_WS_MAX 4                /* ws_open: handles per plugin not yet given to ws_close */
+#define HAILSTONE_WS_SEND_MAX 16777216    /* ws_send: bytes waiting to be sent per connection (16 MiB) */
 
 /* ---- what a plugin exports (all optional but the first two, which HAILSTONE_PLUGIN defines; declare each with
  * HAILSTONE_API so a C++ plugin exports it under its C name) ----

@@ -829,7 +829,7 @@ worn stacks, then an empty worn slot, and only then calls PcZoneClient_AutoInven
 the stacks in the general slots in slot order, then in each bag that takes the item (merging only, @0x7e58a0, repeated
 by @0x7e5ee0 while a merge was partial), before it looks for a free general slot and then a free bag slot. So arrows
 with an empty ammo slot and a part stack in a quiver fill the ammo slot in RoF2 and top up the quiver in Hailstone.
-The option `pack_stacks_first` (hailstone.ini `game.pack_stacks_first`, Options > General "Auto-inventory Fills Pack
+The option `pack_stacks_first` (hailstone.ini `game.pack_stacks_first`, Options > Gameplay "Auto-inventory Fills Pack
 Stacks First", on by default) switches it: off, the steps run in RoF2's order (1, 3, 2, 4).
 
 Each top-up is OP_MoveItem {cursor, slot, count moved}, which EQEmu's SwapItem merges; the last move is a whole one
@@ -849,7 +849,7 @@ the player's own bard song (`bard_song`), no OP_MoveItem goes out from a slot ot
 (Hailstone's line); a split, a stack merge or a move made for the player (sort, scripts) does nothing. A drop or swap
 from the cursor goes on, unlike RoF2's, as does OP_MoveMultipleItems, which EQEmu does not test.
 
-The option `cast_put_down` (hailstone.ini `game.cast_put_down`, Options > General "Put Down Items While Casting", on
+The option `cast_put_down` (hailstone.ini `game.cast_put_down`, Options > Gameplay "Put Down Items While Casting", on
 by default) switches the slot click: off, `click_slot` does RoF2's test first and a left click on any slot it handles
 (a pickup, a put-down or swap, a trade or a corpse slot) does nothing, silently, during such a cast
 (`bard_cast_bard` on the player's class). The right click (`right_click_item_original`) already has RoF2's test in
@@ -1002,7 +1002,7 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
 - Hailstone: hovering a memorized gem shows a countdown ("Recast in") while its recast overlay is active. Both
   shipped packs and the C++ spell bar read it from the same display timer as the overlay (`hs.UI.spells.GemInfo`'s
   `left` field, in milliseconds), so the global recovery alone shows none.
-- Hailstone: **Spell Slot Details** (`show_extended_spell_data`, the QoL tab; per character, on by default) adds recovery and recast times, range, area
+- Hailstone: **Spell Slot Details** (`show_extended_spell_data`, Modern Options > Interface or Gamepad Options > QoL; per character, on by default) adds recovery and recast times, range, area
   range, each effect slot (MacroQuest's ParseSpellEffect text) and the landing and wear-off messages to Spell Info and
   the books' details. CSpellDisplayWnd::SetSpell shows none of them. With it, a detrimental spell also shows its
   resist type and adjustment (MacroQuest's names), and an instant one with mana its damage per mana: the losses of
@@ -1028,7 +1028,7 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
   Effect:" periwinkle `#8AA3FF`, and the words of an effect slot line pale aqua `#BFE6DC` (its numbers nested in
   gold). Those lines of
   the original's are coloured with Spell Slot Details off too; the extra lines come and go with it. Each colour can be
-  changed in Options > QoL (`qol_color_label`, `_number`, `_duration`, `_message`, `_description`, `_recast`, `_effect`,
+  changed under **Nameplate, spell and map conveniences** in Modern's Options > Interface or in Gamepad's Options > QoL (`qol_color_label`, `_number`, `_duration`, `_message`, `_description`, `_recast`, `_effect`,
   `_slot_text`, 0xRRGGBB;
   hailstone.ini `qol.color_*` as RRGGBB, written only when not the default; -1 or Default Colors restores it). The
   older C++ item window shows plain text.
@@ -1055,7 +1055,7 @@ keepcasting), so this is how a bard changes songs (`GameConnection::cast_gem`).
 
 Buffs of an unknown spell are cleared on the way. GetEffect gives slot 0 for an index outside 0..96.
 
-A deliberate change from RoF2, option `emu_stacking` (hailstone.ini `game.emu_stacking`, Options > General "Server
+A deliberate change from RoF2, option `emu_stacking` (hailstone.ini `game.emu_stacking`, Options > Gameplay "Server
 Buff Stacking", on by default): in steps 1 and 3 an SPA 254 is an empty effect slot that is passed over, as EQEmu's
 Mob::CheckStackConflict does, instead of the end of the spell's effects. The server decides whether a buff lands, and
 spells whose files leave empty slots before a real effect otherwise disagree with it: Project Lazarus's Brell's
@@ -1073,7 +1073,7 @@ overwrites the slot.
 The original memorizes a book spell onto a gem only when the gem is empty. Checked: HandleSpellLeftClick,
 StartSpellMemorization(slot, gem, bReplace 0) @0x75bf30.
 
-Enhancement (option `replace_gem_spell`, hailstone.ini `spells.replace_gem`, Options > Display "Drop Replaces a
+Enhancement (option `replace_gem_spell`, hailstone.ini `spells.replace_gem`, Options > Interface "Drop Replaces a
 Memorized Spell", on by default; `UiHost::gem_takes_book_spell`): a usable full gem takes it too. The gem keeps the
 old spell until 0 ticks; stock EQEmu's `Client::MemSpell` then forgets the old one (OP_MemorizeSpell 2, no "You
 forget") and memorizes the new.
@@ -1270,10 +1270,14 @@ pack's Buy page switches it with X.
 
 A deliberate difference with no counterpart in the original: the Advanced Inventory window (`InventoryManagerWnd`,
 `ui/modern/inventorymanager.lua` and the gamepad pack's `ui/gamepad/inventorymanager.lua`, opened from the EQ menu
-and the inventory window) marks items Keep or Sell by item id, so every copy has the mark; one clears the other. Each
-pack keeps its Sell marks in its own settings; Keep is the client's, so both packs share it.
+and the inventory window) marks items Keep or Sell by item id, so every copy has the mark; one clears the other. Both
+marks are the client's, so both packs share them.
 
-- Sell is what the merchant's Sell marked sells (`hs.SellJunk`; "junk" in the code and settings).
+- Sell is what the merchant's Sell marked sells (`hs.SellJunk`; "junk" in the code). It is client-side
+  (`net/sell_items.h`, `GameConnection::set_items_sell_marked`), saved per character in `sell_items.txt`. Marking
+  an item Keep takes its Sell mark off, and a kept item is not marked Sell. The Sell marks a pack kept in its own
+  settings before (`items.<name>.junk`) are folded in, without the kept items, the first time that pack reads them
+  for the character; the key is then emptied.
 - Keep is client-side (`game/kept_items.h`, `GameConnection::set_item_kept`), saved per character in `kept_items.txt`.
 
 While an item is kept, or a bag holds one, the client refuses, saying why in chat:
@@ -1545,7 +1549,7 @@ Inspect. Each row runs its command's path (`/invite`, `/raidinvite`, the trade r
 /toggleinspect) and does nothing once the player has left. Invite to Group is greyed while we hold a group invitation
 (`/invite` would accept it).
 
-Options > General "Player Right-Click Menu" (hailstone.ini `mouse.player_menu`, on by default) switches it off. With
+Modern Options > Interface "Player Right-Click Menu" (hailstone.ini `mouse.player_menu`, on by default) switches it off. With
 context menus off (the ContextMenus option, or the player down) the original's right click happens; the gamepad's
 Interact keeps the original's.
 
@@ -1557,7 +1561,7 @@ target, as in RoF2 (CEverQuest::RightClickedOnPlayer, call at 0x537cf8). Merchan
 boat controls and corpse looting take priority. Click-to-move still walks into range before acting.
 
 The setting is on by default and saved in `hailstone.ini` as `mouse.right_click_consider`. In Modern it is under
-Options > General > Interface. In Gamepad it is under Options > Interface and applies to the mouse. The controller's
+Options > Interface. In Gamepad it is under Options > Interface and applies to the mouse. The controller's
 Interact button and the `/click right target` command keep their existing interactions.
 
 A mouse right click on a corpse considers it when looting cannot start locally, such as when it is out of range or
@@ -1727,7 +1731,7 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
 Deliberate difference (always on, `app/close_camp.h`): when a zone change ends that close-button camp, the client
 camps to the desktop again once the next zone shows. A camp the player ended is not made again.
 
-Enhancement (option `fast_camp`, hailstone.ini `game.fast_camp`, Options > General "Fast Camp", off by default):
+Enhancement (option `fast_camp`, hailstone.ini `game.fast_camp`, Options > Gameplay "Fast Camp", off by default):
 OP_Logout follows OP_Camp at once. A stock EQEmu zone ends a camp cleanly only after its 29 s timer (a GM's at once);
 earlier is a disconnect, leaving the character link dead for `Zone:ClientLinkdeadMS` (90 s by default).
 Servers can suppress the shortcut with `[camping] client_fast_camp = off`, or a server add-on can set
@@ -1865,7 +1869,7 @@ OP_Stun calls StunMe(duration, 0, 0, the byte at +4) (the case @0x4c7093).
 
 #### Grounding NPCs
 
-A deliberate difference: option `ground_npcs` (hailstone.ini `display.ground_npcs`, Options > Graphics "Ground
+A deliberate difference: option `ground_npcs` (hailstone.ini `display.ground_npcs`, Modern Options > Graphics & Display "Ground
 Floating NPCs", on by default).
 
 An NPC or corpse on the ground more than 0.25 and at most 50 over the floor is drawn at floor + AvatarHeight. The
@@ -1885,7 +1889,7 @@ spawn on the zone floor, the draw reuses that landing instead of a second zone-m
 
 #### Riding with classic models and illusions
 
-Hailstone lets players in playable forms ride with either classic or Luclin models, including when Options > General
+Hailstone lets players in playable forms ride with either classic or Luclin models, including when Options > Gameplay
 "Ride While Illusioned" (`game.illusion_mounts`, on by default) is off. Turning the option on also allows other forms
 to bypass the stock rider checks. With it off, those forms still need to satisfy PlayerClient_AttachRiderToMount
 (game/mounts.cpp): a model with a tunic point (races 1, 367 and 522 pass this check), and no human fallback for a
@@ -1988,8 +1992,7 @@ Other (22), and keeps 99 user colours (User_1..99). Checked: `CChatWindowManager
 - The Filters menu is InitContextMenu's for channels 0..56; the extended channels are in an Extended (server) submenu
   after ALL (Direct Damage, Damage Over Time, Healing, Damage Shields, Environmental Damage, Random Rolls, Other
   Messages). Channels 82, 83, 86, 87, 90..94 and 96 are in no menu.
-- The extended user colours follow the original's rows on the Options Colors page, with Hailstone's defaults; Reset
-  Default Colors resets them. `/usercolor` keeps 1..99 (100 a no-op).
+- The extended user colours follow the original's rows under Options > Chat & Social > Colors in Modern and Options > Colors in Gamepad. **Reset Default Colors** restores Hailstone's defaults. `/usercolor` keeps 1..99 (100 a no-op).
 
 - Channel 108, Plugins and Scripts (`game::kChatChannelCode`), takes lines written by add-ons through `mq.print`,
   `/echo`, `WriteChatf` or a command's own reply, whatever their colour. Its item is in the Filters menu after
@@ -2433,7 +2436,7 @@ items 11050, 10099 and 14383, or a two-hander (item type 1, 4 or 35) with SPA 22
 
 #### More Hot Button States
 
-Enhancement (option `hotbutton_extras`, hailstone.ini `ui.hotbutton_extras`, Options > Display "More Hot Button
+Enhancement (option `hotbutton_extras`, hailstone.ini `ui.hotbutton_extras`, Options > Interface "More Hot Button
 States"; on by default).
 
 | Button | Without the option | With the option |
@@ -2526,7 +2529,7 @@ eqgame's callback 0x5c5860 sweeps a 0.25 sphere through the world from 1 over th
 spawn and is stopped. The options below apply to the nearest NPC key and the forward and backward NPC cycles.
 Eligible targets are still ordered by distance within the 500-unit range.
 
-- Enhancement (option `tab_skip_pets`, hailstone.ini `target.skip_pets`, Options > Display "Tab Skips Pets", on by
+- Enhancement (option `tab_skip_pets`, hailstone.ini `target.skip_pets`, Options > Interface "Tab Skips Pets", on by
   default): leaves out a spawn whose MasterID is a player, and mercenaries. An NPC's own pet stays.
 - Line of sight, on by default as in the original: the NPC must be clear of the zone, placed objects and doors as they
   stand, to a point at the spawn's middle, its eyes or its lower body; one clear point is enough. Without the zone's
@@ -2535,11 +2538,11 @@ Eligible targets are still ordered by distance within the 500-unit range.
   has been drawn), so it offers what is visible on screen. The isometric view skips each sight hit that its cutaway
   hides, using the same half-cut threshold as mouse picking. In a third-person view it can pick an NPC the camera sees
   but the character does not, and the server may then refuse spells for line of sight. Hailstone option **Tab Target Through Walls
-  and Doors** (`tab_target_through_walls`, Options > Display; Gamepad Options > Interface "Target through walls and
+  and Doors** (`tab_target_through_walls`, Options > Interface; Gamepad Options > Interface "Target through walls and
   doors") turns the test off. It is stored as hailstone.ini `target.line_of_sight` (true, the test on, by default),
   so profiles that turned off the old **Tab Needs Line of Sight** keep that choice, and the script option
   `tab_line_of_sight` keeps its old polarity.
-- Change from the original (option `tab_target_offscreen`, hailstone.ini `target.offscreen`, Options > Display "Tab
+- Change from the original (option `tab_target_offscreen`, hailstone.ini `target.offscreen`, Options > Interface "Tab
   Target Off-Screen", Gamepad "Target off-screen", off by default): only NPCs on screen, with one of those points
   inside the view of the camera that drew the scene (third-person and isometric too) and within the actor clip
   distance. The original has no view test. Turned on, NPCs off-screen and behind the camera are offered too.
@@ -2551,7 +2554,7 @@ Eligible targets are still ordered by distance within the 500-unit range.
 
 Changing targets with Tab or other target controls keeps auto attack and auto fire active by default.
 
-**Red-Con Attack Guard** in Modern Options > General > Combat (**Red-con attack guard** in Gamepad Options > Game)
+**Red-Con Attack Guard** in Modern Options > Gameplay > Combat (**Red-con attack guard** in Gamepad Options > Game)
 restores the RoF2 target-change guard. With the guard enabled, changing targets during melee auto attack offers the
 red-con tip and turns off auto attack and auto fire if the player is level 10 or below and the new target is at least
 three levels higher. Group members and the last target that triggered the red-con tip are exempt. The setting is off
@@ -2563,11 +2566,11 @@ by default and is stored in the character's `hailstone.ini` as `combat.red_con_a
 The target's death clears the target and turns auto attack and auto fire off.
 
 Enhancement (option `attack_until_xtarget_clear`, hailstone.ini `combat.attack_until_xtarget_clear`, Options >
-General "Attack Until XTarget Is Clear", off by default): auto attack stays on while the extended target list holds a
+Gameplay "Attack Until XTarget Is Clear", off by default): auto attack stays on while the extended target list holds a
 living spawn (server-hidden slots left out). Taking a new target ends the hold. Auto fire still goes off.
 
 The original never picks a target itself. Enhancement (option `auto_target_xtarget`, hailstone.ini
-`combat.auto_target_xtarget`, "Auto Target Attackers" under Options > General in Modern or Options > Game in
+`combat.auto_target_xtarget`, "Auto Target Attackers" under Options > Gameplay in Modern or Options > Game in
 Gamepad, on by default):
 
 - With no target, an NPC that attacks the player becomes the target, even with no extended target slots. This
@@ -2580,7 +2583,7 @@ Gamepad, on by default):
 #### Facing and role sets
 
 - The attack key (AUTOPRIM) and attack buttons turn the player to the target when they turn auto attack on;
-  `/attack` never does. Enhancement (option `face_on_attack`, hailstone.ini `combat.face_on_attack`, Options > General
+  `/attack` never does. Enhancement (option `face_on_attack`, hailstone.ini `combat.face_on_attack`, Options > Gameplay
   "Face Target On Attack", on by default): off leaves the heading alone (`GameConnection::toggle_auto_attack`).
 - XTarget role sets (the character ini's `TargetSet<n>`, CExtendedTargetWnd_ApplyRoleSetString @0x54a990): each listed
   slot is requested again, then auto hater for the rest. Deliberate difference: the client stops at the window's 20
@@ -3172,7 +3175,7 @@ there the window stays empty.
   `Send_Opcode_0x7121` @0x668710 (the handler at the window's +0x220, vtable 0x9e7be0).
 - `/fsay` uses channel 21 and needs membership, else eqstr 4573 in colour 342 (`FellowshipSay` @0x524330).
 - MQ's `fellowship` spawn filter matches the roster by name.
-- The window opens with Ctrl+Shift+F (Options > Keys) or the EQ menu's Fellowship entry.
+- The window opens with Ctrl+Shift+F (Modern Options > Controls > Key Bindings) or the EQ menu's Fellowship entry.
 
 #### The fellowship window
 

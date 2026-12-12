@@ -357,6 +357,49 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Unknown: the original appears to read one whenever bit 0x20 is set (`EQPlayer::UnSerializeSpawn`), and to treat
     only bit 0x04 as interactive.
   - Settle: a capture of a destructible spawn with a suffix, or the original's register use at `UnSerializeSpawn`.
+- **Plugins' WebSocket connections on Windows and over TLS.** `server`
+  - Now: the WinHTTP back end (`platform/websocket.cpp`) is written from Microsoft's documentation and is on
+    (`HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off). It is built with MSVC and clang-cl and its unit tests run
+    under Wine, whose WinHTTP differs from Windows' in places (docs/ci.md, "Problems the first runs showed" note 5);
+    it has not run on Windows itself. A run there (the websocket and native-plugin cases, and a plugin's `wss://`
+    connection to a real service) must still show:
+    - The cases with a ping that carries a payload, which check less or nothing under Wine: that Windows answers a
+      ping with its payload (RFC 6455 5.5.3; Microsoft's pages do not say), never loses the stream over one, and
+      keeps its own pong out of a `WinHttpWebSocketSend` running on the sender thread ("a ping in the middle of a
+      large upload").
+    - Whether WinHTTP answers a ping while no `WinHttpWebSocketReceive` is pending: the reader stops receiving while
+      the caller's receive buffer is full. Wine answers only inside a receive.
+    - "An upgrade that is never answered" ending near its 1 s with `ERROR_WINHTTP_TIMEOUT`, and how long a close while
+      connecting takes (expected: the rest of the handshake's 20 s, in WinHTTP's per-phase bounds). The wait for the
+      answer has its receive timeout and `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT` set to what is left once the
+      request is out; whether Windows takes a change to them after `WinHttpSendRequest` is not documented (before it,
+      both are the whole 20 s).
+    - That closing a handle under a synchronous call does not crash or hang (`WsHandle::cancel`, as `http_get`'s
+      `Request`), and that it ends that call. Microsoft documents closing a handle as the way to end a call for
+      asynchronous requests only, says never to close a synchronous request's, and names `WinHttpWebSocketClose` as
+      what cancels a pending receive; Wine's ends neither. On it hang: a peer that never answers our close frame
+      (the reader's receive), and the caller closing while the sender is inside a `WinHttpWebSocketSend` to a peer
+      that stopped reading (a watcher thread gives the sender 1 s, then cancels; "closing while a send is stuck" is
+      only a WARN under Wine). Until a run shows it, such a worker may stay until the peer goes, outside the exit's
+      1.5 s wait.
+    - The timeouts after the upgrade: whether the WebSocket handle takes over the request's receive timeout (set to
+      none before `WinHttpWebSocketCompleteUpgrade`) or its own (Wine: a 30 s socket timeout that sends an
+      unsolicited pong and waits on), and whether a send to a peer that stopped reading ever times out.
+    - "A caller that does not read holds the peer back" with something left waiting on the server (Windows' loopback
+      buffers; a WARN under Wine).
+    - An IPv6 address (cracked by `WinHttpCrackUrl` as `http_get` does), and whether WinHTTP checks the server's
+      `Sec-WebSocket-Accept` (libcurl does not).
+  - The real fix for the closes that wait is WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`, docs/todo.md), where
+    closing the handle and `WinHttpWebSocketClose` are documented to end the calls at once.
+  - `wss://` is not unit tested on any platform (no certificates in the tests); on Linux a plugin's `wss://`
+    connection has run against a real service, with libcurl 8.23.0 only.
+    libcurl 8.14 to 8.22 were read in its source, not run. libcurl 8.16.0 alone cancels a running name lookup's
+    thread when a transfer is taken away during the lookup (dropped again in 8.17.0, whose source says it caused
+    hanging and resource leaks); with 8.16.0 a connection closed or timed out during a lookup meets that code, as
+    `http_get`'s cancel does. 8.16.0 was not run, and it is not refused.
+  - Settle: the unit tests run on Windows itself, and a plugin's `wss://` connection on Windows against a real
+    service. For 8.16.0: a run of the tests and of a close during a slow name lookup with that libcurl. For the
+    minimum: a run of the tests with libcurl 8.14.0.
 
 - **Headless client (`hailstone_headless`, docs/headless.md).** `player` login, zone-in and plugin load are live (a cleric in Kael Drakkel on EZ Server, plugins loaded with every capability), but the crew automation itself has not run headless yet, so whether its cleric behavior is the same without the graphical client's UI-host services is untested. Headless ability activation has not been verified against a live server; `/keypress` and `/face` still report "unavailable"; `Navigator` is driven into the movement body, but a headless chase and zone-line walk have not been checked live, and doors have no models headless so a closed door does not stop a walk; what each automation class path actually reaches for would be settled by the live cleric check in docs/todo.md ("Headless client").
 - **Drive pipe (docs/research/drive-headless.md, D0).** `player` the tested transport is a loopback TCP stream on `127.0.0.1` with a 256-bit token. It has no OS peer-credential check, so a local user who knew the ephemeral port and token could connect; the token comes from `std::random_device`, not a cryptographic source; and the Windows named-pipe and Unix-domain-socket backends are not implemented. A named pipe with a current-user DACL (Windows) and a Unix socket with `SO_PEERCRED`/`getpeereid` (POSIX), plus a CSPRNG, would settle it.

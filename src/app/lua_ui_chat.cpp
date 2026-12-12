@@ -2827,6 +2827,20 @@ int ChatCycleReply(lua_State* L) {
     return 1;
 }
 
+// names = hs.ChatReplyNames()   -- the players to reply to, newest first, as the Reply to... menu lists them
+// (__LastTell, at most 50); {} with no connection. Reading them leaves the reply keys' index where it is.
+int ChatReplyNames(lua_State* L) {
+    UiHost& h = host(L);
+    const std::vector<std::string>* names = h.conn ? &h.conn->social().last_tells : nullptr;
+    lua_createtable(L, names ? static_cast<int>(names->size()) : 0, 0);
+    if (!names) return 1;
+    for (std::size_t i = 0; i < names->size(); ++i) {
+        lua_pushlstring(L, (*names)[i].data(), (*names)[i].size());
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
 // dir = hs.ChatPage(slot)   -- the PAGEUP (-1) / PAGEDOWN (1) key for this window's output, once; nil otherwise
 int ChatPage(lua_State* L) {
     ChatState& s = state();
@@ -4210,7 +4224,8 @@ void register_chat_api(lua_State* L, UiHost& h) {
     state().host = &h;
     static const luaL_Reg fns[] = {{"ChatWindows", ChatWindows}, {"ChatText", ChatText}, {"ChatSubmit", ChatSubmit},
                                    {"ChatTakeFocus", ChatTakeFocus}, {"ChatHistory", ChatHistory},
-                                   {"ChatCycleReply", ChatCycleReply}, {"ChatPage", ChatPage},
+                                   {"ChatCycleReply", ChatCycleReply}, {"ChatReplyNames", ChatReplyNames},
+                                   {"ChatPage", ChatPage},
                                    {"ChatInfo", ChatInfo}, {"ChatLink", ChatLink}, {"ChatActivate", ChatActivate},
                                    {"ChatSetAlwaysHere", ChatSetAlwaysHere},
                                    {"ChatNewWindow", ChatNewWindow}, {"ChatCloseWindow", ChatCloseWindow},

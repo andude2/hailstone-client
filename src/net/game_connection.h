@@ -60,6 +60,7 @@
 #include "game/item_moves.h"
 #include "game/item_sort.h"
 #include "game/kept_items.h"
+#include "net/sell_items.h"
 #include "game/bank_snapshot.h"
 #include "game/inventory.h"
 #include "game/item_links.h"
@@ -2234,6 +2235,13 @@ public:
     void set_items_kept(const std::vector<std::pair<std::uint32_t, std::string>>& items, bool on);
     // Counts the changes to the marks (a window's cache of them).
     std::uint64_t kept_items_revision() const { return kept_revision_; }
+    // Hailstone: the items marked Sell (net/sell_items.h; the merchant's Sell marked), kept per character in
+    // sell_items.txt (read at enter_world, written at each change) so both UI packs share them. A kept item is not
+    // marked Sell: marking it Keep takes its Sell mark off, and marking a kept item Sell does nothing. True when the
+    // marks are kept for a character (false before one has entered the world: they last this session only).
+    const net::SellItems& sell_items() const { return sell_items_; }
+    bool set_items_sell_marked(const std::vector<std::pair<std::uint32_t, std::string>>& items, bool on);
+    std::uint64_t sell_items_revision() const { return sell_revision_; }
     // CharacterZoneClient::CanUseItem(item, 1, 0) for our character, quietly (the Advanced Inventory's "usable").
     bool item_usable(const Item& item) const { return can_use_item_full(item); }
     // A click on the inventory window's doll (CInventoryWnd::HandleLButtonUp @0x692ec0, IW_CharacterView): an item on
@@ -4310,6 +4318,10 @@ private:
     game::KeptItems kept_items_;  // Hailstone: the Keep marks (kept_items.txt)
     std::uint64_t kept_revision_ = 0;
     void load_kept_items();
+    net::SellItems sell_items_;  // Hailstone: the Sell marks (sell_items.txt)
+    std::uint64_t sell_revision_ = 0;
+    void load_sell_items();
+    bool save_sell_items();
     // A kept item (or a bag holding one) about to be `verb`ed ("destroy", "drop", ...): says so, and true.
     bool refuse_kept(const Item* item, std::string_view verb);
     bool refuse_kept_id(std::uint32_t id, std::string_view verb);

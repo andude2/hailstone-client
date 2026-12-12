@@ -2107,6 +2107,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     load_client_options(); // and options.ini
     load_race_change_reminder();
     load_kept_items();     // Hailstone: the Keep marks (kept_items.txt)
+    load_sell_items();     // and the Sell marks (sell_items.txt)
     blocked_buffs_ = {};   // the character's own come from its ini at the zone-in (restore_blocked_buffs)
     load_bank_snapshot();  // Hailstone: the bank as last seen (bank.dat)
     EnterWorld e;

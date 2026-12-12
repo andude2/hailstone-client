@@ -1077,7 +1077,7 @@ the part reaching over a ledge). Behind the scene it shows only with **Target Ri
   pulses at 1.25 Hz.
 - The haze fades it with distance, as it does the spell bolts.
 
-Options > Display "Target Ring" also sets each con's colour, Gray to Red, in the colour picker
+Options > Interface > Target Ring also sets each con's colour, Gray to Red, in the colour picker
 (`display.target_ring_color.<Section>`, RRGGBB, the ini's section names; Default Colors erases them and the ini's
 colours return). The free-target sections are not the player's to colour. **Opacity** is 25 .. 200 % of the section's
 alpha (`display.target_ring_opacity`, at most opaque).
@@ -2486,7 +2486,7 @@ in a live session: the layout and seams hold; the photos' repeat still shows on 
 ### Relief
 
 A pack's height map (`.h`) draws a zone's surface in relief: parallax occlusion mapping in `shaders/zone.frag`
-(`relief`). It is Hailstone's own; the original draws flat textures. `display.relief` (Options > Graphics, Ground
+(`relief`). It is Hailstone's own; the original draws flat textures. `display.relief` (Options > Graphics & Display, Ground
 Relief; on by default, off on the Low tier) switches it at once; the viewer takes `--no-relief`.
 
 - **Where:** the classic effect's opaque surfaces with a pack's normal or roughness map, in the modern lighting
@@ -2627,8 +2627,9 @@ premultiplied blend, opaque parts only), drawn before the actors.
 #### Name plates: colours
 
 - **NPCs:** the spawn's consider colour (`game::con_rgb` of `game::con_level`, as Hailstone's target plate), not
-  this client's yellow (255, 220, 120). A deliberate difference: option `con_name_colour`, Options > Display,
-  `hailstone.ini` `display.con_name_colour`, default on; off restores the yellow.
+  this client's yellow (255, 220, 120). Set **Con-Coloured NPC Names** under Nameplate Manager > Standard Names
+  in Modern or Options > Interface in Gamepad (`con_name_colour` in the UI API).
+  It is saved as `display.con_name_colour` in `hailstone.ini`. Turn it off for yellow names.
 - **Mercenaries:** the original's amber (`#e1b511`, `game::mercenary_name_colour`).
 - **Corpses:** grey. **Other players:** light blue.
 - **Target:** its consider colour in both settings.
@@ -2672,6 +2673,8 @@ rendering rule.
 - Walls, objects, doors and characters can occlude a name; a pole or wall edge hides only the covered pixels.
 - **Target Name Through Walls** (`display.target_plate_through_walls`, off by default) allows the target's name to
   show through geometry.
+- **Show plates through walls** in the Nameplate Manager's shared Visibility settings lets all custom plates
+  drawn by the Manager show through scene geometry, including closed doors.
 - Hidden pixels are dropped. The viewer's `--plate-test-ghost A` can still draw the test names behind the scene with
   an alpha A.
 
@@ -2695,6 +2698,7 @@ Set the text style in Modern under **EQ → UI Managers → Nameplate Manager �
 | `plate_edge` | `display.plate_edge` | 0 | 0 drop shadow one pixel down and right, 1 dark outline all round, 2 none. |
 | `plate_far_scale` | `display.plate_far_scale` | 100 | A name's size at the plates' range (250 units), in %, 25 to 100. |
 | `plate_tag_scale` | `display.plate_tag_scale` | 100 | The lines under the name (a guild, an NPC's owner line) in % of the name's size, 50 to 100. |
+| `plate_full_names` | `display.plate_full_names` | 0 | Widen built-in custom nameplates to display the complete name and its guild or owner line. |
 
 - `plate_font_size`: the names get a font of their own in the atlas at this size, so a large name is not an enlarged
   small one.
@@ -2747,13 +2751,13 @@ GPU in use and the CPU are sorted into a tier:
 | Then the CPU: under 4 threads | Low at most |
 | Under 6 threads | Medium at most |
 
-Low and Medium are the Options window's presets of those names (Graphics > Preset) plus a few costlier settings. High
+Low and Medium are the Options window's presets of those names under Graphics & Display plus a few costlier settings. High
 leaves all at default, so never picks Ultra.
 
 Low also sets classic lighting and no radial flora, and turns upscaling and frame generation off (their default), so
 Detect turns off an FSR 3.1 the player picked: each costs a fixed share of the frame at output size, and on integrated
 GPUs FSR 3.1 is far slower than FSR 1. Medium and High keep the player's choice for those four. On a Low computer,
-Options > Graphics notes that FSR 3.1 and frame generation are slow.
+Options > Graphics & Display notes that FSR 3.1 and frame generation are slow.
 
 | Key | Low | Medium |
 |---|---|---|
@@ -2779,7 +2783,7 @@ keeps its settings. Either way the tier is saved as `display.gpu_tier`, and dete
 key exists. The log names the GPU, its memory, the CPU's threads and the tier. A character's settings file starts as
 a copy of `hailstone.ini`'s keys, so later characters start at the tier too.
 
-Options > Graphics > Detect (gamepad: Display > Graphics for this computer) detects again and applies the tier,
+Detect under Options > Graphics & Display (Gamepad: Display > Graphics for this computer) detects again and applies the tier,
 erasing each key it leaves at default. Anti-aliasing and the upscaler change at the next start.
 
 The thresholds are a guess, not a measurement: a GPU's memory stands in for its speed, and an integrated GPU's heap
@@ -2787,8 +2791,8 @@ The thresholds are a guess, not a measurement: a GPU's memory stands in for its 
 
 ## Settings
 
-Settings live in `hailstone.ini` and the Options window (`ui/modern/options.lua`: its Display and Graphics tabs). The
-client's options by name are in `app/client_app_options.cpp`, the graphics ones `display_option`.
+Settings live in `hailstone.ini` and in Modern's Graphics & Display category (`ui/modern/options.lua`). The client's
+options by name are in `app/client_app_options.cpp`, the graphics ones in `display_option`.
 
 - **Viewer flags** (`--zone`, `--model`): `--msaa`, `--tonemap`, `--exposure`, `--render-scale`, `--sharpness`,
   `--upscaler`, `--frame-gen`, `--screenshot-generated`.
@@ -2841,7 +2845,7 @@ labels.
 | `display.smooth_ground` | 0, 1 | 1 | classic zone's ground drawn smooth and curved (Smoothed ground); zone load; viewer `--no-smooth-ground` |
 | `display.tree_detail` | 50 to 200 | 100 | how far replacement models (generated trees) keep nearer levels of detail, % of their own distances (Tree Detail Distance); viewer `--tree-detail` |
 | `display.target_ring_cues` | 0, 1 | 1 | target ring's sweep on a new target, pulse while attacking (Target Ring Cues; The target ring) |
-| `display.find_trail_style` | 0, 1 | 0 | Find paths: 0 gold ground line, 1 rainbow strands; Options > Display (gamepad: Interface), per character, immediate; docs/navigation.md "The trail" |
+| `display.find_trail_style` | 0, 1 | 0 | Find paths: 0 gold ground line, 1 rainbow strands; Options > Interface, per character, immediate; docs/navigation.md "The trail" |
 | `display.target_ring_xray` | 0, 1 | 0 | target ring's hidden part faintly through what stands in front (Target Ring Through Models) |
 | `display.target_ring_color.<Section>` | RRGGBB | (TargetIndicator.ini's) | target ring's colour for a con, Trivial .. Deadly (Target Ring) |
 | `display.target_ring_opacity` | 25 .. 200 | 100 | target ring's alpha, % of its con's |

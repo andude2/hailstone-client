@@ -31,6 +31,7 @@
 #include "ui/ui_ini.h"
 #include "core/game_dir.h"
 #include "net/game_connection.h"
+#include "net/zone_packets.h"
 #include "platform/local_time.h"
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
@@ -1151,6 +1152,26 @@ TEST_CASE("Chat windows: the chat keys fill the active window's input (TELL, CMD
         // The chat input's Tab with nobody to reply to, or on another line: the input stays.
         CHECK(lua.run("return hs.ChatCycleReply('/tell ', false)") == "nil");
         CHECK(lua.run("return hs.ChatCycleReply('hello', true)") == "nil");
+
+        // hs.ChatReplyNames: the players to reply to, newest first (the Reply to... menu's), read without moving the
+        // reply keys' index.
+        const char* reply_names = "return table.concat(hs.UI.chat.ReplyNames(), ',')";
+        CHECK(lua.run(reply_names) == "");
+        for (const char* from : {"Ann", "Bob", "Cara", "bob"}) {
+            net::ChannelMessage tell;
+            tell.sender = from;
+            tell.target = "Me";
+            tell.channel = 7;
+            tell.language_skill = 100;
+            tell.message = "hi";
+            conn.receive_zone_packet_for_test(net::encode(tell));
+        }
+        CHECK(lua.run(reply_names) == "bob,Cara,Ann");
+        CHECK(lua.run("return table.concat(hs.ChatReplyNames(), ',')") == "bob,Cara,Ann"); // the flat name alike
+        conn.last_tell_index() = 2;
+        CHECK(lua.run(reply_names) == "bob,Cara,Ann");
+        CHECK(conn.last_tell_index() == 2);
+        conn.last_tell_index() = 0;
 
         // ':' and "'" lines are the emote and say commands whatever the window's channel (CMDMODE_EMOTE / _SAY).
         lua.run("hs.ChatSetDefault(1, 2)"); // Group

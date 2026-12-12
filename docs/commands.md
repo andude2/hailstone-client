@@ -194,7 +194,7 @@ number is a name.
 | `/map` | The map. |
 | `/note [text]` | The notes window, or add a dated line to your notes. |
 | `/filter` | Chat filters. |
-| `/filter name [on\|off\|add <text>\|remove <text>\|remove all]` | MacroQuest's text filters: a game chat line that starts with a text (case ignored), or contains one that starts with `*` (the rest, case kept: `*beams a smile at`), is hidden from the chat windows. A `*` alone is refused, since it would hide every line (MacroQuest takes it). With nothing after `name`, the list. Plugins, scripts and the chat log still get the line, and lines plugins and scripts write are never hidden. The texts are shared by every character (`chatfilter.*` in hailstone.ini) and are also under **Chat Window Manager → Chat-wide settings** in Modern. Gamepad presents the list under **Options → Chat**. MacroQuest's other `/filter` words (`skills`, `target`, `money` ...) are not here. |
+| `/filter name [on\|off\|add <text>\|remove <text>\|remove all]` | MacroQuest's text filters: a game chat line that starts with a text (case ignored), or contains one that starts with `*` (the rest, case kept: `*beams a smile at`), is hidden from the chat windows. A `*` alone is refused, since it would hide every line (MacroQuest takes it). With nothing after `name`, the list. Plugins, scripts and the chat log still get the line, and lines plugins and scripts write are never hidden. The texts are shared by every character (`chatfilter.*` in hailstone.ini) and are also under **Chat Window Manager → Chat-wide settings** in Modern. Gamepad presents the list under **Options → Interface**. MacroQuest's other `/filter` words (`skills`, `target`, `money` ...) are not here. |
 | `/hotbutton <name> [colour] <text>` | Make a hot button from a line and put it on the cursor. |
 | `/loadskin <name> [keep]` | Load a UI skin. |
 | `/copylayout` | Open Copy Layout. Select another character's layout and choose any additional settings to copy, including keyboard bindings and saved nameplates. |
@@ -291,7 +291,7 @@ one, the server's add-on rules decide whether it may.
 | `/moveto loc <y> <x> [z] \| id [#] \| dist <n> \| off` | Walk in a straight line, without the mesh; it stops within 10 unless `dist` (or `mdist`, also inline after `loc` or `id`) set another distance. |
 | `/stick [<distance>] [behind] [maintain] [id <#>]`, `/stick off`, `/stick pause`, `/stick unpause` | Stay with the target or a spawn. MQ2MoveUtils' `hold`, `snaproll`, `uw`, `delaystrafe`, `moveback` (= `maintain`) and `imsafe` are taken too (docs/navigation.md). |
 | `/target ...`, `/face ...` | Target or face by MacroQuest's spawn search (`/target` is above). |
-| `/mapfilter [help \| option [show\|hide\|on\|off] \| color R G B \| radius]` | MacroQuest's map filters: spawn types, colours, target lines, paths and circles, markers, vectors and custom spawn searches. `vanilla` shows only the map background, without labels, marks, routes or overlays; navigation keeps working. Settings are shared by every character; a custom search lasts until cleared or the client exits. `on`/`off` are aliases for `show`/`hide`. `targetpath` is Hailstone's own: it keeps a silent server path on the target (MQ2Map's only lets a right-click on a map label through), asked once the target has stayed selected for half a second and at most once a second. NPC marks follow the server's map policy (docs/plugins.md "Map policy"), and a server whose `[commands]` rules deny `/mapfilter` switches the saved options off while you play there. The Options window's QoL tab has rows for two pairs of these filters (NPCs in consider colours; the target line), which set the same saved options. |
+| `/mapfilter [help \| option [show\|hide\|on\|off] \| color R G B \| radius]` | MacroQuest's map filters: spawn types, colours, target lines, paths and circles, markers, vectors and custom spawn searches. `vanilla` shows only the map background, without labels, marks, routes or overlays; navigation keeps working. Settings are shared by every character; a custom search lasts until cleared or the client exits. `on`/`off` are aliases for `show`/`hide`. `targetpath` is Hailstone's own: it keeps a silent server path on the target (MQ2Map's only lets a right-click on a map label through), asked once the target has stayed selected for half a second and at most once a second. NPC marks follow the server's map policy (docs/plugins.md "Map policy"), and a server whose `[commands]` rules deny `/mapfilter` switches the saved options off while you play there. The NPCs in Consider Colours and Line to Your Target controls set the same saved options. Find them in Modern's Options > Interface > Nameplate, spell and map conveniences or Gamepad's Options > QoL. |
 | `/look <angle>` | Look up or down (MacroQuest's): 128 straight up, -128 straight down, 0 or nothing level. The look keys and Look Spring take it from there. |
 | `/keypress <command> [hold\|release]` | Press a key command by name. |
 | `/echo <text>` | Print a line to chat. As in MacroQuest, `\a` then a colour letter colours what follows (`\ayYellow \agGreen\ax`), `\n` breaks the line and `\\` is a backslash. A colour that comes from a `${...}` in a typed line (a server's text) does not colour. |
@@ -343,7 +343,8 @@ Left out on purpose, so they answer as unknown commands: the voice macros (`/vpl
 
 ## Keys
 
-Every key command can be rebound in **Options > Keys**, two keys each, with or without Shift, Ctrl and Alt. The
+Every key command can be rebound in **Options > Controls**, two keys each, with or without Shift, Ctrl and Alt.
+Modern shows the list under **Key Bindings**. The
 middle mouse button and up to five side buttons bind like keys (MOUS MID, MOUS AUX1..AUX5). A key bound to more than
 one command is shown in red there and runs each of them. Bindings are saved in `hailstone.ini`, for every
 character.
@@ -382,7 +383,7 @@ the number pad moves you and **D** ducks.
 
 **Tab is Hailstone's change:** the original put Tab on "toggle target" and F8 on the nearest NPC. Tab, F8 and the NPC
 cycle skip NPCs you cannot see, as the original's F8 does, and (Hailstone) NPCs off screen. In Modern, Options >
-Display has **Tab Target Through Walls and Doors** and **Tab Target Off-Screen**; in Gamepad, Options > Interface has
+Interface has **Tab Target Through Walls and Doors** and **Tab Target Off-Screen**. In Gamepad, Options > Interface has
 **Target through walls and doors** and **Target off-screen**. Each turns its test off on its own
 (docs/mechanics.md "The NPC target keys").
 
@@ -400,7 +401,7 @@ The other bars' buttons, pages, potion belt slots and extended target slots have
 
 While a spell is cast, or another request waits on the server (an item click, memorizing), RoF2 refuses every hot
 button with "You can't use that command right now." Hailstone's option `buttons_while_casting` (hailstone.ini
-`game.buttons_while_casting`, Options > General "Hot Buttons While Casting", on by default) still presses the buttons
+`game.buttons_while_casting`, Options > Gameplay in Modern or Options > Game in Gamepad, on by default) still presses the buttons
 that can neither cast, use an item nor use a skill: socials, actions (who, invite, sit, the windows), pet commands and
 leadership abilities (`game::free_while_pending`). A social's lines are commands, a plugin's or a script's too, and
 each keeps its own checks, so one that would cast or use an item is refused by that command. Spell gem, skill, combat
@@ -465,9 +466,9 @@ Each camera (first person, overhead, chase, user 1, user 2, tether) also has a k
 
 Housing item placement has its keys on Shift+Z, Shift+Q, Shift+W, Shift+E, Shift+R, Shift+D, Shift+F and Shift+G.
 
-F10 toggles all in-game UI presentations, including addon windows, captions and selection/navigation overlays. Press it again to restore the interface; its window visibility and layout settings are retained. Remap **Toggle UI Display** in Options > Keys > Windows (either binding). Loading and pregame screens remain visible.
+F10 toggles all in-game UI presentations, including addon windows, captions and selection/navigation overlays. Press it again to restore the interface; its window visibility and layout settings are retained. Remap **Toggle UI Display** in Options > Controls (either binding). Loading and pregame screens remain visible.
 
-F11 toggles the **Network Bar**, which starts hidden. It uses the existing network statistics binding in Options > Keys.
+F11 toggles the **Network Bar**, which starts hidden. It uses the existing network statistics binding in Options > Controls.
 
 Bound by default but doing nothing in Hailstone yet: Alt+W (selector window),
 Alt+K (music player), Shift+Alt+R (release the mouse cursor), and the voice
@@ -475,7 +476,7 @@ keys Num + and Ctrl+Tab (Hailstone has no voice chat).
 
 ### Fixed shortcuts
 
-These are not in Options > Keys.
+These shortcuts are fixed.
 
 | Key | What it does |
 |---|---|

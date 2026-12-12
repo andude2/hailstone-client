@@ -496,7 +496,8 @@ They are made when the spawn arrives and again when the group or raid changes; a
 see rebuilds nothing.
 
 The filter starts as the game folder's `eqclient.ini` `[Defaults] ActorNewArmorFilter` (default 24: every player
-and NPC shown). Options > Display > "Hero's Forge Armor" (both packs) offers the original Display page's nine
+and NPC shown). **Hero's Forge Armor** under Options > Controls > View in Modern and Options > Display in Gamepad
+offers the original Display page's nine
 choices — None, Me, My Group, My Raid, All PCs, Me + NPCs, Group + NPCs, Raid + NPCs, All
 (`game::kHeroForgeArmorFilters`, the original's table at 0xb39298: 0, 1, 3, 7, 8, 17, 19, 23, 24) — and keeps the
 picked mask in `hailstone.ini` (`display.hero_forge_filter`), over the `eqclient.ini` value from then on. The

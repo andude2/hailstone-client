@@ -11,6 +11,7 @@
 --   Chat Colors   the chat's user colours: A opens the picker on one, or resets the defaults
 --   Camera        the isometric camera's (the iso_* options, docs/isometric.md)
 --   Advanced      this computer's: the shared asset cache, the asset folder (read only; the login screen picks another)
+--   Addons        settings from active add-ons, grouped by owner and their chosen section
 --   Controls      the mouse's settings, then the key bindings: A waits for the keyboard's next key for a command, X
 --                 for its alternate key; the Show filter and Default Keys
 -- Every row is changed with the D-pad left / right (or A); the mouse clicks a row (right click: back).
@@ -395,6 +396,48 @@ local function showPage(p)
   lists[p].want = lists[p].last or 1
 end
 
+-- Keep each add-on's sections together while leaving only its editable rows in the pad's focus order.
+local function addonRows()
+  local owners, ownerOrder = {}, {}
+  for _, option in ipairs(API.plugins.Options()) do
+    local owner = option.owner
+    local addon = owners[owner]
+    if not addon then
+      addon = { sections = {}, order = {} }
+      owners[owner] = addon
+      ownerOrder[#ownerOrder + 1] = owner
+    end
+    local section = option.section
+    if not section or section == "" then section = "General" end
+    local group = addon.sections[section]
+    if not group then
+      group = {}
+      addon.sections[section] = group
+      addon.order[#addon.order + 1] = section
+    end
+    group[#group + 1] = option
+  end
+
+  local rows = {}
+  for _, owner in ipairs(ownerOrder) do
+    local addon = owners[owner]
+    for _, section in ipairs(addon.order) do
+      for _, option in ipairs(addon.sections[section]) do
+        local switch = option.min == 0 and option.max == 1
+        local shown = switch and (option.value ~= 0 and "On" or "Off") or tostring(option.value)
+        rows[#rows + 1] = { option.label, shown, function(dir)
+          local value = switch and (option.value ~= 0 and 0 or 1)
+            or math.max(option.min, math.min(option.max, option.value + dir))
+          API.plugins.SetOption(owner, option.name, value)
+        end, addonContext = option.plugin .. " / " .. section,
+          key = "addon:" .. #owner .. ":" .. owner .. option.name }
+      end
+    end
+  end
+  if #rows == 0 then rows[1] = { "No add-ons have options", "" } end
+  return rows
+end
+
 local function inputLabel(input)
   local parts = {}
   for b in input:gmatch("[^+]+") do parts[#parts + 1] = pad.label(b) end
@@ -714,6 +757,7 @@ local PAGES = {
       if x then rows[#rows + 1] = x end
     end
     for _, o in ipairs({ { "Name size", "plate_font_size", { 8, 48, 1, " pt" } }, { "Bold names", "plate_font_bold", "bool" },
+        { "Show full names", "plate_full_names", "bool" },
         { "Name edge", "plate_edge", { "Shadow", "Outline", "None" } },
         { "Name size at distance", "plate_far_scale", { 25, 100, 5, " %" } },
         { "Guild and owner lines", "plate_tag_scale", { 50, 100, 5, " %" } } }) do
@@ -1048,29 +1092,14 @@ local PAGES = {
     if #rows == 0 then rows[1] = { "This client has no advanced options", "" } end
     return rows
   end },
-  -- The plugins' options (hs.PluginOptions; docs/plugins.md "Plugin windows"): a switch, or left / right over its range.
-  { "Plugins", function()
-    local rows = {}
-    for _, o in ipairs(API.plugins.Options()) do
-      local label = o.plugin .. ": " .. o.label
-      if o.max == 1 and o.min == 0 then
-        rows[#rows + 1] = { label, o.value ~= 0 and "On" or "Off", function()
-          API.plugins.SetOption(o.owner, o.name, o.value ~= 0 and 0 or 1)
-        end }
-      else
-        rows[#rows + 1] = { label, tostring(o.value), function(dir)
-          API.plugins.SetOption(o.owner, o.name, math.max(o.min, math.min(o.max, o.value + dir)))
-        end }
-      end
-    end
-    if #rows == 0 then rows[1] = { "No plugin has options", "", function() end } end
-    return rows
-  end },
+  -- Add-on options keep their usual A and left/right actions.
+  { "Addons", addonRows },
   { "Controls", controlRows },
   { "Hot Bars", hotBarRows }, -- (last: the pages before Controls keep their places, which tests use)
 }
 
 local restoreSection = ui.GetSetting("options.section")
+if restoreSection == "Plugins" then restoreSection = "Addons" end
 for i, p in ipairs(PAGES) do if p[1] == restoreSection then showPage(i) end end
 local savedSection = nil
 
@@ -1156,7 +1185,15 @@ ui.window("Options", function()
         local r = rows[i]
         if r.note then drawNoticeRow(r, rx0, ry0, rx1, ry1, focused) return end
         if r.keyRow then fillKeyRow(r) end
-        local lw = T.textIn(rx0 + T.px(18), ry0, rx0 + cw * 0.5, ry1, r[1], r.disabled and C.dim or C.text, 0)
+        local labelLeft, labelTop, labelRight = rx0 + T.px(18), ry0, rx0 + cw * 0.5
+        if r.addonContext then
+          labelTop = ry0 + T.px(22)
+          T.font(16)
+          T.textIn(labelLeft, ry0 + T.px(2), labelRight, labelTop,
+            T.fit(r.addonContext, labelRight - labelLeft), C.dim, 0)
+          T.unfont()
+        end
+        local lw = T.textIn(labelLeft, labelTop, labelRight, ry1, r[1], r.disabled and C.dim or C.text, 0)
         if r.ext then -- a Hailstone extension, not an original setting
           T.font(18)
           T.textIn(rx0 + T.px(30) + lw, ry0, rx0 + cw * 0.5, ry1, EXT_TAG, C.dim, 0)

@@ -1979,6 +1979,13 @@ void GameConnection::set_items_kept(const std::vector<std::pair<std::uint32_t, s
     if (marked.empty()) return;
     ++kept_revision_;
     if (on) {
+        // An item is marked Keep or Sell, not both (net/sell_items.h).
+        bool unsold = false;
+        for (std::uint32_t id : marked) unsold = sell_items_.set(id, {}, false) || unsold;
+        if (unsold) {
+            ++sell_revision_;
+            save_sell_items();
+        }
         const auto newly = [&](std::uint32_t id) { return std::find(marked.begin(), marked.end(), id) != marked.end(); };
         // An existing server-side offer must stop too: guarding only the next button press leaves it for sale. Only
         // an offered item (listed with the server) ends it: a newly kept satchel item without a price is not for sale.
@@ -2007,6 +2014,37 @@ void GameConnection::set_items_kept(const std::vector<std::pair<std::uint32_t, s
     std::filesystem::path path = own_files().kept_items();
     if (path.empty()) return; // no character yet: kept for this session only
     core::file_writer().replace(path, kept_items_.format()); // (file thread; unchanged: not written)
+}
+
+void GameConnection::load_sell_items() {
+    sell_items_.clear();
+    ++sell_revision_;
+    std::filesystem::path path = own_files().sell_items();
+    if (path.empty()) return;
+    core::file_writer().settle(path); // not the list from before a save still on its way
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return;
+    std::ostringstream text;
+    text << in.rdbuf();
+    sell_items_.parse(text.str());
+}
+
+bool GameConnection::save_sell_items() {
+    std::filesystem::path path = own_files().sell_items();
+    if (path.empty()) return false; // no character yet: kept for this session only
+    core::file_writer().replace(path, sell_items_.format()); // (file thread; unchanged: not written)
+    return true;
+}
+
+bool GameConnection::set_items_sell_marked(const std::vector<std::pair<std::uint32_t, std::string>>& items, bool on) {
+    bool changed = false;
+    for (const auto& [id, name] : items) {
+        if (on && kept_items_.kept(id)) continue; // Keep stays: a kept item is never marked Sell
+        changed = sell_items_.set(id, name, on) || changed;
+    }
+    if (!changed) return !own_files().empty();
+    ++sell_revision_;
+    return save_sell_items();
 }
 
 bool GameConnection::refuse_kept_id(std::uint32_t id, std::string_view verb) {

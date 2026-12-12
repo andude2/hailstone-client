@@ -3997,6 +3997,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     if (binding == "ChatManagerState" || binding == "ChatManagerFilters")
         return static_cast<Classes>(kGame | kAreaChat | kAreaOther);
     if (binding == "ChatManagerPreview") return static_cast<Classes>(kGame | kAreaChat);
+    // The players to reply to: a tell's line adds one (Chat), the rest of the social state goes with other packets.
+    if (binding == "ChatReplyNames") return static_cast<Classes>(kGame | kAreaChat | kAreaOther);
     if (binding == "ChatBubbleSettings" || binding == "UiContributionList")
         return static_cast<Classes>(kGame | kAreaOther);
     if (binding == "NameplateManagerRevision" || binding == "NameplateManagerRead" ||
@@ -4022,6 +4024,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "SpellIcon", "Option", "OptionChoices", "UiIni", "ClassColor", "TasksRevision", "HotBarSettingsRevision",
         "LayoutProfilesGeneration", "Achievement", "Achievements", "ItemExpTransfer", "PluginConsent", "AddonPolicy",
         "AchievementTracked",
+        // The Sell marks (net/sell_items.h): changed only by an hs call that acts, or at the entry into the world.
+        "ItemSellMarked", "SellMarkedItems",
         "TakeCloseTopWindow", "TakeWindowMenu", "CursorCoin", "Parcels", "ItemPreview", "RewardSelection",
         "CascadeMenus", "GameMenus", "HotBarPaging", "BoxLaunch", "LuaSocialEditRequest",
         // Whether the game has a window up, and its title and page: opened and closed by input, a command, an hs
