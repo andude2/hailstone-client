@@ -111,7 +111,19 @@ CharacterLibrary::CacheMemory CharacterLibrary::cache_memory() const {
     std::unordered_set<const CharacterMesh*> appearances;
     std::unordered_set<const ItemMesh*> items;
     std::unordered_set<const CharacterLibrary*> libraries;
+    std::unordered_set<const SharedCharacterCache*> item_pools;
     std::unordered_set<const EqgCharacterStore*> eqg;
+    std::unordered_set<const eqg_character::MeshFile*> eqg_files;
+    std::unordered_set<const eqg_character::Piece*> geometry;
+    auto add_source = [&](const auto& file) {
+        if (!file || !eqg_files.insert(file.get()).second) return;
+        ++out.eqg_mesh_files;
+        if (file->pieces.empty() || !geometry.insert(&file->pieces.front()).second) return;
+        ++out.eqg_geometry_sets;
+        for (const auto& piece : file->pieces)
+            out.eqg_geometry_bytes += vector_bytes(piece.vertices) + vector_bytes(piece.triangles) +
+                                      vector_bytes(piece.triangle_materials);
+    };
     auto add_model = [&](const auto& model) {
         if (!model || !models.insert(model.get()).second) return;
         ++out.models;
@@ -136,16 +148,26 @@ CharacterLibrary::CacheMemory CharacterLibrary::cache_memory() const {
     std::function<void(const CharacterLibrary&)> visit = [&](const CharacterLibrary& lib) {
         if (!libraries.insert(&lib).second) return;
         Lock lock(*lib.mutex_);
-        for (const auto& kv : lib.cache_) add_model(kv.second.value);
+        for (const auto& kv : lib.cache_) {
+            add_model(kv.second.value);
+            const auto bytes = vector_bytes(kv.second.reach);
+            out.model_animation_bytes += bytes;
+            out.model_bytes += bytes;
+        }
         for (const auto& kv : lib.dress_cache_) add_appearance(kv.second.value);
         for (const auto& kv : lib.item_cache_) add_item(kv.second.value);
         if (lib.shared_) {
             for (const auto& kv : lib.shared_->models) add_model(kv.second.value);
             for (const auto& kv : lib.shared_->dresses) add_appearance(kv.second.value);
-            for (const auto& kv : lib.shared_->items) add_item(kv.second.value);
         }
-        if (lib.eqg_ && eqg.insert(lib.eqg_.get()).second)
+        if (lib.shared_items_ && item_pools.insert(lib.shared_items_.get()).second)
+            for (const auto& kv : lib.shared_items_->items) add_item(kv.second.value);
+        if (lib.eqg_ && eqg.insert(lib.eqg_.get()).second) {
             for (const auto& kv : lib.eqg_->models_) add_model(kv.second);
+            for (const auto& kv : lib.eqg_->mesh_files_) add_source(kv.second);
+            for (const auto& kv : lib.eqg_->parts_) add_source(kv.second);
+            for (const auto& kv : lib.eqg_->armor_parts_) add_source(kv.second.mesh);
+        }
         if (lib.own_)
             for (const auto& kv : lib.own_->libraries_)
                 if (kv.second) visit(*kv.second);

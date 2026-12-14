@@ -1,0 +1,1038 @@
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <memory>
+#include <span>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <imgui.h>
+
+#include "app/world_objects.h"
+#include "assets/sky.h"
+#include "assets/zone.h"
+#include "assets/zone_fires.h"
+#include "core/game_dir.h"
+#include "core/file_writer.h"
+#include "core/png_write.h"
+#include "core/worker_pool.h"
+#include "game/view_distance.h"
+#include "net/game_connection.h"
+#include "platform/paths.h"
+#include "platform/window.h"
+#include "render/cover_map.h"
+#include "render/sky_renderer.h"
+#include "render/target_ring_renderer.h"
+#include "render/zone_renderer.h"
+#include "scratch_dir.h"
+#include "ui/imgui_layer.h"
+#include "ui/lua/lua_host.h"
+
+namespace {
+
+// Only the test's render() call sees this replacement for volk's entry point. Maps before the selected
+// failure go through to the real driver, including the vertex buffer when the index map fails.
+struct FailUpload {
+    static inline PFN_vkMapMemory real_map;
+    static inline int remaining;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL map(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+                                             VkDeviceSize size, VkMemoryMapFlags flags, void** p) {
+        if (--remaining == 0) return VK_ERROR_MEMORY_MAP_FAILED;
+        return real_map(device, memory, offset, size, flags, p);
+    }
+    explicit FailUpload(int nth) {
+        remaining = nth;
+        real_map = std::exchange(vkMapMemory, &map);
+    }
+    ~FailUpload() { vkMapMemory = real_map; }
+};
+
+struct FailObjectView {
+    static VKAPI_ATTR VkResult VKAPI_CALL fail(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*,
+                                                VkImageView*) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    PFN_vkCreateImageView original = std::exchange(vkCreateImageView, &fail);
+    ~FailObjectView() { vkCreateImageView = original; }
+};
+
+struct FailObjectSubmit {
+    static VKAPI_ATTR VkResult VKAPI_CALL fail(VkQueue, std::uint32_t, const VkSubmitInfo2*, VkFence) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    PFN_vkQueueSubmit2 original = std::exchange(vkQueueSubmit2, &fail);
+    ~FailObjectSubmit() { vkQueueSubmit2 = original; }
+};
+
+} // namespace
+
+using namespace hailstone;
+
+// Opt in with HAILSTONE_TEST_SHADER_DIR pointing at the built client's shaders. No game files or server needed.
+TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device loss"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("object_renderer");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    render::VkContext vk(window, true);
+    render::SceneOptions options;
+    options.shadow_size = 512;
+    options.light_shadows = 0;
+    vk.set_scene_options(options, shaders);
+    SUBCASE("Queued JPEG metadata and immediate frame callbacks survive interleaved captures") {
+        REQUIRE(vk.can_screenshot());
+        const auto draw = [&] {
+            REQUIRE(window.poll_events());
+            const auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+            REQUIRE(vk.end_frame(*frame).submitted);
+        };
+        const auto first = data.path() / "first.JpEg";
+        const auto second = data.path() / "second.jpg";
+        REQUIRE(vk.request_screenshot(first, 0, render::VkContext::ScreenshotMode::File, "first metadata"));
+        draw();
+        REQUIRE(vk.request_screenshot(second, 0, render::VkContext::ScreenshotMode::File, "second metadata"));
+        draw();
+        bool called = false, returned = false;
+        vk.screenshot_generated(true);
+        REQUIRE(vk.request_frame([&](std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height) {
+            CHECK_FALSE(returned);
+            CHECK_FALSE(called);
+            called = true;
+            CHECK(width == 160);
+            CHECK(height == 120);
+            REQUIRE(rgba.size() == std::size_t{width} * height * 4);
+            for (std::size_t i = 3; i < rgba.size(); i += 4) REQUIRE(rgba[i] == std::byte{0xff});
+        }, 160));
+        draw();
+        returned = true;
+        REQUIRE(called);
+        REQUIRE(vk.wait_idle());
+        for (const auto& path : {first, second}) {
+            core::file_writer().settle(path);
+            std::ifstream file(path, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(file)), {});
+            REQUIRE(bytes.size() > 2);
+            CHECK(static_cast<unsigned char>(bytes[0]) == 0xff);
+            CHECK(static_cast<unsigned char>(bytes[1]) == 0xd8);
+            CHECK((bytes.find("first metadata") != std::string::npos) == (path == first));
+            CHECK((bytes.find("second metadata") != std::string::npos) == (path == second));
+        }
+        draw();
+        CHECK(called);
+    }
+    SUBCASE("Only real shadow casters wake lamps and only solid parts invalidate weather cover") {
+        using Object = render::ObjectRenderer;
+        Object renderer(vk, shaders);
+        render::SceneLighting lighting;
+        render::set_cover(lighting, render::fit_cover_map(glm::vec3(0), vk.shadow_size()), true, false);
+        renderer.set_lighting(lighting);
+        assets::Mesh mesh;
+        mesh.vertices = {{{-0.5f, -0.5f, 0}}, {{0.5f, -0.5f, 0}}, {{0, 0.5f, 0}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back().frames = {"panel.png"};
+        const int solid = renderer.add_model(mesh, {});
+        mesh.materials.front().blend = assets::BlendMode::Masked;
+        const int cutout = renderer.add_model(mesh, {});
+        mesh.materials.emplace_back().frames = {"solid.png"};
+        mesh.parts.push_back({0, 3, 1});
+        const int mixed = renderer.add_model(mesh, {});
+        const auto cover = [&](std::span<const Object::Instance> instances) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            renderer.prepare(*frame, instances);
+            vk.begin_scene(*frame, glm::vec4(0));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return renderer.cover_signature();
+        };
+        const auto prepare = [&](int model, float x, Object::PlacementPreview preview = Object::PlacementPreview::None) {
+            Object::Instance item{model};
+            item.placement_preview = preview;
+            item.transform[3].x = x;
+            return cover(std::span(&item, 1));
+        };
+        const auto empty = prepare(-1, 0);
+        for (auto preview : {Object::PlacementPreview::Allowed, Object::PlacementPreview::Blocked}) {
+            CHECK(prepare(solid, 0, preview) == empty);
+            CHECK(prepare(solid, 1, preview) == empty);
+            CHECK_FALSE(renderer.any_in_reach(glm::vec3(0), 10.0f));
+        }
+        CHECK(prepare(cutout, 0) == empty);
+        CHECK(prepare(cutout, 1) == empty);
+        CHECK(renderer.any_in_reach(glm::vec3(0), 10.0f));
+        for (int model : {solid, mixed}) {
+            const auto still = prepare(model, 0);
+            CHECK(still != empty);
+            CHECK(prepare(model, 0) == still);
+            CHECK(prepare(model, 1) != still);
+            CHECK(renderer.any_in_reach(glm::vec3(0), 10.0f));
+        }
+        std::array pair{Object::Instance{solid}, Object::Instance{mixed}};
+        pair[1].transform[3].x = 1.0f;
+        const auto both = cover(pair);
+        std::swap(pair[0], pair[1]);
+        CHECK(cover(pair) == both);
+        for (int n = 0; n < 12; ++n) renderer.add_model(mesh, {});
+        CHECK(cover(pair) == both);
+        std::swap(pair[0].transform, pair[1].transform);
+        CHECK(cover(pair) != both);
+        pair[0] = pair[1];
+        const auto duplicate = cover(pair);
+        CHECK(duplicate != empty);
+        CHECK(duplicate != prepare(solid, 1));
+
+        mesh.materials[1].name = "FIRE1_MDF";
+        const int fire = renderer.add_model(mesh, {});
+        for (auto preview : {Object::PlacementPreview::Allowed, Object::PlacementPreview::Blocked,
+                             Object::PlacementPreview::None}) {
+            prepare(fire, 0, preview);
+            std::vector<assets::ZoneFire> flames;
+            renderer.prepared_fires(flames);
+            REQUIRE(flames.size() == 1);
+            const auto lamps = assets::moving_fire_lights(flames, {}, {}, 100, 1);
+            CHECK(lamps.size() == (preview == Object::PlacementPreview::None ? 1u : 0u));
+        }
+        REQUIRE(vk.wait_idle());
+    }
+    SUBCASE("ImGui retries an interrupted atlas, vertex or index upload before reusing the HUD") {
+        auto layer = std::make_unique<ui::ImGuiLayer>(window, vk);
+        REQUIRE(vk.hud_cache_supported());
+        const auto draw = [&](int fail_at) {
+            REQUIRE(window.poll_events());
+            layer->new_frame();
+            layer->start_live_overlays(true);
+            ImGui::GetBackgroundDrawList()->AddText({20, 20}, IM_COL32_WHITE, "Upload test");
+            const auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            if (fail_at) {
+                FailUpload failure(fail_at);
+                layer->render(*frame, true);
+                CHECK(FailUpload::remaining == 0);
+            } else {
+                layer->render(*frame, true);
+            }
+            REQUIRE(vk.end_frame(*frame).submitted);
+            CHECK(vk.hud_cache_valid() == (fail_at == 0));
+            CHECK_FALSE(vk.device_lost());
+        };
+        draw(1); // new font atlas
+        draw(0);
+        draw(1); // vertex buffer
+        draw(0);
+        draw(2); // index buffer
+        draw(0);
+        layer.reset();
+        CHECK(ui::ui_font(1) == nullptr);
+        CHECK(ui::chat_font(0) == nullptr);
+        CHECK(ui::plate_font() == nullptr);
+    }
+    SUBCASE("Stock world models keep companion effects and bind-pose geometry through alternate lookups") {
+        const auto* dir = std::getenv("EQ_GAME_DIR");
+        if (!dir || !*dir) return;
+        GameDir game(dir);
+        if (!game.find("tradeskill_objects.eqg") || !game.find("bazaar_assets.txt") ||
+            !game.find("Resources/OnDemandResources.txt")) return;
+        assets::Zone zone;
+        app::WorldObjects objects(vk, game, shaders);
+        game::Missile missile;
+        missile.has_actor = true;
+        missile.serial = 1;
+        const auto request = [&](const char* name) {
+            missile.packet.model = name;
+            const bool cold = objects.renderer()->model_count() == 0;
+            objects.set_missiles({missile}, {});
+            if (cold) CHECK(objects.missile_actors().empty());
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            objects.prepare(*frame);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return objects.renderer()->model_count();
+        };
+        // Isolate the archive list from zone geometry. Kurn uses the on-demand table, Bazaar preloads the EQG.
+        for (const char* name : {"kurn", "bazaar"}) {
+            zone.name = name;
+            objects.set_zone(&zone, nullptr);
+            REQUIRE(request("IT10804_ACTORDEF") == 1);
+            REQUIRE(objects.missile_actors().size() == 1);
+            CHECK(request("it10804") == 1);
+            REQUIRE(objects.missile_actors().size() == 1);
+            if (game.find("gbn.eqg") && game.find("kbd.eqg")) {
+                CHECK(request("GBN") == 2);
+                CHECK(request("KBD") == 3); // distinct EQGS meshes, never the shared fallback
+            }
+        }
+
+        auto offline = std::make_unique<net::GameConnection>(game);
+        auto& doors = const_cast<std::vector<game::Door>&>(offline->doors());
+        auto& door = doors.emplace_back();
+        door.id = 42;
+        door.name = "IT10804";
+        objects.set_zone(&zone, nullptr);
+        objects.update(*offline, nullptr);
+        const glm::vec3 at(-15.0f, 0.0f, 0.0f);
+        CHECK_FALSE(objects.nearest_door(at, 0.0f, 40.0f));
+        CHECK(objects.object_actors().empty());
+        REQUIRE(window.poll_events());
+        auto frame = vk.begin_frame_commands();
+        REQUIRE(frame);
+        objects.prepare(*frame);
+        vk.begin_scene(*frame, glm::vec4(0.0f));
+        REQUIRE(vk.end_frame(*frame).submitted);
+        CHECK(objects.nearest_door(at, 0.0f, 40.0f) == 42);
+        CHECK(objects.object_actors().size() == 1);
+    }
+    SUBCASE("Streaming prioritizes visible objects and publishes at most two ready models per frame") {
+        core::WorkerPool worker(1), stalled(1);
+        struct RestorePool {
+            core::WorkerPool* previous = core::workers();
+            ~RestorePool() { core::set_workers(previous); }
+        } restore;
+        core::set_workers(&worker);
+        // A single worker and a FIFO marker let us check exact frame boundaries without sleeping.
+        std::vector<std::string> reads;
+        bool read_on_frame = false;
+        render::ObjectRenderer renderer(vk, shaders);
+        assets::Mesh mesh;
+        mesh.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back();
+        const auto read = [&](std::string_view name) -> std::optional<std::vector<std::byte>> {
+            read_on_frame |= !core::WorkerPool::on_worker();
+            reads.emplace_back(name);
+            if (name == "5.png") throw std::runtime_error("unavailable texture");
+            return std::nullopt;
+        };
+        std::array<render::ObjectRenderer::Instance, 6> instances;
+        for (int i = 0; i < 6; ++i) {
+            mesh.materials.front().frames = {std::to_string(i) + ".png"};
+            REQUIRE(renderer.stream_model(mesh, read, 1.0f) == i);
+            auto& instance = instances[static_cast<std::size_t>(i)];
+            instance.model = i;
+            if (i != 5) instance.transform[3].x = 100.0f;
+        }
+        CHECK(reads.empty());
+        const glm::mat4 vp(1.0f);
+        auto active = std::span<const render::ObjectRenderer::Instance>(instances);
+        const auto step = [&](bool drain = true) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            renderer.prepare(*frame, active, &vp);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            renderer.draw_prepared(*frame, vp, glm::vec3(0.0f), {});
+            REQUIRE(vk.end_frame(*frame).submitted);
+            if (!drain) return;
+            std::promise<void> marker;
+            auto done = marker.get_future();
+            auto task = worker.run([&] { marker.set_value(); });
+            done.wait();
+            task.wait();
+        };
+        step();
+        REQUIRE(reads.size() == 4);
+        CHECK(reads.front() == "5.png");
+        CHECK(renderer.visible_pending() == 1);
+        CHECK_FALSE(renderer.any_in_reach(glm::vec3(0.0f), 2.0f));
+        for (std::size_t remaining : {4u, 2u, 0u}) {
+            step();
+            CHECK(renderer.pending_count() == remaining);
+            CHECK(renderer.visible_pending() == 0);
+            CHECK(renderer.any_in_reach(glm::vec3(0.0f), 2.0f));
+        }
+        CHECK(reads.size() == 6);
+        CHECK_FALSE(read_on_frame);
+        renderer.clear_models();
+        // A failed read of 5.png in one archive cannot reserve its name in the other. Share within each.
+        reads.clear();
+        for (int i = 0; i < 6; ++i) {
+            mesh.materials.front().item_archive = std::make_shared<const std::string>(i == 5 ? "a.eqg" : "b.eqg");
+            REQUIRE(renderer.stream_model(mesh, read, 1.0f) == i);
+        }
+        step();
+        CHECK(reads.size() == 2);
+        active = {};
+        step();
+        step();
+        CHECK(renderer.pending_count() == 6);
+        CHECK(renderer.visible_pending() == 0);
+        CHECK(reads.size() == 2);
+        active = instances;
+        instances[2].transform[3].x = 0.0f;
+        instances[2].transient = true;
+        step();
+        CHECK(renderer.drawable(0)); // the b.eqg producer, needed even after the camera turns
+        CHECK(renderer.drawable(2));
+        CHECK_FALSE(renderer.drawable(5));
+        step();
+        CHECK(renderer.drawable(5));
+        renderer.clear_models();
+
+        // Both urgent cases can jump a visible backlog, including at upload time.
+        reads.clear();
+        for (int i = 0; i < 6; ++i) {
+            mesh.materials.front().frames = {std::to_string(i) + ".png"};
+            REQUIRE(renderer.stream_model(mesh, read, 1.0f) == i);
+            instances[static_cast<std::size_t>(i)].transform[3].x = 0.0f;
+        }
+        instances[2].transient = false;
+        instances[4].placement_preview = render::ObjectRenderer::PlacementPreview::Blocked;
+        instances[5].transient = true;
+        step();
+        REQUIRE(reads.size() == 4);
+        CHECK(reads[0] == "4.png");
+        CHECK(reads[1] == "5.png");
+        step();
+        CHECK(renderer.drawable(4));
+        CHECK(renderer.drawable(5));
+        CHECK_FALSE(renderer.drawable(0));
+        renderer.clear_models();
+
+        int reloads = 0;
+        auto large = mesh;
+        large.vertices.reserve(16u * 1024 * 1024 / sizeof(assets::Vertex) + 1);
+        REQUIRE(renderer.stream_model(std::move(large), read, 1.0f, [&] {
+            ++reloads;
+            return mesh;
+        }) == 0);
+        active = {};
+        step();
+        CHECK(reloads == 0);
+        CHECK(renderer.waiting_bytes() == 0);
+        active = std::span(instances).first(1);
+        step();
+        CHECK(reloads == 1);
+        step();
+        CHECK(renderer.drawable(0));
+        renderer.clear_models();
+
+        // Hold the first reader on its own worker. The second model shares that reservation, the
+        // third can appear immediately. Neither worker pool needs sleeps or a timeout to order the test.
+        std::promise<void> release;
+        const auto slow = [gate = release.get_future().share()](std::string_view) {
+            gate.wait();
+            return std::optional<std::vector<std::byte>>{};
+        };
+        core::set_workers(&stalled);
+        REQUIRE(renderer.stream_model(mesh, slow, 1.0f) == 0);
+        step(false);
+        core::set_workers(&worker);
+        REQUIRE(renderer.stream_model(mesh, read, 1.0f) == 1);
+        mesh.materials.front().frames = {"independent.png"};
+        REQUIRE(renderer.stream_model(mesh, read, 1.0f) == 2);
+        active = std::span(instances).subspan(1, 2);
+        step();
+        step();
+        CHECK_FALSE(renderer.drawable(0));
+        CHECK_FALSE(renderer.drawable(1));
+        CHECK(renderer.drawable(2));
+        // A visible transient still needs model 0 even though it left the scene. Queue one
+        // more regular upload while its read is stalled, then make both ready together.
+        instances[1].transient = true;
+        mesh.materials.front().frames = {"backlog.png"};
+        REQUIRE(renderer.stream_model(mesh, read, 1.0f) == 3);
+        active = std::span(instances).subspan(1, 3);
+        step();
+        release.set_value();
+        std::promise<void> finished;
+        auto done = finished.get_future();
+        auto marker = stalled.run([&] { finished.set_value(); });
+        done.wait();
+        marker.wait();
+        step();
+        CHECK(renderer.drawable(0));
+        CHECK(renderer.drawable(1));
+        CHECK_FALSE(renderer.drawable(3));
+        step();
+        CHECK(renderer.drawable(3));
+        instances[1].transient = false;
+        renderer.clear_models();
+
+        // Four obsolete reads still own their slots. Use a separate FIFO for the new arrival
+        // so a marker can prove completion without releasing any of the previous work.
+        std::promise<void> resume;
+        const auto blocked = [gate = resume.get_future().share()](std::string_view) {
+            gate.wait();
+            return std::optional<std::vector<std::byte>>{};
+        };
+        for (int i = 0; i < 4; ++i) {
+            mesh.materials.front().frames = {"stale" + std::to_string(i) + ".png"};
+            REQUIRE(renderer.stream_model(mesh, blocked, 1.0f) == i);
+        }
+        core::set_workers(&stalled);
+        active = std::span(instances).first(4);
+        step(false);
+        core::set_workers(&worker);
+        mesh.materials.front().frames = {"urgent.png"};
+        REQUIRE(renderer.stream_model(mesh, read, 1.0f) == 4);
+        instances[4].placement_preview = render::ObjectRenderer::PlacementPreview::None;
+        active = std::span(instances).subspan(4, 1);
+        step();
+        step();
+        CHECK_FALSE(renderer.drawable(4));
+        instances[4].transient = true;
+        step();
+        step();
+        CHECK(renderer.drawable(4));
+        CHECK(renderer.pending_count() == 4);
+        resume.set_value();
+        renderer.clear_models();
+        CHECK(renderer.pending_count() == 0);
+        CHECK(renderer.visible_pending() == 0);
+        CHECK(renderer.model_count() == 0);
+        CHECK_FALSE(renderer.any_in_reach(glm::vec3(0.0f), 2.0f));
+    }
+    SUBCASE("Changing zones reuses the pipelines and forgets the old casters and textures") {
+        SUBCASE("Opaque materials with a single colour attachment") {
+            REQUIRE_FALSE(vk.scene_motion());
+        }
+        SUBCASE("Cutouts with temporal rendering, both motion keys and all point shadow faces") {
+            options.upscaler = render::Upscaler::Taa;
+            options.light_shadows = 8;
+            options.light_shadow_size = 128;
+            vk.set_scene_options(options, shaders);
+            CHECK(vk.scene_motion() == vk.caps().independent_blend);
+            REQUIRE(vk.point_shadow_slots() == 8);
+        }
+        GameDir game(data.path());
+        core::WorkerPool workers(2);
+        struct RestoreWorkers {
+            core::WorkerPool* previous = core::workers();
+            ~RestoreWorkers() { core::set_workers(previous); }
+        } restore_workers;
+        std::unique_ptr<app::WorldObjects> objects;
+        {
+            // Make a rebuild on either unload or load fail even if the driver has a warm pipeline cache.
+            test::ScratchDir startup("object_shaders");
+            for (const char* name : {"object.vert.spv", "object.frag.spv", "motion_object.vert.spv",
+                                     "motion_object.frag.spv", "object_shadow.vert.spv",
+                                     "object_shadow.frag.spv", "object_point_shadow.vert.spv", "object_point_shadow.frag.spv"})
+                std::filesystem::copy_file(shaders / name, startup.path() / name);
+            objects = std::make_unique<app::WorldObjects>(vk, game, startup.path());
+        }
+
+        assets::Mesh mesh;
+        mesh.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back().frames = {"door.png"};
+        if (options.light_shadows) mesh.materials.front().blend = assets::BlendMode::Masked;
+        render::SceneLighting lighting;
+        lighting.shadow_view_proj[0] = glm::mat4(1.0f);
+        assets::Zone zone;
+        zone.terrain.push_back(mesh);
+        zone.lights.push_back({{0, 0, 2}, {1, 1, 1}, 5});
+        render::ZoneRenderer lamps(vk, zone, shaders);
+        const auto empty_grid = vk.lamp_grid({});
+        REQUIRE(empty_grid != VK_NULL_HANDLE);
+        std::array<VkDescriptorSet, render::VkContext::kFramesInFlight> grids{};
+        for (int pass = 0; pass < 3; ++pass) {
+            core::set_workers(pass ? &workers : nullptr);
+            zone.name = "test" + std::to_string(pass);
+            objects->set_zone(&zone, nullptr);
+            auto* renderer = objects->renderer();
+            if (pass == 1) {
+                lighting.params.x = 1.0f;
+                lighting.vision.w = 1.0f;
+                lighting.carried.z = render::kLampLightDistance;
+                zone.lights.front().radius = 10;
+                lamps.refresh_light_grid(zone);
+            }
+            renderer->set_lighting(lighting);
+            int reads = 0;
+            const auto read = [&](std::string_view name) -> std::optional<std::vector<std::byte>> {
+                if (name == "error.png") throw std::runtime_error("archive read failed");
+                if (name != "door.png") return std::nullopt;
+                ++reads;
+                const std::array pixel{std::byte{0xff}, static_cast<std::byte>(pass), std::byte{0}, std::byte{0xff}};
+                const auto png = encode_png_rgba(pixel, 1, 1);
+                const auto bytes = std::as_bytes(std::span(png));
+                return std::vector<std::byte>(bytes.begin(), bytes.end());
+            };
+            if (pass == 1) {
+                auto broken = mesh;
+                broken.materials.front().frames.push_back("error.png");
+                CHECK_THROWS_AS(renderer->add_model(std::move(broken), read), std::runtime_error);
+                CHECK(renderer->model_count() == 0);
+                CHECK(reads == 1);
+                reads = 0;
+            }
+            if (pass == 2) {
+                // A previous job fails while a new one makes room. Preserve the four published handles,
+                // allow a retry of the texture, and abandon the pending work safely on a zone change.
+                for (int i = 0; i < 4; ++i) REQUIRE(renderer->add_model(mesh, read) == i);
+                {
+                    FailObjectView failure;
+                    CHECK_THROWS_AS(renderer->add_model(mesh, read), std::runtime_error);
+                }
+                REQUIRE(renderer->model_count() == 4);
+                REQUIRE(renderer->add_model(mesh, read) == 4);
+                CHECK(reads == 2);
+                renderer->clear_models();
+                reads = 0;
+            }
+            // Cross the queue limit, sharing a single source across jobs. The last model's input is gone
+            // before prepare, but it must be ready to cast and draw on the very first frame.
+            for (int i = 0; i < 6; ++i) {
+                auto temporary = mesh;
+                REQUIRE(renderer->add_model(std::move(temporary), read) == i);
+            }
+            CHECK(reads == 1);
+            using Object = render::ObjectRenderer;
+            std::array instances{Object::Instance{5}, Object::Instance{5}};
+            instances[0].motion_key = Object::make_motion_key(5, 42);
+            instances[1].motion_key = Object::make_motion_key(7, 42);
+            CHECK(instances[0].motion_key != instances[1].motion_key);
+            for (unsigned i = 0; i < render::VkContext::kFramesInFlight; ++i) {
+                REQUIRE(window.poll_events());
+                auto frame = vk.begin_frame_commands();
+                REQUIRE(frame);
+                CHECK(vk.lamp_grid(*frame) == empty_grid);
+                if (pass < 2) {
+                    lamps.share_light_grid(*frame);
+                    auto& set = grids[frame->frame_slot];
+                    if (pass == 0) set = vk.lamp_grid(*frame);
+                    CHECK(set == vk.lamp_grid(*frame));
+                    CHECK(set != empty_grid);
+                    CHECK(set != VK_NULL_HANDLE);
+                }
+                if (pass == 1 && i == 0) {
+                    FailObjectSubmit failure;
+                    CHECK_THROWS_AS(renderer->prepare(*frame, instances), std::runtime_error);
+                    CHECK_FALSE(renderer->any_in_reach(glm::vec3(0.0f), 5.0f));
+                }
+                renderer->prepare(*frame, instances);
+                CHECK(renderer->any_in_reach(glm::vec3(0.0f), 5.0f));
+                if (options.light_shadows) {
+                    const auto last = render::point_shadow_cubes(vk.point_shadow_slots()) - 1;
+                    for (std::uint32_t face = 0; face < render::kPointShadowFaces; ++face) {
+                        vk.begin_point_shadow(*frame, last, face, true);
+                        renderer->draw_point_shadow(*frame, glm::vec3(0.0f), 5.0f, face);
+                        vk.end_point_shadow(*frame);
+                    }
+                }
+                vk.begin_shadow_cascade(*frame, 0);
+                renderer->draw_shadow(*frame, 0);
+                vk.end_shadow_cascade(*frame);
+                vk.begin_scene(*frame, glm::vec4(0.0f));
+                renderer->draw_prepared(*frame, glm::mat4(1.0f), glm::vec3(0.0f), {});
+                REQUIRE(vk.end_frame(*frame).submitted);
+            }
+            auto abandoned = mesh;
+            abandoned.materials.front().frames = {"other.png"};
+            REQUIRE(renderer->add_model(std::move(abandoned), read) == 6);
+            objects->set_zone(nullptr, nullptr); // joins outstanding work without drawing it
+            CHECK(objects->renderer()->model_count() == 0);
+            CHECK_FALSE(objects->renderer()->any_in_reach(glm::vec3(0.0f), 5.0f));
+            REQUIRE_FALSE(vk.device_lost());
+        }
+    }
+    SUBCASE("Zone glass follows the camera across materials and repeated placements") {
+        options.dither = false;
+        vk.set_scene_options(options, shaders);
+        const auto capture = [&](bool rename, bool reverse, bool sandwich, bool instanced) {
+            assets::Zone zone;
+            auto panel = [&](const char* actor, const char* file, std::size_t channel, float depth) {
+                auto& mesh = zone.objects[actor];
+                mesh.vertices = {{{-0.5f, -0.5f, 0}}, {{0.5f, -0.5f, 0}}, {{0.5f, 0.5f, 0}}, {{-0.5f, 0.5f, 0}}};
+                mesh.indices = {0, 1, 2, 0, 2, 3};
+                mesh.parts.push_back({0, 6, 0});
+                auto& mat = mesh.materials.emplace_back();
+                mat.frames = {file};
+                mat.two_sided = true;
+                mat.blend = assets::BlendMode::Transparent50;
+                if (instanced) zone.draw_objects[actor] = mesh;
+                std::array<std::byte, 4> pixel{};
+                pixel[channel] = pixel[3] = std::byte{255};
+                const auto png = encode_png_rgba(pixel, 1, 1);
+                const auto bytes = std::as_bytes(std::span(png));
+                zone.generated_files[file].assign(bytes.begin(), bytes.end());
+                auto& p = zone.placements.emplace_back();
+                p.actor = actor;
+                p.transform[3].z = depth;
+            };
+            panel("red", rename ? "b.png" : "a.png", 0, 0.75f);
+            panel("blue", rename ? "a.png" : "b.png", 2, 0.5f);
+            if (sandwich) {
+                zone.placements.push_back(zone.placements.front());
+                zone.placements.back().transform[3].z = 0.25f;
+            }
+            render::ZoneRenderer renderer(vk, zone, shaders);
+            renderer.set_lighting(render::classic_full_bright());
+            glm::mat4 vp(1.0f);
+            if (reverse) {
+                vp[2][2] = -1;
+                vp[3][2] = 1;
+            }
+            game::ViewDistance view;
+            view.fog_start = 100.0f;
+            view.fog_end = 500.0f;
+            const glm::vec3 eye(0, 0, reverse ? -1 : 2);
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
+            renderer.draw(*frame, vp, eye, view, 0, render::ZonePhase::Opaque);
+            vk.begin_translucent(*frame, false);
+            renderer.draw(*frame, vp, eye, view, 0, render::ZonePhase::Translucent);
+            std::array<unsigned, 2> rb{};
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                const auto centre = (std::size_t{h / 2} * w + w / 2) * 4;
+                REQUIRE(pixels.size() > centre + 2);
+                rb = {std::to_integer<unsigned>(pixels[centre]), std::to_integer<unsigned>(pixels[centre + 2])};
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return rb;
+        };
+        const auto front = capture(false, false, false, false);
+        CHECK(front[0] > front[1]);
+        CHECK(front[1] > 0);
+        CHECK(capture(true, false, false, false) == front);
+        const auto back = capture(false, true, false, false);
+        CHECK(back[1] > back[0]);
+        // Blue between two red panes contributes equally in both directions, even in one material batch.
+        const auto middle = capture(false, false, true, false);
+        CHECK(middle[1] == front[1]);
+        CHECK(middle[0] > front[0]);
+        CHECK(capture(true, true, true, false) == middle);
+        CHECK(capture(false, false, true, true) == middle);
+    }
+    SUBCASE("World objects blend back to front and reserve matrix space for visible instances") {
+        using Object = render::ObjectRenderer;
+        options.dither = false; // Compare the same pixel across frames without the changing output noise.
+        vk.set_scene_options(options, shaders);
+        Object renderer(vk, shaders);
+        renderer.set_lighting(render::classic_full_bright());
+        auto panel = [&](const char* name, std::size_t channel, assets::BlendMode mode) {
+            assets::Mesh mesh;
+            mesh.vertices = {{{-0.5f, -0.5f, 0}}, {{0.5f, -0.5f, 0}}, {{0.5f, 0.5f, 0}}, {{-0.5f, 0.5f, 0}}};
+            mesh.indices = {0, 1, 2, 0, 2, 3};
+            mesh.parts.push_back({0, 6, 0});
+            auto& material = mesh.materials.emplace_back();
+            material.frames = {name};
+            material.two_sided = true;
+            material.blend = mode;
+            return renderer.add_model(std::move(mesh), [channel](std::string_view) {
+                std::array<std::byte, 4> pixel{};
+                pixel[channel] = pixel[3] = std::byte{255};
+                const auto png = encode_png_rgba(pixel, 1, 1);
+                const auto bytes = std::as_bytes(std::span(png));
+                return std::vector<std::byte>(bytes.begin(), bytes.end());
+            });
+        };
+        Object::Instance red{panel("red.png", 0, assets::BlendMode::Transparent50)};
+        Object::Instance blue{panel("blue.png", 2, assets::BlendMode::Transparent50)};
+        Object::Instance solid{panel("green.png", 1, assets::BlendMode::Opaque)};
+        red.motion_key = Object::make_motion_key(2, 1);
+        blue.motion_key = Object::make_motion_key(2, 2);
+        red.transform[3].z = 0.75f;
+        blue.transform[3].z = 0.25f;
+        const glm::mat4 vp(1.0f);
+        const auto capture = [&](std::array<Object::Instance, 2> instances, const glm::mat4& projection) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            renderer.prepare(*frame, instances, &projection);
+            vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
+            const glm::vec3 eye(0, 0, 2);
+            game::ViewDistance view;
+            view.fog_start = 100.0f;
+            view.fog_end = 500.0f;
+            renderer.draw_prepared(*frame, projection, eye, view, render::ObjectPhase::Opaque);
+            vk.begin_translucent(*frame, false);
+            renderer.draw_prepared(*frame, projection, eye, view, render::ObjectPhase::Translucent);
+            std::array<unsigned, 2> rb{};
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                const auto centre = (std::size_t{h / 2} * w + w / 2) * 4;
+                REQUIRE(pixels.size() > centre + 2);
+                rb = {std::to_integer<unsigned>(pixels[centre]), std::to_integer<unsigned>(pixels[centre + 2])};
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return rb;
+        };
+        const auto front = capture({red, blue}, vp);
+        CHECK(front[0] > front[1]);
+        CHECK(front[1] > 0);
+        CHECK(capture({blue, red}, vp) == front);
+        auto opposite = vp;
+        opposite[2][2] = -1;
+        opposite[3][2] = 1;
+        const auto back = capture({red, blue}, opposite);
+        CHECK(back[1] > back[0]);
+        red.transform[3].z = blue.transform[3].z;
+        const auto tied = capture({red, blue}, vp);
+        CHECK(capture({blue, red}, vp) == tied);
+
+        const auto prepare = [&](const std::vector<Object::Instance>& instances) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            renderer.prepare(*frame, instances, &vp);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            REQUIRE(vk.end_frame(*frame).submitted);
+        };
+        std::vector<Object::Instance> many(8192, blue);
+        for (auto& item : many) item.transform[3].x = 500.0f;
+        many.push_back({}); // Unavailable handles take no slot.
+        many.push_back(solid);
+        many.back().transform[3].x = 100.0f;
+        many.push_back(solid);
+        prepare(many);
+        CHECK(renderer.stats().prepared == 8192);
+        CHECK(renderer.stats().dropped == 2);
+        CHECK(renderer.dropped(8190));
+        CHECK(renderer.dropped(8191));
+        CHECK_FALSE(renderer.dropped(8192)); // unloaded
+        CHECK_FALSE(renderer.dropped(8193)); // off-camera caster
+        CHECK_FALSE(renderer.dropped(8194));
+        CHECK(renderer.stats().dropped_visible == 0);
+        CHECK(renderer.any_in_reach(glm::vec3(0), 1.0f));
+        CHECK(renderer.any_in_reach({100, 0, 0}, 1.0f)); // off-camera caster ahead of glass
+
+        many.assign(8192, blue);
+        solid.transient = true;
+        many.push_back(solid);
+        prepare(many);
+        CHECK(renderer.stats().dropped_visible == 1);
+        CHECK(renderer.dropped(8191));
+        CHECK_FALSE(renderer.dropped(8192));
+        CHECK(renderer.any_in_reach(glm::vec3(0), 1.0f));
+        many[8191].model = solid.model;
+        many.back() = red;
+        many.back().placement_preview = Object::PlacementPreview::Allowed;
+        prepare(many);
+        CHECK_FALSE(renderer.any_in_reach(glm::vec3(0), 1.0f)); // preview displaced the last ordinary object
+        prepare({});
+        CHECK(renderer.stats().prepared == 0);
+        CHECK(renderer.stats().dropped == 0);
+        CHECK_FALSE(renderer.dropped(8191));
+        REQUIRE(vk.wait_idle());
+    }
+    SUBCASE("An instance over the matrix limit loses its click target and emitter until it returns") {
+        const auto* dir = std::getenv("EQ_GAME_DIR");
+        if (!dir || !*dir) return;
+        GameDir game(dir);
+        if (!game.find("tradeskill_objects.eqg") || !game.find("Resources/OnDemandResources.txt")) return;
+        assets::Zone zone;
+        zone.name = "kurn";
+        app::WorldObjects world(vk, game, shaders);
+        world.set_zone(&zone, nullptr);
+        auto offline = std::make_unique<net::GameConnection>(game);
+        auto& drops = const_cast<std::vector<game::GroundObject>&>(offline->ground_objects());
+        for (std::uint32_t i = 1; i <= 8193; ++i) {
+            auto& drop = drops.emplace_back();
+            drop.type = 1;
+            drop.name = "IT10804";
+            drop.drop_id = i;
+        }
+        const auto prepare = [&] {
+            world.update(*offline, nullptr);
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            world.prepare(*frame);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            REQUIRE(vk.end_frame(*frame).submitted);
+        };
+        const auto picks = [&](bool mouse) {
+            std::vector<game::PickActor> actors;
+            std::vector<app::WorldObjects::PickRef> refs;
+            world.pick_actors(actors, refs, mouse);
+            return refs.size();
+        };
+        prepare();
+        REQUIRE(world.renderer()->stats().dropped == 1);
+        CHECK(picks(true) == 8192);
+        CHECK(picks(false) == 8193);
+        CHECK(world.object_actors().size() == 8192);
+        drops.pop_back();
+        prepare();
+        CHECK(world.renderer()->stats().dropped == 0);
+        CHECK(picks(true) == 8192);
+        CHECK(world.object_actors().size() == 8192);
+        REQUIRE(vk.wait_idle());
+    }
+    SUBCASE("Skies reuse cloud noise and compatible pipelines, recovering from partial construction") {
+        assets::Sky sky;
+        sky.index = 1;
+        auto& mesh = sky.dome.emplace().mesh;
+        mesh.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back();
+
+        render::SkyRenderer::Cache cache;
+        render::TargetRingRenderer markers(vk, shaders);
+        render::TargetRingBatch batch;
+        for (std::size_t i = 0; i < batch.kCapacity; ++i) {
+            render::TargetRing ring;
+            ring.radius = 1.0f + static_cast<float>(i);
+            batch.add(ring);
+        }
+        const auto draw = [&](const std::filesystem::path& path, bool expect_clouds) {
+            render::SkyRenderer renderer(vk, sky, path, nullptr, {}, &cache);
+            render::SkyFrame state;
+            state.atmosphere = state.volumetric_clouds = true;
+            const glm::mat4 identity(1.0f);
+            for (unsigned i = 0; i < render::VkContext::kFramesInFlight; ++i) {
+                REQUIRE(window.poll_events());
+                const auto frame = vk.begin_frame_commands();
+                REQUIRE(frame);
+                renderer.prepare(*frame, identity, identity, state);
+                CHECK(renderer.volumetric_ready() == expect_clouds);
+                vk.begin_scene(*frame, glm::vec4(0.0f));
+                renderer.draw(*frame, identity, identity, state);
+                vk.begin_translucent(*frame, false);
+                markers.draw(*frame, {}, batch);
+                REQUIRE(vk.end_frame(*frame).submitted);
+                CHECK_FALSE(vk.device_lost());
+            }
+        };
+        std::filesystem::path directory;
+        {
+            test::ScratchDir temporary("sky_shaders");
+            directory = temporary.path();
+            for (const char* name : {"sky.vert.spv", "sky.frag.spv", "atmosphere.vert.spv", "clouds.comp.spv"})
+                std::filesystem::copy_file(shaders / name, directory / name);
+            // The last stage fails. No half-initialised cache should reach the next attempt.
+            CHECK_THROWS_AS(render::SkyRenderer(vk, sky, directory, nullptr, {}, &cache), std::runtime_error);
+            CHECK_FALSE(cache);
+            std::filesystem::copy_file(shaders / "atmosphere.frag.spv", directory / "atmosphere.frag.spv");
+            draw(directory, false); // noise shader missing, fall back to the painted sky
+            std::filesystem::copy_file(shaders / "cloud_noise.comp.spv", directory / "cloud_noise.comp.spv");
+            draw(directory, true);
+        }
+        // Neither the sky pipelines nor the cloud generator can be rebuilt from the removed shader directory.
+        sky.index = 2;
+        draw(directory, true);
+    }
+    SUBCASE("Housing props follow spawn ownership and only scenery changes the visual floor") {
+        GameDir game_dir(data.path());
+        auto offline = std::make_unique<net::GameConnection>(game_dir);
+        assets::Zone zone;
+        zone.name = "housing";
+        auto& mesh = zone.objects["TABLE_ACTORDEF"];
+        mesh.vertices = {{{-2, -2, 0}}, {{0, 2, 0}}, {{2, -2, 0}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back().frames = {"table.png"};
+        app::WorldObjects world(vk, game_dir, shaders);
+        world.set_zone(&zone, nullptr);
+        auto& estate = const_cast<game::RealEstateManager&>(offline->real_estate());
+        net::RePlacedItem item;
+        item.re = 1;
+        item.item_id = 2;
+        item.tag = "TABLE";
+        const auto update = [&] { world.update(*offline, nullptr); };
+        const glm::vec3 above{0, 0, 2};
+        const auto check_owner = [&](bool npc) {
+            const auto visual = world.visual_generation(), floor = world.floor_generation();
+            item.npc_item = npc; // same key, tag and pose
+            estate.add_placed(item);
+            update();
+            CHECK(world.placed_bounds(1, 2).has_value() == !npc);
+            CHECK(world.take_flora_changes().size() == 1);
+            CHECK(world.visual_surface_below(above).has_value() == !npc);
+            CHECK(world.floor_below(above, 0).has_value() == !npc);
+            std::vector<game::PickActor> actors;
+            std::vector<app::WorldObjects::PickRef> refs;
+            world.pick_actors(actors, refs, false);
+            CHECK(refs.empty() == npc);
+            CHECK(world.visual_generation() != visual);
+            CHECK(world.floor_generation() != floor);
+        };
+        check_owner(false);
+        check_owner(true);
+        check_owner(false);
+        world.set_zone(&zone, nullptr);
+        item.npc_item = true;
+        estate.add_placed(item);
+        const auto empty_visual = world.visual_generation();
+        update();
+        CHECK_FALSE(world.placed_bounds(1, 2));
+        CHECK(world.take_flora_changes().empty());
+        CHECK(world.visual_generation() == empty_visual);
+        check_owner(false);
+
+        // A preview moves, but the placed surface at the server's position hasn't changed.
+        const auto visual = world.visual_generation(), floor = world.floor_generation();
+        auto& placement = const_cast<game::Placement&>(offline->placement());
+        net::RePlaceReply session;
+        session.item = item;
+        placement.begin(session);
+        auto& drops = const_cast<std::vector<game::GroundObject>&>(offline->ground_objects());
+        auto& coins = const_cast<std::unordered_map<std::uint32_t, game::GroundObject>&>(offline->loose_coins());
+        drops.emplace_back().name = item.tag;
+        coins[1].name = item.tag;
+        for (float x : {4.0f, 8.0f}) {
+            placement.move_to({x, 0, 0});
+            drops[0].position.x = coins[1].position.x = x;
+            update();
+            REQUIRE(world.ghost_bounds());
+            CHECK(world.ghost_bounds()->center.x == x);
+            CHECK(world.visual_surface_below(above));
+            CHECK_FALSE(world.visual_surface_below({x, 0, 2}));
+            CHECK(world.visual_generation() == visual);
+            CHECK(world.floor_generation() == floor);
+        }
+        drops.clear();
+        coins.clear();
+        placement.stop();
+        update();
+        CHECK(world.visual_generation() == visual);
+        CHECK(world.floor_generation() == floor);
+
+        // Passable scenery still contributes. Its movement invalidates effects but leaves collision alone.
+        item.no_collision = true;
+        estate.add_placed(item);
+        update();
+        CHECK(world.visual_generation() == visual);
+        CHECK(world.floor_generation() != floor);
+        const auto passable_floor = world.floor_generation();
+        item.server_pos.x = 8;
+        estate.add_placed(item);
+        update();
+        CHECK(world.visual_generation() != visual);
+        CHECK(world.floor_generation() == passable_floor);
+        CHECK_FALSE(world.visual_surface_below(above));
+        CHECK(world.visual_surface_below({8, 0, 2}));
+
+        auto& scenery = const_cast<std::vector<game::NamedSceneObject>&>(offline->named_scene_objects());
+        const auto before_scenery = world.visual_generation();
+        scenery.emplace_back().actor.name = item.tag;
+        update();
+        CHECK(world.visual_surface_below(above));
+        CHECK(world.visual_generation() != before_scenery);
+        const auto with_scenery = world.visual_generation();
+        scenery.clear();
+        update();
+        CHECK_FALSE(world.visual_surface_below(above));
+        CHECK(world.visual_generation() != with_scenery);
+    }
+    SUBCASE("Simulating device loss skips the driver fault query") {
+        vk.simulate_device_lost();
+        CHECK_FALSE(vk.begin_frame_commands());
+        CHECK(vk.device_lost());
+        CHECK(vk.device_lost_reason() == "simulated by /debug_gpulost");
+    }
+}

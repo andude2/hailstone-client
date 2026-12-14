@@ -7,18 +7,23 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/eqg.h"
+#include "assets/ground_refine.h"
 #include "assets/mesh_tangents.h"
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
@@ -37,7 +42,8 @@
 #include "render/material_state.h"
 #include "render/shadow_chunks.h"
 #include "render/tree_impostor.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
+#include "render/scene_shader.h"
 #include "platform/process.h"
 
 namespace hailstone::render {
@@ -119,13 +125,100 @@ GpuInstance make_instance(const glm::mat4& m, const glm::vec4& tint) {
     return g;
 }
 
-// A placed plant's sway (zone.vert, lighting.glsl wind_offset): the higher a vertex stands above the plant's foot, the
-// further it bends, as the square of its height (a stiff trunk, supple tips), up to plant_sway's bend at full wind;
-// the vertices of its leaves (the masked parts) also flutter.
+// Some heightmaps place the same model at exactly the same transform more than once. Only suppress
+// equivalent static, opaque draws. Collision, picking, effects and placement indices keep every record.
+std::unordered_set<const assets::Placement*> duplicate_props(const assets::Zone& zone) {
+    using Prop = const assets::Placement*;
+    std::unordered_set<Prop> duplicates;
+    if (!zone.from_eqg || zone.terrain.empty() || !zone.terrain.front().heightmap_terrain) return duplicates;
+    auto hash = [](Prop p) {
+        auto h = std::hash<std::string>{}(p->actor);
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 3; ++r)
+                h = h * 31 + std::hash<float>{}(p->transform[c][r]);
+        return h;
+    };
+    auto equal = [](Prop a, Prop b) { return a->actor == b->actor && a->transform == b->transform; };
+    std::unordered_set<Prop, decltype(hash), decltype(equal)> seen(0, hash, equal);
+    seen.reserve(zone.placements.size());
+    for (const auto& p : zone.placements) {
+        if (!p.vertex_colors.empty() || seen.insert(&p).second) continue;
+        const auto it = zone.objects.find(p.actor);
+        if (it == zone.objects.end() || zone.draw_objects.contains(p.actor) || zone.object_animations.contains(p.actor))
+            continue;
+        const auto& mesh = it->second;
+        if (mesh.sway_heights || mesh.heightmap_terrain || mesh.parts.empty() || is_plant(p.actor, mesh)) continue;
+        const auto opaque = [&](const assets::MeshPart& part) {
+            if (part.material >= mesh.materials.size() || part.lod_near != 0 || part.lod_far != 0) return false;
+            const auto& m = mesh.materials[part.material];
+            return m.blend == assets::BlendMode::Opaque && m.eqg_shader == assets::EqgShader::None &&
+                   m.frames.size() == 1 && !m.animation && assets::flame_material_hue(m) == assets::FlameHue::None;
+        };
+        if (std::all_of(mesh.parts.begin(), mesh.parts.end(), opaque)) duplicates.insert(&p);
+    }
+    return duplicates;
+}
+
+// Each material of an instanced mesh has a separate draw and culling boxes. Keep small props in the zone's
+// merged batches. Require a saving of 128 KiB per model and 8 KiB per potential placement/part chunk, ignoring
+// any further savings in the shadow indices.
+bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
+                       std::span<const assets::Placement* const> placements) {
+    if (placements.size() < 4 || mesh.parts.empty() || mesh.heightmap_terrain || mesh.sway_heights) return false;
+    const std::uint64_t bytes = mesh.vertices.size() * sizeof(GpuVertex) + mesh.indices.size() * sizeof(std::uint32_t);
+    const auto cost = placements.size() * sizeof(GpuInstance);
+    const auto saved = bytes * (placements.size() - 1);
+    if (saved < cost + 128 * 1024 || (saved - cost) / placements.size() / mesh.parts.size() < 8192) return false;
+    if (is_plant(actor, mesh)) return false;
+    // A missing WLD normal becomes world up in the expanded path. Putting that fallback in the model
+    // would tilt it with the placement.
+    for (const auto& v : mesh.vertices) {
+        const float length2 = glm::dot(v.normal, v.normal);
+        if (!(length2 > 0.0f) || !std::isfinite(length2)) return false;
+    }
+    for (const auto& part : mesh.parts) {
+        if (part.material >= mesh.materials.size() || part.lod_near != 0 || part.lod_far != 0) return false;
+        const auto& m = mesh.materials[part.material];
+        if ((m.blend != assets::BlendMode::Opaque && m.blend != assets::BlendMode::Masked) ||
+            m.eqg_shader != assets::EqgShader::None || m.frames.size() != 1 || m.animation ||
+            assets::flame_material_hue(m) != assets::FlameHue::None) return false;
+    }
+    // A placement's colors replace the model's per vertex. Never substitute an average tint or move a plant's
+    // wind origin. Rotation and uniform positive scale preserve the mesh's local tangent frame.
+    const auto& colors = placements.front()->vertex_colors;
+    if (!colors.empty() && colors.size() != mesh.vertices.size()) return false;
+    for (const auto* p : placements) {
+        if (p->vertex_colors != colors) return false;
+        const glm::mat3 m(p->transform);
+        const float scale2 = glm::dot(m[0], m[0]);
+        if (!std::isfinite(scale2) || !(glm::determinant(m) > 1e-8f)) return false;
+        const float tolerance = scale2 * 1e-4f;
+        if (std::abs(glm::dot(m[1], m[1]) - scale2) > tolerance ||
+            std::abs(glm::dot(m[2], m[2]) - scale2) > tolerance ||
+            std::abs(glm::dot(m[0], m[1])) > tolerance || std::abs(glm::dot(m[0], m[2])) > tolerance ||
+            std::abs(glm::dot(m[1], m[2])) > tolerance) return false;
+    }
+    return true;
+}
+
+// The generator keeps the tile for flora and for packs. A replacement ColorMap can supply coverage of its
+// own, including a keyed variant or authored mips, so only skip the original at render preparation.
+bool empty_tile_overlay(const assets::Zone& zone, const assets::Material& m) {
+    if (m.eqg_shader != assets::EqgShader::TerrainTile || !m.effect.overlay || !m.effect.empty_overlay ||
+        m.frames.size() != 1) return false;
+    const auto& name = m.frames.front();
+    const auto file = zone.generated_files.find(name);
+    if (file == zone.generated_files.end()) return false;
+    const auto& pack = assets::texture_overrides();
+    if (pack.size() == 0) return true;
+    const auto hash = pack.has_hashed() ? assets::texture_content_hash(file->second) : 0;
+    return !pack.find(name, zone.name, hash, ".k") && !pack.find(name, zone.name, hash);
+}
+
 // Each vertex's tangent over the triangles of every list (assets/mesh_tangents.h).
-template <class Lists>
-void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
-    if (vertices.empty()) return;
+void set_tangents(std::span<GpuVertex> vertices, std::span<const std::span<const std::uint32_t>> lists,
+                  std::span<const std::uint8_t> selected = {}) {
+    if (vertices.empty() || !assets::mesh_tangents_enabled()) return;
     std::vector<glm::vec3> positions(vertices.size()), normals(vertices.size());
     std::vector<glm::vec2> uvs(vertices.size());
     for (std::size_t i = 0; i < vertices.size(); ++i) {
@@ -133,13 +226,14 @@ void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
         normals[i] = vertices[i].normal;
         uvs[i] = vertices[i].uv;
     }
-    std::vector<std::span<const std::uint32_t>> spans;
-    spans.reserve(lists.size());
-    for (const auto& [key, list] : lists) spans.emplace_back(list);
-    const auto tangents = assets::mesh_tangents(positions, normals, uvs, spans);
-    for (std::size_t i = 0; i < vertices.size(); ++i) vertices[i].tangent = assets::pack_tangent(tangents[i]);
+    const auto tangents = assets::mesh_tangents(positions, normals, uvs, lists, selected);
+    for (std::size_t i = 0; i < vertices.size(); ++i)
+        if (selected.empty() || selected[i]) vertices[i].tangent = assets::pack_tangent(tangents[i]);
 }
 
+// A placed plant's sway (zone.vert, lighting.glsl wind_offset): the higher a vertex stands above the plant's foot, the
+// further it bends, as the square of its height (a stiff trunk, supple tips), up to plant_sway's bend at full wind;
+// the vertices of its leaves (the masked parts) also flutter.
 void sway_plant(const assets::Mesh& mesh, const glm::mat4& transform, std::span<GpuVertex> out) {
     if (out.empty()) return;
     float low = out[0].position.z, high = low;
@@ -247,22 +341,11 @@ std::string effect_key(const assets::EffectParams& e) {
                     e.detail_scale.z, e.detail_scale.w})
         k += std::to_string(f) + ",";
     k += e.overlay ? "o" : "";
+    if (!e.coverage_map.empty()) k += "|coverage:" + e.coverage_map;
     k += "|" + e.normal_map + "|" + std::to_string(e.shininess) + "," + std::to_string(e.gloss) + "," +
          std::to_string(e.env_strength) + (e.specular ? "s" : "") + (e.reflective ? "r" : "") +
          (e.packed_normal ? "p" : "") + (e.glow ? "g" : "");
     return k;
-}
-
-std::vector<std::uint32_t> read_spirv(const std::filesystem::path& path) { return read_spirv_file(path); }
-
-VkShaderModule create_shader(VkDevice device, const std::filesystem::path& path) {
-    auto code = read_spirv(path);
-    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    info.codeSize = code.size() * 4;
-    info.pCode = code.data();
-    VkShaderModule module;
-    vk_check(vkCreateShaderModule(device, &info, nullptr, &module), "vkCreateShaderModule");
-    return module;
 }
 
 // Draw grouping key: one draw per distinct material look.
@@ -331,8 +414,10 @@ struct ZoneRenderer::Prepared {
         TextureUse use = TextureUse::Data;
     };
     std::vector<Image> images; // by texture slot; slot 0 plain white
-    std::size_t missing_textures = 0;
-    std::vector<std::byte> lights, grid_cells, grid_indices; // the light grid's three buffers
+    std::size_t pack_map_lookups = 0;
+    std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
+    std::vector<std::byte> lights; // the light grid's header and GPU lights
+    ParticleLampGrid particle_lamps;
     HorizonLand horizon;                                      // the land round the zone
     std::shared_ptr<const HorizonBuild> horizon_build;        // ZoneRenderer::horizon_build_
 };
@@ -340,8 +425,18 @@ struct ZoneRenderer::Prepared {
 void ZoneRenderer::PreparedDeleter::operator()(Prepared* p) const { delete p; }
 
 ZoneRenderer::PreparedCounts ZoneRenderer::prepared_counts(const Prepared& p) {
-    return {p.vertices.size(), p.indices.size(), p.instances.empty() ? 0 : p.instances.size() - 1, p.triangles,
-            p.draw_chunks};
+    PreparedCounts counts{p.vertices.size(), p.indices.size(), p.instances.empty() ? 0 : p.instances.size() - 1,
+                          p.triangles, p.draw_chunks, p.images.size(), p.pack_map_lookups, p.absent, p.undecodable,
+                          p.out_of_slots};
+    for (std::size_t i = 1; i < p.images.size(); ++i)
+        if (p.images[i].use == TextureUse::Data) ++counts.data_textures;
+    for (const auto& vertex : p.vertices)
+        if (vertex.tangent != 0) ++counts.tangents;
+    for (const auto& draw : p.draws) {
+        if (draw.liquid == Liquid::Water) ++counts.water_draws;
+        if (blended_ground(draw)) ++counts.blended_ground_draws;
+    }
+    return counts;
 }
 
 bool ZoneRenderer::prepared_blends_background(const Prepared& p) {
@@ -370,6 +465,16 @@ ZoneRenderer::PreparedLand ZoneRenderer::prepared_land(const Prepared& p) {
     return out;
 }
 
+std::size_t ZoneRenderer::prepared_cover_triangles(const Prepared& p) {
+    std::size_t total = p.solid.index_count / 3;
+    for (const auto& d : p.draws) {
+        if (!casts_instanced_cover(d)) continue;
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i)
+            total += std::size_t{d.index_count / 3} * p.chunks[i].instance_count;
+    }
+    return total;
+}
+
 std::size_t ZoneRenderer::prepared_bytes(const Prepared& p) {
     std::size_t n = p.vertices.size() * sizeof(GpuVertex) + p.indices.size() * sizeof(std::uint32_t) +
                     p.instances.size() * sizeof(GpuInstance);
@@ -394,6 +499,7 @@ void ZoneRenderer::upload(Prepared& p) {
         if (upload.staging_bytes() >= kStagingBudget) {
             upload.submit();
             vk_.release_finished_uploads(kStagingBudget);
+            vk_.check_device("ZoneRenderer texture upload");
         }
     }
     mark("textures staged", p.started);
@@ -405,12 +511,16 @@ void ZoneRenderer::upload(Prepared& p) {
                   textures_.size() - static_cast<std::size_t>(shared));
     }
     light_grid_buffers_[0] = upload.buffer(p.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    light_grid_buffers_[1] = upload.buffer(p.grid_cells, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    light_grid_buffers_[2] = upload.buffer(p.grid_indices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    particle_lamps_ = std::move(p.particle_lamps);
+    const auto& grid = particle_lamps_.grid;
+    light_grid_buffers_[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    light_grid_buffers_[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                           kStagingBudget);
+    vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
+    vk_.check_device("ZoneRenderer index upload");
     if (p.instances.empty()) p.instances.emplace_back();
     motions_ = std::move(p.motions);
     animations_ = std::move(p.animations);
@@ -432,13 +542,14 @@ void ZoneRenderer::upload(Prepared& p) {
             ai.usage = VMA_MEMORY_USAGE_AUTO;
             ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             VmaAllocationInfo info{};
-            vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &motion_slots_[i].buffer, &motion_slots_[i].allocation,
-                                     &info),
-                     "create the zone's motion buffer");
+            check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &motion_slots_[i].buffer,
+                                          &motion_slots_[i].allocation, &info),
+                          motion_slots_[i].buffer, "create the zone's motion buffer");
             motion_slots_[i].size = bi.size;
             motion_mapped_[i] = info.pMappedData;
             std::memcpy(motion_mapped_[i], rows.data(), bi.size);
-            vmaFlushAllocation(vk_.allocator(), motion_slots_[i].allocation, 0, bi.size);
+            vk_check(vmaFlushAllocation(vk_.allocator(), motion_slots_[i].allocation, 0, bi.size),
+                     "flush zone motion");
         }
     }
     upload.submit();
@@ -449,8 +560,11 @@ void ZoneRenderer::upload(Prepared& p) {
               p.indices.size() * sizeof(std::uint32_t) / (1024 * 1024), p.instances.size() - 1);
     draws_ = std::move(p.draws);
     water_draws_.clear();
-    for (const Draw& draw : draws_)
+    shadow_cutouts_.clear();
+    for (const Draw& draw : draws_) {
         if (draw.liquid == Liquid::Water) water_draws_.push_back(&draw);
+        if (draw.animated_cutout) shadow_cutouts_.push_back({draw.frame_delay_ms, draw.frame_slots.size()});
+    }
     opaque_blends_background_ = std::any_of(draws_.begin(), draws_.end(), blends_background);
     chunks_ = std::move(p.chunks);
     instance_origins_.clear();
@@ -460,7 +574,7 @@ void ZoneRenderer::upload(Prepared& p) {
     stats_.draws = draws_.size();
     stats_.textures = textures_.size();
     stats_.chunks = p.draw_chunks;
-    stats_.missing_textures = p.missing_textures;
+    stats_.missing_textures = p.absent + p.undecodable + p.out_of_slots;
 }
 
 std::uint32_t zone_texture_layout_count(std::uint32_t textures, std::uint32_t max_sampled_images) {
@@ -471,7 +585,9 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::f
                            const ZoneRenderOptions& options)
     : ZoneRenderer(vk, prepare(zone, options, vk.caps().max_sampled_images), shader_dir) {}
 
-ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir) : vk_(vk) {
+ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir)
+    : ZoneRenderer(vk) {
+    vk_.check_device("ZoneRenderer construction");
     static std::atomic<std::uint64_t> made{0};
     id_ = ++made;
     horizon_ = prepared->horizon;
@@ -487,16 +603,10 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
         return Ms(now - std::exchange(step, now)).count();
     };
     upload(*prepared);
+    vk_.check_device("ZoneRenderer geometry upload");
     prepared.reset();
     stats_.upload_ms = lap();
     create_descriptors();
-    // Shared textures moved into this client's own images when sharing stopped: the set takes the new views.
-    shared_listener_ = vk_.on_shared_textures_moved([this] {
-        bool changed = false;
-        for (auto& t : textures_)
-            if (refresh_shared_texture(t)) changed = true;
-        if (changed) write_texture_set();
-    });
     stats_.descriptors_ms = lap();
     create_pipelines(shader_dir);
     create_shadow_pipeline(shader_dir);
@@ -504,8 +614,9 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
     stats_.pipelines_ms = lap();
 }
 
+ZoneRenderer::ZoneRenderer(VkContext& vk) : vk_(vk) {}
+
 ZoneRenderer::~ZoneRenderer() {
-    vk_.remove_shared_textures_listener(shared_listener_);
     // Retired rather than destroyed after a wait for the device: its objects go once the frames that may still draw
     // it, and its uploads, are done (VkContext::retire).
     struct Objects {
@@ -519,7 +630,7 @@ ZoneRenderer::~ZoneRenderer() {
     } o{{shadow_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_},
         layout_,
         pool_,
-        {set_layout_, scene_layout_},
+        {set_layout_},
         {},
         sampler_,
         std::move(textures_)};
@@ -575,8 +686,7 @@ std::vector<std::vector<std::uint8_t>> classic_liquid_triangles(const assets::Zo
             const std::uint32_t v = mesh.indices[first + static_cast<std::uint32_t>(k)];
             if (v >= mesh.vertices.size()) return false;
             p[k] = mesh.vertices[v].position;
-            // Heightmap vertices carry z as trunc(height * 8) in a short (as prepare draws them).
-            if (mesh.heightmap_terrain) p[k].z = std::trunc(p[k].z * 8.0f) / 8.0f;
+            p[k].z = assets::drawn_height(mesh, p[k].z);
         }
         return true;
     };
@@ -755,6 +865,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         // instances' boxes are that far round their placement); 0 for a replacement model.
         float reach = 0.0f;
         bool land_trees = false; // the land's trees (Draw::land_trees)
+        bool static_prop = false;
+        bool replacement_cover = false;
     };
     std::vector<InstancedModel> models;
     std::unordered_map<const assets::Mesh*, std::uint32_t> model_numbers; // mesh -> its number in models + 1
@@ -776,6 +888,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     };
     std::unordered_map<std::string, AnimatedDefinition> animated_defs;
     std::size_t animated_placements = 0;
+    // Expanded meshes occupy disjoint vertex ranges in append order. Mark where a new mesh can start
+    // so nearby placements sharing an alpha material can still sort on opposite sides of another surface.
+    std::vector<std::uint32_t> alpha_bases;
     // `instanced`: an instanced model's number + 1, its mesh appended to model_vertices untransformed.
     auto append = [&](const assets::Mesh& mesh, const glm::mat4& transform, const std::vector<std::uint32_t>& colors,
                       bool region, bool plant, const std::vector<std::uint8_t>* liquid = nullptr,
@@ -793,8 +908,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             const auto& v = mesh.vertices[i];
             GpuVertex g;
             g.position = glm::vec3(transform * glm::vec4(v.position, 1.0f));
-            // Heightmap vertices carry z as trunc(height * 8) in a short.
-            if (mesh.heightmap_terrain) g.position.z = std::trunc(g.position.z * 8.0f) / 8.0f;
+            g.position.z = assets::drawn_height(mesh, g.position.z);
             glm::vec3 n = normal_matrix * v.normal;
             g.normal = glm::dot(n, n) > 0.0f ? glm::normalize(n) : glm::vec3(0, 0, 1);
             g.uv = v.uv;
@@ -832,9 +946,14 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             if (part.material >= mesh.materials.size()) continue;
             const auto& m = mesh.materials[part.material];
             if (m.blend == assets::BlendMode::Invisible || m.frames.empty()) continue;
-            if (!material_state(m).draw) continue; // no render effect: the original draws nothing
+            const auto state = material_state(m);
+            if (!state.draw) continue; // no render effect: the original draws nothing
+            if (region && empty_tile_overlay(zone, m)) continue;
+            if (!instanced && static_cast<Pass>(state.pass) == Pass::Blended &&
+                (alpha_bases.empty() || alpha_bases.back() != base)) alpha_bases.push_back(base);
             MaterialKey key{m.frames, m.frame_delay_ms, m.blend, m.two_sided, mesh.front_ccw, m.eqg_shader,
-                            region && options.multipass_lighting && has_mpl_triple(mesh, m), effect_key(m.effect)};
+                            region && options.multipass_lighting && has_mpl_triple(mesh, m),
+                            mode_of(m.eqg_shader) == kWater ? assets::eqg::water_material_key(m.effect) : effect_key(m.effect)};
             if (m.eqg_shader == assets::EqgShader::Water) key.liquid = static_cast<std::uint8_t>(Liquid::Water);
             key.flame = !region && assets::flame_material_hue(m) != assets::FlameHue::None;
             key.instanced = instanced;
@@ -845,8 +964,12 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                     std::lower_bound(bands.begin(), bands.end(), part.lod_near) - bands.begin(), 255));
                 key.lod.levels = static_cast<std::uint8_t>(std::min<std::size_t>(bands.size(), 255));
             }
-            // Classic regions' plain materials: each triangle by the regions around it (classic_liquid_triangles).
+            // Only the liquid class can change within a part. Keep the map entries for a run of that class.
+            // Map insertions leave them valid, and appending in place keeps blended triangles in source order.
             const bool classify = region && liquid != nullptr;
+            const auto default_liquid = key.liquid;
+            std::vector<std::uint32_t>* batch = nullptr;
+            HorizonUse* land_use = nullptr;
             for (std::uint32_t i = 0; i + 2 < part.index_count; i += 3) {
                 std::uint32_t t[3];
                 bool valid = true;
@@ -855,18 +978,25 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                     valid &= t[k] < mesh.vertices.size();
                 }
                 if (!valid) continue;
-                MaterialKey tri_key = key;
+                auto kind = default_liquid;
                 if (classify) {
                     const std::size_t at = (part.first_index + i) / 3;
                     if (at < liquid->size() && (*liquid)[at]) {
-                        tri_key.liquid = (*liquid)[at];
+                        kind = (*liquid)[at];
                         ++liquid_triangles;
                     }
                 }
-                if (region && (tri_key.liquid != 0 || m.blend == assets::BlendMode::Opaque)) {
+                if (!batch || kind != key.liquid) {
+                    key.liquid = kind;
+                    batch = &out_by_material[key];
+                    looks.try_emplace(key, m);
+                    land_use = region && (kind != 0 || m.blend == assets::BlendMode::Opaque)
+                                   ? &horizon_uses[key] : nullptr;
+                }
+                if (land_use) {
                     const GpuVertex &va = vertices[base + t[0]], &vb = vertices[base + t[1]], &vc = vertices[base + t[2]];
-                    horizon_triangles.push_back({va.position, vb.position, vc.position, tri_key.liquid != 0});
-                    HorizonUse& use = horizon_uses[tri_key];
+                    horizon_triangles.push_back({va.position, vb.position, vc.position, kind != 0});
+                    HorizonUse& use = *land_use;
                     const glm::vec3 n = glm::cross(vb.position - va.position, vc.position - va.position);
                     const float twice = glm::length(n);
                     const glm::vec2 mid = (glm::vec2(va.position) + glm::vec2(vb.position) + glm::vec2(vc.position)) / 3.0f;
@@ -879,7 +1009,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                         const glm::vec2 du = vb.uv - va.uv, dv = vc.uv - va.uv;
                         use.uv_area += 0.5f * std::abs(du.x * dv.y - du.y * dv.x);
                         use.area += 0.5f * twice;
-                        if (tri_key.liquid != 0) {
+                        if (kind != 0) {
                             ++use.liquid;
                             use.up += n.z > 0.0f ? 0.5f * twice : -0.5f * twice;
                             if (use.colors.size() < 4096)
@@ -895,9 +1025,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                         }
                     }
                 }
-                auto& tris_out = out_by_material[tri_key];
-                looks.try_emplace(tri_key, m);
-                for (std::uint32_t k : t) tris_out.push_back(base + k);
+                for (std::uint32_t k : t) batch->push_back(base + k);
             }
         }
         if (region && options.details) append_details(mesh, base);
@@ -925,10 +1053,28 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             if (source[t] < terrain_liquid[mi].size()) liquid[t] = terrain_liquid[mi][source[t]];
         append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid);
     }
+    const auto duplicates = duplicate_props(zone);
+    if (!duplicates.empty()) log::info("zone renderer: skipped {} duplicate static prop placements", duplicates.size());
+    std::map<std::string, std::vector<const assets::Placement*>> shared_props;
+    if (options.instance_static_props) {
+        for (const auto& p : zone.placements)
+            if (!duplicates.contains(&p)) shared_props[p.actor].push_back(&p);
+        for (auto it = shared_props.begin(); it != shared_props.end();) {
+            if (cancelled()) return nullptr;
+            const auto& actor = it->first;
+            const auto mesh = zone.objects.find(actor);
+            if (mesh == zone.objects.end() || zone.draw_objects.contains(actor) || zone.object_animations.contains(actor) ||
+                !share_static_prop(actor, mesh->second, it->second))
+                it = shared_props.erase(it);
+            else
+                ++it;
+        }
+    }
     std::size_t missing_objects = 0, replaced_objects = 0;
     for (std::size_t pi = 0; pi < zone.placements.size(); ++pi) {
         if (pi % 256 == 0 && cancelled()) return nullptr;
         const auto& p = zone.placements[pi];
+        if (duplicates.contains(&p) || shared_props.contains(p.actor)) continue;
         auto it = zone.objects.find(p.actor);
         if (it == zone.objects.end()) { ++missing_objects; continue; }
         // A replacement model (assets/model_overrides.h): the placement's baked light is one colour per vertex of the
@@ -947,8 +1093,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             if (fresh) {
                 models.emplace_back();
                 number->second = static_cast<std::uint32_t>(models.size());
-                append(r->second, glm::mat4(1.0f), kNoColors, false, is_plant(p.actor, r->second), nullptr,
-                       number->second);
+                const bool plant = is_plant(p.actor, r->second);
+                models.back().replacement_cover = !plant && !r->second.sway_heights;
+                append(r->second, glm::mat4(1.0f), kNoColors, false, plant, nullptr, number->second);
             }
             InstancedModel& model = models[number->second - 1];
             model.instances.push_back(make_instance(p.transform, tint));
@@ -1424,7 +1571,11 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         prep.horizon = horizon_land(horizon_triangles, horizon_seed(zone.name));
         // A zone floating in the sky has open sky under it: no land round it (and so no fog past its edge).
         if (horizon_open_below(zone.name)) prep.horizon.valid = false;
-        HorizonField field = horizon_field(horizon_triangles, prep.horizon);
+        // Heightmap tiles can give a valid extent without any plain material for the distant ground.
+        // Keep the measurement, but build and cache hills only when the renderer can draw them.
+        const LandPick pick = pick_land();
+        HorizonField field = pick.ground ? horizon_field(horizon_triangles, prep.horizon) : HorizonField{};
+        HorizonMesh land;
         // Its hills worn (render::horizon_terrain): read back from the cache when worn from the same ground before.
         if (field.valid()) {
             const auto started = std::chrono::steady_clock::now();
@@ -1447,9 +1598,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                       cached ? "from the cache" : "worn",
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
             if (terrain->valid()) field.terrain = std::make_shared<const HorizonTerrain>(std::move(*terrain));
+            land = horizon_mesh(field);
         }
-        const HorizonMesh land = horizon_mesh(field);
-        const LandPick pick = pick_land();
         std::size_t land_triangles = 0;
         if (pick.ground && !land.empty()) {
             const std::uint32_t land_color = median_color(horizon_uses.at(*pick.ground).colors);
@@ -1486,7 +1636,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                 land_triangles += add_land(water_key, looks.at(*pick.water), water, land, land.water);
             }
             if (options.land_trees) add_land_trees(field, land);
-            build->lawn = horizon_lawn_ground(field, land);
+            if (build->ground.valid())
+                build->lawn = {horizon_lawn_ground(field, land), build->ground.frames.front(), build->ground.density};
             build->field = std::move(field);
             prep.horizon_build = std::move(build);
         }
@@ -1506,8 +1657,49 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
 
     // The mesh tangents (assets/mesh_tangents.h): the zone's own geometry's in the world, welded across its meshes; the
     // instanced models' in their own space (zone.vert turns them with the placement).
+    // Pack maps resolve during texture decoding below, so an active pack keeps the full path. Otherwise only
+    // vertices used by a native normal map need a tangent, even in a zone with millions of other corners.
+    const auto& pack = assets::texture_overrides();
+    const bool pack_maps = options.material_maps && pack.material_maps() && pack.size() != 0;
+    const auto add_tangents = [&](std::span<GpuVertex> verts, const auto& lists) {
+        if (verts.empty() || !assets::mesh_tangents_enabled()) return;
+        std::vector<std::span<const std::uint32_t>> spans;
+        spans.reserve(lists.size());
+        std::vector<std::uint8_t> selected;
+        for (const auto& [key, list] : lists) {
+            spans.emplace_back(list);
+            if (pack_maps || looks.at(key).effect.normal_map.empty()) continue;
+            if (selected.empty()) selected.resize(verts.size());
+            for (const auto index : list)
+                if (index < selected.size()) selected[index] = 1;
+        }
+        if (pack_maps || !selected.empty()) set_tangents(verts, spans, selected);
+    };
     add_tangents(vertices, by_material);
     add_tangents(model_vertices, model_by_material);
+    // Make tangents in each prop's own space. Welding unrelated models at their local origins mixes their UVs.
+    std::size_t shared_placements = 0;
+    for (const auto& [actor, placements] : shared_props) {
+        if (cancelled()) return nullptr;
+        const auto& mesh = zone.objects.at(actor);
+        auto& model = models.emplace_back();
+        model.static_prop = true;
+        const auto start = model_vertices.size();
+        append(mesh, glm::mat4(1.0f), placements.front()->vertex_colors, false, false, nullptr,
+               static_cast<std::uint32_t>(models.size()));
+        if (pack_maps || std::any_of(mesh.materials.begin(), mesh.materials.end(),
+                                     [](const auto& mat) { return !mat.effect.normal_map.empty(); })) {
+            const std::span<const std::uint32_t> lists[] = {mesh.indices};
+            set_tangents(std::span(model_vertices).subspan(start), lists);
+        }
+        for (const auto* p : placements) {
+            model.instances.push_back(make_instance(p->transform, glm::vec4(1.0f)));
+            model.transforms.push_back(p->transform);
+        }
+        shared_placements += placements.size();
+    }
+    if (shared_placements)
+        log::info("zone renderer: {} placements share {} static models", shared_placements, shared_props.size());
 
     // The instanced models join the geometry: their meshes' vertices and triangles at the end, their placements in the
     // instance buffer after the identity, each model's together and by 128-unit cell (so that the neighbouring ones in
@@ -1553,32 +1745,71 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     }
     auto keep_image = [&](assets::Image image, TextureUse use) { prep.images.push_back({std::move(image), use}); };
     std::unordered_map<std::string, std::uint32_t> slots; // name + masked, data and reads-alpha flags -> slot
-    auto slot_for = [&](const std::string& name, bool masked, TextureUse use = TextureUse::Color,
-                        bool reads_alpha = false) -> std::uint32_t {
+    std::unordered_map<std::string, assets::TextureMapSource> map_sources;
+    auto unavailable = [&](const std::string& name) {
+        if (++prep.out_of_slots == 1)
+            log::warn("zone texture {}: no free texture slots ({} used)", name, prep.images.size());
+    };
+    // The same heightmap image can occur on hundreds of tiles under different names. Index the decoded level
+    // zero after border handling and pack overrides. Its bytes belong to the image's mip vector, which keeps
+    // its allocation when prep.images grows. Compare the rest of the image too before sharing a slot.
+    std::unordered_multimap<std::string_view, std::uint32_t> tile_slots;
+    auto tile_slot = [&](const assets::Image& image, TextureUse use, std::uint32_t next) {
+        if (image.mips.empty() || image.mips.front().empty()) return next;
+        const auto& pixels = image.mips.front();
+        const std::string_view level(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+        const auto range = tile_slots.equal_range(level);
+        for (auto it = range.first; it != range.second; ++it) {
+            const auto& other = prep.images[it->second];
+            if (other.use == use && other.image.format == image.format && other.image.width == image.width &&
+                other.image.height == image.height && other.image.mips == image.mips) return it->second;
+        }
+        if (next < max_images) tile_slots.emplace(level, next);
+        return next;
+    };
+    auto slot_for = [&](const assets::Material& material, const std::string& name, bool masked, TextureUse use = TextureUse::Color,
+                        bool reads_alpha = false, bool wave = false) -> std::uint32_t {
         if (name.empty()) return 0;
-        std::string key = name + (masked ? "#m" : "") + (use == TextureUse::Data ? "#d" : "") + (reads_alpha ? "#a" : "");
+        std::string key = name + (masked ? "#m" : "") + (use == TextureUse::Data ? "#d" : "") +
+                          (reads_alpha ? "#a" : "") + (wave ? "#w" : "");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
-        if (auto g = generated_textures.find(name); g != generated_textures.end()) {
-            if (prep.images.size() < max_images) {
-                slot = static_cast<std::uint32_t>(prep.images.size());
-                keep_image(g->second, use);
-            }
-            slots.emplace(std::move(key), slot);
-            return slot;
-        }
-        auto data = zone.read_file(name);
-        std::string error;
-        std::optional<assets::Image> image;
-        image = assets::decode_game_texture(
-            name, data, {.palette_index0_transparent = masked, .wld_bmp_rows = true, .reads_alpha = reads_alpha}, &error,
-            zone.name);
-        if (image && prep.images.size() < max_images) {
+        const bool tile = name.starts_with("__terrain_") && zone.generated_files.contains(name);
+        if (prep.images.size() >= max_images && (!tile || generated_textures.contains(name))) {
+            unavailable(name);
+        } else if (auto g = generated_textures.find(name); g != generated_textures.end()) {
             slot = static_cast<std::uint32_t>(prep.images.size());
-            keep_image(std::move(*image), use);
+            keep_image(g->second, use);
         } else {
-            ++prep.missing_textures;
-            log::warn("zone texture {}: {}", name, data ? error : "not found");
+            auto data = zone.read_file(name);
+            std::string error;
+            auto image = assets::decode_game_texture(
+                name, data, {.palette_index0_transparent = masked, .wld_bmp_rows = true, .reads_alpha = reads_alpha},
+                &error, zone.name, pack_maps ? &map_sources[name] : nullptr);
+            if (image) {
+                // A single compressed normal needs expanding for the upload's linear UNORM blit.
+                if (wave && image->mips.size() == 1 && image->format != assets::PixelFormat::RGBA8)
+                    *image = assets::to_rgba8(*image);
+                const auto next = static_cast<std::uint32_t>(prep.images.size());
+                slot = tile ? tile_slot(*image, use, next) : next;
+                if (slot == next) {
+                    if (next < max_images) {
+                        keep_image(std::move(*image), use);
+                    } else {
+                        unavailable(name);
+                        slot = 0;
+                    }
+                }
+            } else if (data) {
+                ++prep.undecodable;
+                log::warn("{}: zone texture {}: decode failed ({}, material {})", zone.name, name, error, material.name);
+            } else {
+                ++prep.absent;
+                const char* role = name == "grid_standard.dds" ? "editor placeholder"
+                                 : use == TextureUse::Data ? "surface map" : "texture";
+                log::warn("{}: zone {} {}: not found (material {}, sources {})", zone.name, role, name, material.name,
+                          zone.from_eqg ? "EQG, loose files, Resources/WaterSwap" : "zone files and archives");
+            }
         }
         slots.emplace(std::move(key), slot);
         return slot;
@@ -1589,10 +1820,17 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         std::string key = name + (map == assets::TextureMap::Normal ? "#n" : map == assets::TextureMap::Height ? "#h" : "#r");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
-        auto image = assets::decode_texture_map(name, zone.read_file(name), map, true, zone.name);
-        if (image && prep.images.size() < max_images && prep.images.size() <= 0xffff) {
-            slot = static_cast<std::uint32_t>(prep.images.size());
-            keep_image(std::move(*image), TextureUse::Data);
+        // The diffuse upload read this file already. Generated impostors have no pack source.
+        if (const auto source = map_sources.find(name); source != map_sources.end()) {
+            ++prep.pack_map_lookups;
+            if (auto image = assets::decode_texture_map_from_source(name, source->second, map, true, zone.name)) {
+                if (prep.images.size() < max_images && prep.images.size() <= 0xffff) {
+                    slot = static_cast<std::uint32_t>(prep.images.size());
+                    keep_image(std::move(*image), TextureUse::Data);
+                } else {
+                    unavailable(name);
+                }
+            }
         }
         slots.emplace(std::move(key), slot);
         return slot;
@@ -1630,24 +1868,50 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         d.land_trees = key.instanced != 0 && models[key.instanced - 1].land_trees;
         d.land_splat = key.land_splat;
         MaterialState st = material_state(look);
-        for (const auto& name : key.frames) d.frame_slots.push_back(slot_for(name, st.masked_texture, TextureUse::Color, !st.alpha_unused()));
-        const auto& e = look.effect;
-        for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i)
-            d.extra_slots[i] = slot_for(e.textures[i], false);
         d.mode = mode_of(look.eqg_shader);
-        if (d.mode == kClassic && !key.frames.empty() && options.material_maps)
-            d.maps = map_slot_for(key.frames.front(), assets::TextureMap::Normal) |
-                     map_slot_for(key.frames.front(), assets::TextureMap::Roughness) << 16;
+        const auto& e = look.effect;
+        // RegionWater and RegionLavaH both scroll a normal. Keep authored mip chains intact.
+        const bool waves = d.mode == kWater && !e.textures.empty() && !e.textures.front().empty();
+        if (waves) d.extra_slots[0] = slot_for(look, e.textures.front(), false, TextureUse::Data, false, true);
+        for (const auto& name : key.frames) {
+            // A missing diffuse is represented by the normal's name. Reuse its actual slot so zone.frag
+            // never mistakes a second upload of the wave directions for a separate color texture.
+            const auto slot = waves && name == e.textures.front()
+                                  ? d.extra_slots[0]
+                                  : slot_for(look, name, st.masked_texture, TextureUse::Color, !st.alpha_unused());
+            d.frame_slots.push_back(waves && !slot ? d.extra_slots[0] : slot);
+        }
+        for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i) {
+            // The wave normal is already bound. Only a noswap cube is used, via env_slot_for below.
+            if (i < 2 && d.mode == kWater) continue;
+            // Terrain blend weights are linear data. Color mip generation would brighten intermediate weights.
+            if (i == 0 && look.eqg_shader == assets::EqgShader::TerrainTile) {
+                if (e.detail_scale.w >= 2.0f) d.extra_slots[i] = slot_for(look, e.textures[i], false, TextureUse::Data);
+                continue;
+            }
+            d.extra_slots[i] = slot_for(look, e.textures[i], false);
+        }
         d.slide = e.slide;
         if (d.mode == kClassic) {
             // The surface maps of the opaque, Alpha and Chroma classes (the modern lighting's): the normal map in
             // slot 1, filtered as data.
             const bool normal_map = !e.normal_map.empty();
-            if (normal_map) d.extra_slots[0] = slot_for(e.normal_map, false, TextureUse::Data);
+            if (normal_map) d.extra_slots[0] = slot_for(look, e.normal_map, false, TextureUse::Data);
             d.surface |= zone_surface::eqg_surface_flags(e, normal_map && d.extra_slots[0] != 0);
             d.extra = {e.shininess, e.gloss, e.env_strength, 0.0f};
+            if (!key.land_splat && !e.coverage_map.empty()) {
+                // As on actors, coverage modulates RGB only. Slot 4 and params.z are free on the classic path.
+                d.extra_slots[3] = slot_for(look, e.coverage_map, false);
+                if (d.extra_slots[3]) {
+                    d.surface |= zone_surface::kMplCoverage;
+                    d.param_z = std::clamp(e.coverage_scale, 0.0f, 65536.0f);
+                }
+            }
             // A material's own normal map and highlight win over a texture pack's.
-            if ((d.surface & (kNormalMap | kSpecular)) != 0u) d.maps = 0;
+            if (pack_maps && !key.frames.empty() && (d.surface & (kNormalMap | kSpecular)) == 0u) {
+                d.maps = map_slot_for(key.frames.front(), assets::TextureMap::Normal);
+                d.maps |= map_slot_for(key.frames.front(), assets::TextureMap::Roughness) << 16;
+            }
             // A pack's height map: the relief (zone.frag), on opaque surfaces only. It moves the texture coordinates,
             // and the depth pre-pass's alpha test (zone_depth.frag) reads the unmoved ones.
             if (d.maps != 0u && st.alpha_unused()) d.height_slot = map_slot_for(key.frames.front(), assets::TextureMap::Height);
@@ -1682,8 +1946,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         d.flame = key.flame;
         d.distant = key.distant;
         if (d.land_splat) {
-            d.extra_slots[0] = slot_for(splat_rock, false);
-            d.extra_slots[1] = slot_for(splat_sand, false);
+            d.extra_slots[0] = slot_for(look, splat_rock, false);
+            d.extra_slots[1] = slot_for(look, splat_sand, false);
             // zone.frag: the rock's texture scale (its repeats a unit), half the zone's own: at the zone's scale its
             // pattern repeated every square or two down the land's long slopes, as stripes.
             d.param_z = splat_rock_density * kLandRockScale;
@@ -1693,6 +1957,13 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         d.opacity = st.opacity;
         d.fog = st.fog;
         d.lit = st.lit;
+        if (d.pass == Pass::Opaque && !d.flame && !d.distant && !d.land_trees && d.alpha_ref > 0.0f &&
+            d.frame_delay_ms && d.frame_slots.size() > 1) {
+            const auto first = d.frame_slots.front();
+            d.animated_cutout = std::any_of(d.frame_slots.begin() + 1, d.frame_slots.end(), [&](auto slot) {
+                return slot != first && !same_shadow_alpha(prep.images[first].image, prep.images[slot].image);
+            });
+        }
         indices.insert(indices.end(), list.begin(), list.end());
         prep.draws.push_back(std::move(d));
     }
@@ -1701,17 +1972,16 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     // opaque draw's triangles, whose order shows nowhere (the depth test settles what is in front), are sorted by the
     // 128-unit cell of their centre, one chunk a cell. A blended or additive draw keeps its triangles' order (a
     // blended one shows it where its triangles cross), so its chunks are runs of neighbouring triangles: a new one
-    // starts when the next triangle would stretch the run's box past a cell's size across. A placement appends its
-    // triangles together, so a run is mostly one object or a stretch of the zone's own surface. Each vertex counts
-    // with the room its sway can take it (sway_reach).
+    // starts when the next triangle would stretch the run's box past a cell's size across. Ordinary alpha runs
+    // also stop between placements. Each vertex counts with the room its sway can take it (sway_reach).
     constexpr float kChunk = 128.0f;
     std::vector<std::int64_t> chunk_cells; // an opaque draw's chunks' cells, by chunk
     for (std::uint32_t di = 0; di < prep.draws.size(); ++di) {
         Draw& d = prep.draws[di];
         const std::uint32_t count = d.index_count / 3;
         if (d.instanced) {
-            // An instanced model's draw: a chunk for each placement, all its triangles, its box the mesh's moved by
-            // the placement's transform.
+            // Each placement starts with the model's box in the placement's transform. Nearby static copies
+            // can share a chunk below.
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
             bool sways = false;
             for (std::uint32_t i = 0; i < d.index_count; ++i) {
@@ -1722,8 +1992,10 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                 hi = glm::max(hi, v.position + r);
             }
             const InstancedModel& model = models[d.instanced - 1];
+            d.cover_prop = model.static_prop || (model.replacement_cover && !sways);
             // An animated part: anywhere its animation takes it (a cube round its object's origin).
             if (model.reach > 0.0f) {
+                d.moving = true;
                 lo = glm::vec3(-model.reach);
                 hi = glm::vec3(model.reach);
             }
@@ -1744,11 +2016,23 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                     c.box_min = glm::min(c.box_min, w);
                     c.box_max = glm::max(c.box_max, w);
                 }
-                prep.chunks.push_back(c);
-                chunk_cells.push_back(0);
                 prep.triangles += count;
                 d.box_min = i == 0 ? c.box_min : glm::min(d.box_min, c.box_min);
                 d.box_max = i == 0 ? c.box_max : glm::max(d.box_max, c.box_max);
+                // Instances are contiguous in spatial order. Coalesce only static props, which have neither
+                // per-instance LOD selection nor moving bounds, and keep their combined box within a cell's span.
+                if (model.static_prop && i != 0) {
+                    auto& last = prep.chunks.back();
+                    const auto low = glm::min(last.box_min, c.box_min), high = glm::max(last.box_max, c.box_max);
+                    if (glm::all(glm::lessThanEqual(high - low, glm::vec3(kChunk)))) {
+                        last.box_min = low;
+                        last.box_max = high;
+                        ++last.instance_count;
+                        continue;
+                    }
+                }
+                prep.chunks.push_back(c);
+                chunk_cells.push_back(0);
             }
             d.chunk_count = static_cast<std::uint32_t>(prep.chunks.size()) - d.first_chunk;
             continue;
@@ -1779,6 +2063,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             }
         }
         d.first_chunk = static_cast<std::uint32_t>(prep.chunks.size());
+        const bool separate = sort_alpha(d);
+        std::uint32_t next_base = 0;
         for (std::uint32_t t = 0; t < count; ++t) {
             const std::uint32_t* idx = &indices[d.first_index + t * 3];
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
@@ -1791,6 +2077,11 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                 hi = glm::max(hi, v.position + r);
             }
             bool fresh = t == 0;
+            if (separate && idx[0] >= next_base) {
+                fresh = true;
+                const auto next = std::upper_bound(alpha_bases.begin(), alpha_bases.end(), idx[0]);
+                next_base = next == alpha_bases.end() ? std::numeric_limits<std::uint32_t>::max() : *next;
+            }
             if (!fresh && sorted) fresh = keys[t] != keys[t - 1];
             if (!fresh && !sorted) {
                 const Chunk& c = prep.chunks.back();
@@ -1853,36 +2144,64 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     if (std::size_t replaced = assets::texture_overrides().applied() - replaced_before)
         log::info("zone renderer: {} textures replaced from {}", replaced, assets::texture_overrides().folder().string());
 
-    // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
-    // their light numbers. Each buffer holds at least one element, for a zone without lights.
-    {
-        LightGrid grid = build_light_grid(zone.lights);
-        const std::vector<float> keys =
-            options.light_shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
-        struct Header { glm::vec4 grid; glm::uvec4 dims; };
-        std::vector<std::byte>& lights = prep.lights;
-        lights.resize(sizeof(Header));
-        Header h{glm::vec4(grid.origin, 1.0f / grid.cell, 0.0f),
-                 glm::uvec4(grid.width, grid.height, static_cast<std::uint32_t>(zone.lights.size()), 0u)};
-        std::memcpy(lights.data(), &h, sizeof(h));
-        for (std::size_t i = 0; i < zone.lights.size(); ++i) {
-            const auto& l = zone.lights[i];
-            GpuPointLight g{glm::vec4(l.position, l.radius), glm::vec4(l.color, keys[i])};
-            const auto* b = reinterpret_cast<const std::byte*>(&g);
-            lights.insert(lights.end(), b, b + sizeof(g));
-        }
-        if (grid.cells.empty()) grid.cells.emplace_back(0u, 0u);
-        if (grid.indices.empty()) grid.indices.push_back(0u);
-        auto cells = std::as_bytes(std::span(grid.cells));
-        prep.grid_cells.assign(cells.begin(), cells.end());
-        auto numbers = std::as_bytes(std::span(grid.indices));
-        prep.grid_indices.assign(numbers.begin(), numbers.end());
-        if (grid.width) log::info("zone renderer: {} lights in a {}x{} grid of {:.0f}-unit cells", zone.lights.size(),
-                                  grid.width, grid.height, grid.cell);
-    }
+    prepare_light_grid(prep, zone, options.light_shadow_keys);
     prep.indices = std::move(indices);
+    if (prep.absent || prep.undecodable || prep.out_of_slots)
+        log::info("zone textures: {} absent, {} decode failures, {} out of slots",
+                  prep.absent, prep.undecodable, prep.out_of_slots);
     mark("prepared", prep.started);
     return prepared;
+}
+
+void ZoneRenderer::prepare_light_grid(Prepared& prep, const assets::Zone& zone, bool shadow_keys) {
+    // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
+    // their light numbers. Each buffer holds at least one element, for a zone without lights.
+    auto& grid = prep.particle_lamps.grid;
+    grid = build_light_grid(zone.lights);
+    prep.particle_lamps.lights = zone.lights;
+    const std::vector<float> keys =
+        shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
+    struct Header { glm::vec4 grid; glm::uvec4 dims; };
+    std::vector<std::byte>& lights = prep.lights;
+    lights.resize(sizeof(Header));
+    Header h{glm::vec4(grid.origin, 1.0f / grid.cell, 0.0f),
+             glm::uvec4(grid.width, grid.height, static_cast<std::uint32_t>(zone.lights.size()), 0u)};
+    std::memcpy(lights.data(), &h, sizeof(h));
+    for (std::size_t i = 0; i < zone.lights.size(); ++i) {
+        const auto& l = zone.lights[i];
+        GpuPointLight g{glm::vec4(l.position, l.radius), glm::vec4(l.color, keys[i])};
+        const auto* b = reinterpret_cast<const std::byte*>(&g);
+        lights.insert(lights.end(), b, b + sizeof(g));
+    }
+    if (grid.cells.empty()) grid.cells.emplace_back(0u, 0u);
+    if (grid.indices.empty()) grid.indices.push_back(0u);
+    if (grid.width) log::info("zone renderer: {} lights in a {}x{} grid of {:.0f}-unit cells", zone.lights.size(),
+                              grid.width, grid.height, grid.cell);
+}
+
+void ZoneRenderer::refresh_light_grid(const assets::Zone& zone) {
+    Prepared data;
+    prepare_light_grid(data, zone, true);
+    std::array<Buffer, 3> next{};
+    try {
+        UploadBatch upload(vk_);
+        next[0] = upload.buffer(data.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        const auto& grid = data.particle_lamps.grid;
+        next[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        next[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        upload.submit();
+    } catch (...) {
+        for (auto& buffer : next) buffer.destroy(vk_.allocator());
+        throw;
+    }
+    // The old bindings remain valid until every outstanding draw using them completes.
+    vk_.retire([old = light_grid_buffers_, allocator = vk_.allocator()]() mutable {
+        for (auto& buffer : old) buffer.destroy(allocator);
+    });
+    light_grid_buffers_ = next;
+    particle_lamps_ = std::move(data.particle_lamps);
+    light_grid_dirty_.fill(true);
+    vk_.check_device("refresh fire lights");
 }
 
 bool multipass_lighting_setting(std::string_view v) {
@@ -1921,7 +2240,7 @@ void ZoneRenderer::create_descriptors() {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = std::min(8.0f, vk_.caps().max_anisotropy);
     }
-    vk_check(vkCreateSampler(d, &si, nullptr, &sampler_), "vkCreateSampler");
+    check_created(vkCreateSampler(d, &si, nullptr, &sampler_), sampler_, "vkCreateSampler");
 
     auto count = static_cast<std::uint32_t>(textures_.size());
     VkDescriptorSetLayoutBinding binding{};
@@ -1941,19 +2260,9 @@ void ZoneRenderer::create_descriptors() {
     li.flags = vk_.texture_array_layout_flags();
     li.bindingCount = 1;
     li.pBindings = &binding;
-    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
+    check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout");
 
-    // Set 1: the scene lighting constants, one uniform buffer per frame in flight; the light grid's three buffers.
-    // Binding 4: the animated objects' motions now and a frame ago (zone.vert, the shadow shaders; animate_instances).
-    VkDescriptorSetLayoutBinding ub[5]{};
-    ub[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    for (std::uint32_t i = 1; i < 4; ++i)
-        ub[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    ub[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sli.bindingCount = 5;
-    sli.pBindings = ub;
-    vk_check(vkCreateDescriptorSetLayout(d, &sli, nullptr, &scene_layout_), "vkCreateDescriptorSetLayout (scene)");
+    const auto scene_layout = vk_.zone_scene_layout();
     for (std::size_t i = 0; i < scene_buffers_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = sizeof(SceneUniforms);
@@ -1962,9 +2271,9 @@ void ZoneRenderer::create_descriptors() {
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &scene_buffers_[i].buffer, &scene_buffers_[i].allocation,
-                                 &out),
-                 "create scene uniform buffer");
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &scene_buffers_[i].buffer,
+                                      &scene_buffers_[i].allocation, &out),
+                      scene_buffers_[i].buffer, "create scene uniform buffer");
         scene_buffers_[i].size = bi.size;
         scene_mapped_[i] = out.pMappedData;
     }
@@ -1978,7 +2287,7 @@ void ZoneRenderer::create_descriptors() {
     pi.maxSets = 1 + VkContext::kFramesInFlight;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), "vkCreateDescriptorPool");
+    check_created(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), pool_, "vkCreateDescriptorPool");
 
     VkDescriptorSetVariableDescriptorCountAllocateInfo vc{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO};
@@ -1997,7 +2306,7 @@ void ZoneRenderer::create_descriptors() {
         VkDescriptorSetAllocateInfo sai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sai.descriptorPool = pool_;
         sai.descriptorSetCount = 1;
-        sai.pSetLayouts = &scene_layout_;
+        sai.pSetLayouts = &scene_layout;
         vk_check(vkAllocateDescriptorSets(d, &sai, &scene_sets_[i]), "vkAllocateDescriptorSets (scene)");
         VkDescriptorBufferInfo bi[5] = {{scene_buffers_[i].buffer, 0, sizeof(SceneUniforms)}};
         for (std::uint32_t b = 0; b < 3; ++b) bi[b + 1] = {light_grid_buffers_[b].buffer, 0, VK_WHOLE_SIZE};
@@ -2038,15 +2347,15 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
     VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    VkDescriptorSetLayout set_layouts[3] = {set_layout_, scene_layout_, vk_.shadow_set_layout()};
+    VkDescriptorSetLayout set_layouts[3] = {set_layout_, vk_.zone_scene_layout(), vk_.shadow_set_layout()};
     li.setLayoutCount = 3;
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout");
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &layout_), layout_, "vkCreatePipelineLayout");
 
-    VkShaderModule vs = create_shader(d, shader_dir / "zone.vert.spv");
-    VkShaderModule fs = create_shader(d, shader_dir / "zone.frag.spv");
+    PipelineShader vs(d, scene_shader(vk_, shader_dir, "zone.vert.spv"));
+    PipelineShader fs(d, scene_shader(vk_, shader_dir, "zone.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -2155,7 +2464,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
 
         info.pDepthStencilState = &dss;
         info.pColorBlendState = &cb;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipelines_[pass]),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "zone"),
                  "vkCreateGraphicsPipelines");
     }
 
@@ -2180,14 +2489,13 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pDepthStencilState = &dss;
         info.pColorBlendState = &cb;
 
-        VkShaderModule dfs = create_shader(d, depth_shader);
+        PipelineShader dfs(d, depth_shader);
         stages[1].module = dfs;
         ba.colorWriteMask = 0;
         dss.depthWriteEnable = VK_TRUE;
         dss.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &depth_pipeline_),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &depth_pipeline_, "zone depth"),
                  "vkCreateGraphicsPipelines (depth)");
-        vkDestroyShaderModule(d, dfs, nullptr);
 
         // The colour pass over it: the depth is already the nearest, so test equal and write none.
         stages[1].module = fs;
@@ -2196,11 +2504,9 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         cb = blends.info();
         dss.depthWriteEnable = VK_FALSE;
         dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &opaque_equal_pipeline_),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_equal_pipeline_, "zone opaque"),
                  "vkCreateGraphicsPipelines (equal)");
     }
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 template <class Keep, class First>
@@ -2241,7 +2547,7 @@ void ZoneRenderer::draw_chunks(VkCommandBuffer cmd, const Draw& d, Counted count
         run_first = c.first_index;
         run_count = c.index_count;
         run_instance = c.instance;
-        run_instances = 1;
+        run_instances = c.instance_count;
     }
     flush();
 }
@@ -2261,6 +2567,15 @@ void ZoneRenderer::bind_geometry(VkCommandBuffer cmd) const {
 }
 
 bool ZoneRenderer::modern_lighting() const { return scene_.lighting.params.x > 0.5f; }
+
+bool ZoneRenderer::blended_ground(const Draw& d) {
+    // Tile overlays repeat their opaque base's depth. If drawn after water they paint over its reflection.
+    return d.pass != Pass::Opaque && (d.mode == kWldDetail || d.mode == kTerrainTile);
+}
+
+bool ZoneRenderer::sort_alpha(const Draw& d) {
+    return d.pass == Pass::Blended && d.mode == kClassic && d.liquid == Liquid::None && !d.distant && !d.land_trees;
+}
 
 bool ZoneRenderer::blends_background(const Draw& d) {
     return d.mode == kWldDetail && d.pass != Pass::Opaque;
@@ -2295,9 +2610,9 @@ std::uint64_t ZoneRenderer::begin_draw(const FrameInfo& frame, const glm::mat4& 
 void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms) {
     vkCmdSetCullMode(cmd, d.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
     vkCmdSetFrontFace(cmd, d.front_ccw ? opposite(kEqFrontFace) : kEqFrontFace);
-    const std::size_t frame_index = texture_frame(time_ms, d.frame_delay_ms, d.frame_slots.size());
     PushConstants pc{};
-    pc.tex = {d.frame_slots[frame_index], d.extra_slots[0], d.extra_slots[1], d.extra_slots[2]};
+    pc.tex = {animated_texture_slot(d.frame_slots, 0, time_ms, d.frame_delay_ms),
+              d.extra_slots[0], d.extra_slots[1], d.extra_slots[2]};
     // The heightmap tiles bind their third detail map in slot 4.
     pc.tex2 = {d.extra_slots[3], d.mode, flags, d.maps};
     pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, static_cast<float>(relief_ ? d.height_slot : 0u));
@@ -2331,7 +2646,7 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     if (phase != ZonePhase::Translucent) depth_drawn_ = false;
     auto modern_water = [&](const Draw& d) { return modern && d.liquid == Liquid::Water; };
     auto late = [&](const Draw& d) {
-        return (d.pass != Pass::Opaque && d.mode != kWldDetail) || modern_water(d);
+        return (d.pass != Pass::Opaque && !blended_ground(d)) || modern_water(d);
     };
     std::vector<const Draw*>& order = draw_order_; // kept from call to call (two or three a frame)
     order.clear();
@@ -2349,27 +2664,69 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     const Frustum frustum = frustum_from(view_proj);
 
     VkPipeline bound = VK_NULL_HANDLE;
-    for (const Draw* draw : order) {
-        const Draw& d = *draw;
-        if ((d.distant || d.land_trees) && !show_distant_) continue;
-        auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
-        draw_chunks(cmd, d, Counted::Scene, seen, [&] {
-            int pass = modern_water(d) ? static_cast<int>(Pass::Blended) : static_cast<int>(d.pass);
-            VkPipeline pipeline = prepassed && in_depth_prepass(d) ? opaque_equal_pipeline_ : pipelines_[pass];
-            if (pipeline != bound) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                bound = pipeline;
-            }
-            std::uint32_t flags = (lighting_ == VertexLighting::None || !d.lit ? kUnlit : 0u) |
-                                  (d.fog ? 0u : kNoFog) |
-                                  (d.multipass && lighting_ != VertexLighting::None ? kMultiPass : 0u) |
-                                  (d.liquid == Liquid::Water ? kWaterSurface | copies : 0u) |
-                                  (d.liquid == Liquid::Lava ? kLavaSurface : 0u) |
-                                  (d.land_splat ? kLandSplat : 0u) |
-                                  zone_surface::view_surface_flags(d.surface, lighting_ == VertexLighting::None);
-            bind_draw(cmd, d, flags, time_ms);
-        }, kSceneLod);
+    const auto bind = [&](const Draw& d) {
+        const int pass = modern_water(d) ? static_cast<int>(Pass::Blended) : static_cast<int>(d.pass);
+        const VkPipeline pipeline = prepassed && in_depth_prepass(d) ? opaque_equal_pipeline_ : pipelines_[pass];
+        if (pipeline != bound) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            bound = pipeline;
+        }
+        const std::uint32_t flags = (lighting_ == VertexLighting::None || !d.lit ? kUnlit : 0u) |
+                                    (d.fog ? 0u : kNoFog) |
+                                    (d.multipass && lighting_ != VertexLighting::None ? kMultiPass : 0u) |
+                                    (d.liquid == Liquid::Water ? kWaterSurface | copies : 0u) |
+                                    (d.liquid == Liquid::Lava ? kLavaSurface : 0u) |
+                                    (d.land_splat ? kLandSplat : 0u) |
+                                    zone_surface::view_surface_flags(d.surface, lighting_ == VertexLighting::None);
+        bind_draw(cmd, d, flags, time_ms);
+    };
+    const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
+    const auto ordinary_draw = [&](const Draw& d) {
+        if ((d.distant || d.land_trees) && !show_distant_) return;
+        draw_chunks(cmd, d, Counted::Scene, seen, [&] { bind(d); }, kSceneLod);
+    };
+
+    // Leave water and the layered ground to their own passes. Collect only visible alpha geometry,
+    // in the LOD the shader will draw. The zone's material order is independent of the camera.
+    alpha_chunks_.clear();
+    auto it = order.begin();
+    for (; it != order.end() && ((*it)->pass != Pass::Additive || modern_water(**it)); ++it) {
+        const auto& d = **it;
+        if (!sort_alpha(d)) {
+            ordinary_draw(d);
+            continue;
+        }
+        if (!box_in_frustum(frustum, Box{d.box_min, d.box_max})) continue;
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
+            const auto& c = chunks_[i];
+            if (!seen(c) || !lod_shows(d, c, kSceneLod)) continue;
+            const auto clip = view_proj * glm::vec4((c.box_min + c.box_max) * 0.5f, 1.0f);
+            // Reversed Z. As with world objects, put a box spanning the eye at the near end.
+            const float depth = clip.w > 0.0f ? clip.z / clip.w : 1.0f;
+            alpha_chunks_.push_back({i, std::isfinite(depth) ? depth : 1.0f});
+        }
     }
+    std::sort(alpha_chunks_.begin(), alpha_chunks_.end(), [](const AlphaChunk& a, const AlphaChunk& b) {
+        return a.depth != b.depth ? a.depth < b.depth : a.index < b.index;
+    });
+    // Adjacent runs in camera order can still be submitted together when their index or instance ranges join.
+    const Draw* previous = nullptr;
+    for (std::size_t i = 0; i < alpha_chunks_.size();) {
+        const auto& c = chunks_[alpha_chunks_[i++].index];
+        const Draw& d = draws_[c.draw];
+        if (previous != &d) bind(d);
+        previous = &d;
+        auto count = c.index_count, instances = c.instance_count;
+        while (i < alpha_chunks_.size()) {
+            const auto& next = chunks_[alpha_chunks_[i].index];
+            if (next.draw != c.draw || !extends_run(next, c.first_index, count, c.instance, instances)) break;
+            ++i;
+        }
+        vkCmdDrawIndexed(cmd, count, instances, c.first_index, 0, c.instance);
+        drawn_.triangles += std::size_t{count / 3} * instances;
+        ++drawn_.calls;
+    }
+    for (; it != order.end(); ++it) ordinary_draw(**it);
 }
 
 void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
@@ -2395,9 +2752,37 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
     depth_drawn_ = true;
 }
 
+void ZoneRenderer::share_light_grid(FrameInfo& frame) {
+    update_light_grid(frame.frame_slot);
+    frame.lamp_grid = scene_sets_[frame.frame_slot];
+    particle_lamps_.set_strength(scene_.lighting.vision.w);
+    frame.particle_lamps = particle_lamps_.grid.width ? &particle_lamps_ : nullptr;
+}
+
+void ZoneRenderer::update_light_grid(std::uint32_t frame_slot) {
+    // This slot's fence has completed. Update once before its first draw, never a set still in use.
+    if (light_grid_dirty_[frame_slot]) {
+        std::array<VkDescriptorBufferInfo, 3> buffers{};
+        std::array<VkWriteDescriptorSet, 3> writes{};
+        for (std::uint32_t i = 0; i < writes.size(); ++i) {
+            buffers[i] = {light_grid_buffers_[i].buffer, 0, VK_WHOLE_SIZE};
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = scene_sets_[frame_slot];
+            writes[i].dstBinding = 1 + i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &buffers[i];
+        }
+        vkUpdateDescriptorSets(vk_.device(), 3, writes.data(), 0, nullptr);
+        light_grid_dirty_[frame_slot] = false;
+    }
+}
+
 void ZoneRenderer::upload_scene(std::uint32_t frame_slot) {
+    update_light_grid(frame_slot);
     std::memcpy(scene_mapped_[frame_slot], &scene_, sizeof(scene_));
-    vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_));
+    vk_check(vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_)),
+             "flush zone uniforms");
     animate_instances(frame_slot);
 }
 
@@ -2419,7 +2804,8 @@ void ZoneRenderer::animate_instances(std::uint32_t frame_slot) {
         out[(k + 1) * 2 + 1] = continuous ? motion_rows_[k] : rows;
         motion_rows_[k] = rows;
     }
-    vmaFlushAllocation(vk_.allocator(), motion_slots_[frame_slot].allocation, 0, VK_WHOLE_SIZE);
+    vk_check(vmaFlushAllocation(vk_.allocator(), motion_slots_[frame_slot].allocation, 0, VK_WHOLE_SIZE),
+             "flush zone motion");
 }
 
 void ZoneRenderer::draw_backdrop(const FrameInfo& frame, const glm::mat4& view_proj) {
@@ -2435,8 +2821,8 @@ void ZoneRenderer::draw_backdrop(const FrameInfo& frame, const glm::mat4& view_p
 
 void ZoneRenderer::create_underwater_pipeline(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
-    VkShaderModule vs = create_shader(d, shader_dir / "underwater.vert.spv");
-    VkShaderModule fs = create_shader(d, shader_dir / "underwater.frag.spv");
+    PipelineShader vs(d, shader_dir / "underwater.vert.spv");
+    PipelineShader fs(d, shader_dir / "underwater.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -2482,10 +2868,8 @@ void ZoneRenderer::create_underwater_pipeline(const std::filesystem::path& shade
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &underwater_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &underwater_pipeline_, "zone underwater"),
              "vkCreateGraphicsPipelines (underwater)");
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 bool ZoneRenderer::map_moves(std::uint32_t layer) const {
@@ -2513,6 +2897,13 @@ bool ZoneRenderer::water_in_view(const glm::mat4& view_proj) const {
             return true;
     }
     return false;
+}
+
+bool ZoneRenderer::set_shadow_time(double time_seconds) {
+    const auto before = shadow_texture_ms_;
+    shadow_texture_ms_ = static_cast<std::uint64_t>(time_seconds * 1000.0);
+    return std::any_of(shadow_cutouts_.begin(), shadow_cutouts_.end(),
+                       [&](const auto& cutout) { return cutout.changed(before, shadow_texture_ms_); });
 }
 
 void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
@@ -2551,25 +2942,38 @@ void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
         if (cascade == kWaterLayer) {
             if (d.liquid != Liquid::Water) continue;
         } else {
-            if (d.pass != Pass::Opaque || d.flame) continue; // water, glass, glows and flames cast nothing
+            if (!casts_shadow(d)) continue;
             if (casts_untextured(d)) continue;               // in solid_
             // The cover map keeps to solid things: leaves and grass are crossed cards, which from above would
             // shelter thin lines of ground.
-            if (cascade == kCoverLayer) continue;
+            // Instanced props and replacements have their own transforms outside solid_.
+            if (cascade == kCoverLayer && !casts_instanced_cover(d)) continue;
         }
         draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
-            pc.tex.x = d.frame_slots[0];
+            pc.tex.x = animated_texture_slot(d.frame_slots, 0, shadow_texture_ms_, d.frame_delay_ms);
             pc.params = glm::vec4(d.alpha_ref, 1.0f, 0.0f, 0.0f);
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
-        }, LodPick{min_level, false});
+        }, LodPick{min_level, cascade == kCoverLayer});
     }
 }
 
-void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach& out) const {
-    out.light = light;
-    out.radius = radius;
+void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach& out, bool cached) const {
+    collect_point_reach(solid_, draws_, chunks_, light, radius, out, cached);
+}
+
+ZoneRenderer::PointReach ZoneRenderer::prepared_point_reach(const Prepared& p, const glm::vec3& light,
+                                                             float radius, bool cached) {
+    PointReach out;
+    collect_point_reach(p.solid, p.draws, p.chunks, light, radius, out, cached);
+    return out;
+}
+
+void ZoneRenderer::collect_point_reach(const Draw& solid, std::span<const Draw> draws, std::span<const Chunk> chunks,
+                                       const glm::vec3& light, float radius, PointReach& out, bool cached) {
     out.chunks.clear();
+    out.moving.clear();
+    out.cutouts.clear();
     auto in_reach = [&](const glm::vec3& lo, const glm::vec3& hi) {
         glm::vec3 nearest = glm::clamp(light, lo, hi);
         return glm::dot(nearest - light, nearest - light) <= radius * radius;
@@ -2578,23 +2982,41 @@ void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach&
     // order.
     auto add = [&](const Draw& d) {
         if (d.chunk_count == 0 || !in_reach(d.box_min, d.box_max)) return;
-        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i)
-            if (in_reach(chunks_[i].box_min, chunks_[i].box_max)) out.chunks.push_back(i);
+        // Point shadows use an exact LOD independent of the eye. A fixed lamp can retain its moving
+        // chunks' face masks because the bounds include their whole animation.
+        if (!render::lod_shows(d.lod, 0.0f, kPointShadowLod)) return;
+        auto& list = cached && d.moving ? out.moving : out.chunks;
+        bool track = cached && !d.moving && d.animated_cutout;
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
+            const auto& c = chunks[i];
+            if (!in_reach(c.box_min, c.box_max)) continue;
+            list.push_back({i, point_shadow_faces(light, c.box_min, c.box_max)});
+            if (track) {
+                out.cutouts.push_back({d.frame_delay_ms, d.frame_slots.size()});
+                track = false;
+            }
+        }
     };
-    add(solid_);
-    for (const Draw& d : draws_)
-        if (d.pass == Pass::Opaque && !d.flame && !d.distant && !d.land_trees && !casts_untextured(d)) add(d);
+    add(solid);
+    for (const Draw& d : draws)
+        if (casts_shadow(d) && !casts_untextured(d)) add(d);
 }
 
-void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& reach, std::uint32_t face) {
-    if (reach.chunks.empty() || !point_shadow_pipeline_) return;
+void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
+                                      std::span<const PointShadowChunk> chunks, std::uint32_t face) {
+    if (chunks.empty() || !point_shadow_pipeline_) return;
+    // A cube can be the first shadow drawn, including indoors with the sun off. The pose is uploaded
+    // once per frame, shared with the other faces, sun and color passes.
+    update_light_grid(frame.frame_slot);
+    animate_instances(frame.frame_slot);
     VkCommandBuffer cmd = frame.cmd;
     bind_geometry(cmd);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, point_shadow_pipeline_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
+    const VkDescriptorSet sets[] = {set_, scene_sets_[frame.frame_slot]};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     PushConstants pc{};
     pc.tex2.w = face;
-    pc.slide = glm::vec4(reach.light, reach.radius);
+    pc.slide = glm::vec4(light, radius);
     pc.extra = glm::vec4(kPointShadowFaceScale, kPointShadowNear, 0.0f, 0.0f);
     // The chunks in the light's reach on this face's side of it; a run of neighbouring ones of one draw in one call
     // (as draw_chunks), its texture pushed when the draw changes.
@@ -2604,7 +3026,8 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         if (run_count == 0) return;
         if (!any_pushed || pushed != run_draw) {
             const bool solid = run_draw == std::numeric_limits<std::uint32_t>::max();
-            pc.tex.x = solid ? 0u : draws_[run_draw].frame_slots[0];
+            pc.tex.x = solid ? 0u : animated_texture_slot(draws_[run_draw].frame_slots, 0, shadow_texture_ms_,
+                                                         draws_[run_draw].frame_delay_ms);
             pc.params = glm::vec4(solid ? 0.0f : draws_[run_draw].alpha_ref, 1.0f, 0.0f, 0.0f);
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
@@ -2616,10 +3039,9 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         ++drawn_.shadow_calls;
         run_count = 0;
     };
-    for (std::uint32_t i : reach.chunks) {
-        const Chunk& c = chunks_[i];
-        if (!box_reaches_face(reach.light, face, c.box_min, c.box_max)) continue;
-        if (c.draw < draws_.size() && !lod_shows(draws_[c.draw], c, kPointShadowLod)) continue;
+    for (const auto& entry : chunks) {
+        if ((entry.faces & (1u << face)) == 0) continue;
+        const Chunk& c = chunks_[entry.chunk];
         if (run_count > 0 && c.draw == run_draw && extends_run(c, run_first, run_count, run_instance, run_instances))
             continue;
         flush();
@@ -2627,7 +3049,7 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         run_first = c.first_index;
         run_count = c.index_count;
         run_instance = c.instance;
-        run_instances = 1;
+        run_instances = c.instance_count;
     }
     flush();
 }
@@ -2639,30 +3061,30 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
 
 void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_dir, bool point) {
     VkDevice d = vk_.device();
-    VkShaderModule vs = create_shader(d, shader_dir / (point ? "zone_point_shadow.vert.spv" : "zone_shadow.vert.spv"));
-    VkShaderModule fs = create_shader(d, shader_dir / (point ? "zone_point_shadow.frag.spv" : "zone_shadow.frag.spv"));
+    PipelineShader vs(d, shader_dir / (point ? "zone_point_shadow.vert.spv" : "zone_shadow.vert.spv"));
+    PipelineShader fs(d, shader_dir / (point ? "zone_point_shadow.frag.spv" : "zone_shadow.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
     const VkVertexInputBindingDescription vb[] = {{0, sizeof(GpuVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                                   {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
-    // The lights' cubes are drawn once: no wind (the sway and its scale, the last two).
+    // The light cubes track authored motions but keep the plants at rest (the last two attributes).
     VkVertexInputAttributeDescription attrs[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, position)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(GpuVertex, uv)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},
-        {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuVertex, sway)},
-        {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row)},
-        // w: an animated part's first motion, and its vertex's node (zone_shadow.vert; the cubes keep the first pose).
+        // An animated part's first motion and its vertex's node (zone_motion.glsl).
         {12, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row) + sizeof(glm::vec4)},
         {6, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, point_light)},
+        {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuVertex, sway)},
+        {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 2;
     vi.pVertexBindingDescriptions = vb;
-    vi.vertexAttributeDescriptionCount = point ? 5 : 9;
+    vi.vertexAttributeDescriptionCount = point ? 7 : 9;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -2700,11 +3122,8 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr,
-                                       point ? &point_shadow_pipeline_ : &shadow_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, point ? &point_shadow_pipeline_ : &shadow_pipeline_, "zone shadow"),
              "vkCreateGraphicsPipelines (zone shadow)");
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 float effect_scroll_seconds(std::uint64_t scene_ms) {

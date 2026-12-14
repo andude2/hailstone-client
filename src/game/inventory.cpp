@@ -20,6 +20,7 @@ void relocate(Item& item, const ItemSlot& slot) {
     for (auto& b : item.contents) {
         ItemSlot inner = slot;
         inner.sub = static_cast<std::int16_t>(b.index);
+        b.item.placement = item.placement;
         b.item.slot = inner;
         b.item.slot.aug = -1;
     }
@@ -76,6 +77,7 @@ int free_inventory_slots(const Inventory& inventory) {
 
 bool Inventory::put(const ItemSlot& slot, Item item) {
     if (slot.type < 0 || slot.slot < 0) return false;
+    item.placement = revision_ + 1;
     if (slot.sub < 0) {
         relocate(item, slot);
         items_[key_of(slot)] = std::move(item);

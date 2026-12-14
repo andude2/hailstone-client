@@ -163,6 +163,16 @@ TEST_CASE("culling: a spawn is posed when it can show, in the view or in a shado
     // Behind the camera: only for a shadow, within its reach (the bounds count).
     const glm::vec3 behind(0, 200, 30); // 100 behind
     CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260));
+    PointShadows lights(8);
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
+    DynamicShadowLights moving;
+    moving.spells.push_back({behind, glm::vec3(1.0f), 20.0f});
+    lights.set_dynamic(moving, eye);
+    CHECK(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 50, lights.caster_reach({})));
+    moving.spells.front().position = eye;
+    lights.set_dynamic(moving, eye);
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
     CHECK(actor_needs_pose(&f, behind, 3, true, eye, 260));
     CHECK_FALSE(actor_needs_pose(&f, {-300, 200, 30}, 3, true, eye, 260)); // 400 behind
     CHECK(actor_needs_pose(&f, {-300, 200, 30}, 150, true, eye, 260));     // a big one, its edge within reach
@@ -228,6 +238,31 @@ struct BodilessFixture {
 };
 
 } // namespace
+
+TEST_CASE("culling: bound held gear in the final pose, retaining a body floor and a safe fallback") {
+    hailstone::assets::CharacterMesh mesh;
+    mesh.held_reach = 30.0f;
+    mesh.first_held_vertex = 1;
+    mesh.vertices.resize(3);
+    mesh.vertices[0].position.x = 80.0f; // body geometry is excluded
+    mesh.vertices[1].position.x = 1.0f;
+    mesh.vertices[2].position.x = 2.0f;
+    mesh.vertices[2].bones[1] = 1;
+    mesh.vertices[2].weights = {0.4f, 0.6f, 0.0f, 0.0f};
+    const auto boxes = ActorRenderer::equipment_boxes(mesh);
+    REQUIRE(boxes.size() == 2);
+    const glm::vec3 center(60, 10, 5);
+    std::array<glm::mat4, 2> palette{glm::mat4(1.0f), glm::mat4(1.0f)};
+    for (auto& bone : palette) bone[3] = glm::vec4(center, 1.0f);
+    auto radius = [&] { return ActorRenderer::posed_radius(boxes, palette, center, 5.0f, mesh.held_reach); };
+    CHECK(radius() == doctest::Approx(5.0f));
+    palette[1][3].x += 5.0f;
+    palette[1][0].x = 2.0f;
+    CHECK(radius() == doctest::Approx(9.0f));
+    palette[0][0] = {0.0f, 6.0f, 0.0f, 0.0f};
+    CHECK(radius() == doctest::Approx(12.0f));
+    CHECK(ActorRenderer::posed_radius(boxes, {}, center, 5.0f, mesh.held_reach) == mesh.held_reach);
+}
 
 TEST_CASE("culling: a body-less skeleton's held item widens the renderer's sphere, in any pose of its clips") {
     constexpr float kDistanceAlongView = 200.0f;

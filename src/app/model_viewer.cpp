@@ -16,6 +16,7 @@
 #include "assets/spell_effects.h"
 #include "assets/zone.h"
 #include "core/asset_folder.h"
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "core/log.h"
@@ -332,6 +333,16 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     };
     // The models' and held items' own emitters (app/actor_emitters.h).
     ActorEmitters actor_emitters(vk, game, shader_dir);
+    for (const auto& entry : entries)
+        for (const auto hand : {game::kSlotPrimary, game::kSlotSecondary}) {
+            const auto number = entry.look.material[static_cast<std::size_t>(hand)];
+            if (!number) continue;
+            const auto report = library->inspect_item(number, actor_emitters.simulation().definitions().size());
+            log::info("{} IT{}: source {} known {} materials {} triangles {} missing diffuse {} maps {} points {} invalid emitters {}",
+                      entry.code, number, report.source.empty() ? "-" : report.source, report.known,
+                      report.materials, report.triangles, report.missing_diffuse, report.missing_maps,
+                      report.missing_points, report.invalid_emitters);
+        }
     actor_emitters.set_texture_reader([library](const std::string& name) { return library->read_file(name); }, true);
     std::vector<ActorEmitters::Actor> emitter_actors;
     // Held items' glows (app/actor_glows.h).
@@ -353,7 +364,8 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                 std::error_code ec;
                 std::filesystem::create_directories(path->parent_path(), ec);
             }
-            vk.request_screenshot(*path, static_cast<std::uint32_t>(std::max(0, opts.record_width)));
+            vk.request_screenshot(*path, static_cast<std::uint32_t>(std::max(0, opts.record_width)),
+                                  render::VkContext::ScreenshotMode::Capture);
         }
         if (!opts.screenshot.empty() && opts.frames && frame == opts.frames - 1) {
             vk.screenshot_generated(opts.screenshot_generated);
@@ -501,7 +513,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
             auto add_actor_lights = [&](const game::ParticleSystem& sim, bool cloud) {
                 auto lights = game::particle_lights(sim, [&](const std::string& texture) {
                     return actor_emitters.texture_color(texture, cloud);
-                }, 4);
+                }, 4, camera.position);
                 effect_lights.insert(effect_lights.end(), lights.begin(), lights.end());
             };
             add_actor_lights(actor_emitters.simulation(), false);
@@ -519,7 +531,11 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                                     vk.shadow_size(), camera.position, camera.forward());
             render::set_haze(lighting, camera.position, std::min(view.fog_end, view.far_plane), view.fog_color);
             actors.set_lighting(lighting);
-            if (zone_renderer) zone_renderer->set_lighting(lighting);
+            if (zone_renderer) {
+                zone_renderer->set_lighting(lighting);
+                zone_renderer->share_light_grid(*f);
+                zone_renderer->set_shadow_time(t);
+            }
             actors.prepare(*f, draws);
             if (shadows)
                 for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) {
@@ -545,6 +561,8 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         actor_glows.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
         if (particle_renderer) particle_renderer->draw(*f, vp, camera.view(), particles, opts.modern ? render::kParticleGlow : 1.0f);
         vk.end_frame(*f);
+        // The offline recorder can produce frames faster than PNG compression. Bound its queued pixels.
+        if (!opts.record.empty()) core::file_writer().flush();
         if (frame == 1 || (opts.frames && frame == opts.frames - 1))
             log::info("actors: {} instances, {} draws, {} textures, {:.3f} ms CPU", actors.stats().instances,
                       actors.stats().draws, actors.stats().textures, actors.stats().cpu_ms);

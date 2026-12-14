@@ -26,6 +26,7 @@
 #include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_hotbar.h"
+#include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
 #include "core/character_files.h"
@@ -45,12 +46,14 @@
 #include "net/market_packets.h"
 #include "net/notice_packets.h"
 #include "net/opcodes.h"
+#include "net/packet_io.h"
 #include "net/pet_packets.h"
 #include "net/player_packets.h"
 #include "net/settings_packets.h"
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "manual_clock.h"
 #include "scratch_dir.h"
@@ -258,6 +261,69 @@ TEST_CASE("Group window targets a member or their nearest player corpse") {
 
     REQUIRE(t.api->click_child("GroupWindow", "Gauge2", "left"));
     CHECK(world.target_id == 17);
+    // A mercenary flag on the numbered spawn takes precedence over an ordinary exact-name NPC.
+    world.spawns.at(17).mercenary = true;
+    spawn(18, "Mercenary", 10).is_npc = true;
+    ++world.spawn_set_serial;
+    t.conn.set_target(0);
+    t.conn.target_group_member(2);
+    CHECK(world.target_id == 17);
+}
+
+TEST_CASE("Group gauges, row clicks and F2 resolve the same player and current pet despite NPC name collisions") {
+    test::ScratchDir scratch("group_name_collision");
+    GameDir game(scratch.path());
+    Harness t(game);
+    auto& c = t.conn;
+    net::GameConnectionTestAccess::state(c) = net::ConnectionState::InZone;
+    auto& group = net::GameConnectionTestAccess::group(c);
+    group.active = true;
+    group.slots[0].name = "Local";
+    group.slots[1].name = "Abelia";
+    auto& world = c.world_for_test();
+    world.player_id = 10;
+    auto add = [&](std::uint32_t id, const char* name, bool npc, std::uint8_t hp) {
+        auto& s = world.spawns[id];
+        s.id = id;
+        s.name = name;
+        s.is_npc = npc;
+        s.hp_known = true;
+        s.hp_percent = hp;
+        ++world.spawn_set_serial;
+    };
+    add(10, "Local", false, 90);
+    add(13, "Cloud", true, 74);
+    for (std::uint32_t player : {11u, 12u}) {
+        add(23 - player, "Abelia001", true, 26);
+        add(player, "Abelia", false, 81);
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, player}));
+        CHECK(app::ui_gauge(t.host, 11).value == 810);
+        CHECK(app::ui_gauge(t.host, 17).value == 740);
+        c.set_target(23 - player);
+        CHECK(c.group_member_targeted() == -1);
+        REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "left"));
+        CHECK(world.target_id == player);
+        c.set_target(0);
+        c.target_group_member(1);
+        CHECK(world.target_id == player);
+        c.target_group_member(1);
+        CHECK(world.target_id == 13);
+        c.set_target(0);
+        REQUIRE(t.api->click_child("GroupWindow", "PetGauge1", "left"));
+        CHECK(world.target_id == 13);
+        world.spawns.at(13).targetable = false;
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        world.spawns.at(13).targetable = true;
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, 10}));
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        CHECK(c.group_member_pet(10) == &world.spawns.at(13));
+
+        // Same-id replacement with the player's name but no living player left in the zone.
+        add(player, "Abelia", true, 30);
+        CHECK(app::ui_gauge(t.host, 11).value == -2);
+        c.target_group_member(1);
+        CHECK(world.target_id == 0);
+    }
 }
 
 TEST_CASE("Group role menus: self, member rows, permissions and confirmed role checks") {
@@ -1586,6 +1652,199 @@ TEST_CASE("Unit Frame Manager: an add-on settings page opens only for its owning
     CHECK(r.lua->run_for_test(first_owner, "return not ui.managed_frame_open('fixture')") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: a clamped HUD frame drags from its visible edge") {
+    RolePackRig r("modern", {"unit_frame_manager.lua", "player.lua"});
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1600, 680);
+    net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
+    r.t.api->show("PlayerWindow", true);
+    const auto folder = r.scratch.path() / "drag-addon";
+    fs::create_directory(folder);
+    constexpr auto owner = "plugin:drag-addon";
+    constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+    r.t.host.plugin_caps = [](std::string_view) { return floor; };
+    r.lua->set_caller_scope([](std::string_view tag) {
+        return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+    });
+    std::ofstream(folder / "frame.lua") << R"lua(
+      assert(ui.managed_frame_register('fixture', {title = 'Tall Fixture', kind = 'raid'}))
+      ui.window('Tall HUD', function()
+        assert(ui.managed_frame_hud('fixture', 'window', function(x, y) hudX, hudY = x, y end,
+          172, 673, 0, 0, false, nil, nil, nil, nil))
+      end)
+    )lua";
+    r.lua->set_folders({{owner, folder}});
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+      uf = dofile('lib/unit_frames.lua')
+      for _, key in ipairs(uf.Frames()) do
+        if uf.Label(key) == 'Tall Fixture' then fixture = key end
+      end
+      assert(uf.Edit(fixture, 'anchor', 'Top left'))
+      assert(uf.Edit(fixture, 'snap', false))
+      assert(uf.Move(fixture, 1510, 90))
+      ui.SetSetting('hud.unlocked', '1')
+      ui.SetSetting('hud.scale.PlayerWindow', '2')
+      ui.SetSetting('hud.snap', '1')
+      assert(uf.Edit('Player', 'anchor', 'Top left'))
+      return uf.Move('Player', -80, 17)
+    )lua") == "true");
+    r.frames(2);
+    const auto move = [&](float x, float y) {
+        io.AddMousePosEvent(x, y);
+        r.frames(2);
+    };
+    const auto press = [&](bool down) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        r.frames(2);
+    };
+    // Only seven pixels are free. Reverse the drag at the top without releasing the button.
+    REQUIRE(r.lua->run_for_test(owner, "return hudX == 1428 and hudY == 7") == "true");
+    move(1500, 100);
+    press(true);
+    move(1500, 74);
+    CHECK(r.lua->run_for_test(owner, "return hudY == 0") == "true");
+    move(1500, 78);
+    press(false);
+    CHECK(r.lua->run_for_test(owner, "return hudX == 1428 and hudY == 4") == "true");
+    CHECK(r.run("local p = uf.Position(fixture); return p.x == 1510 and p.y == 4 and p.anchor == 'Top left'") == "true");
+
+    // Built-in frames use the same handler. A horizontal drag must not snap the other axis.
+    const auto* player = ImGui::FindWindowByName("###modern.PlayerWindow");
+    REQUIRE(player);
+    REQUIRE((player->Pos.x == 0 && player->Pos.y == 34));
+    move(30, 50);
+    press(true);
+    move(50, 50);
+    press(false);
+    CHECK((player->Pos.x == 20 && player->Pos.y == 34));
+    CHECK(r.run("local p = uf.Position('Player'); return p.x == 10 and p.y == 17 and p.anchor == 'Top left'") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: add-on Design controls follow the selected inspector component") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    const auto folder = r.scratch.path() / "design-addon";
+    fs::create_directory(folder);
+    constexpr auto owner = "plugin:design-addon";
+    constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+    r.t.host.plugin_caps = [](std::string_view) { return floor; };
+    r.lua->set_caller_scope([](std::string_view tag) {
+        return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+    });
+    std::ofstream(folder / "editor.lua") << R"lua(
+      assert(ui.managed_frame_register('fixture', {title = 'Editor Fixture', kind = 'raid', resources = {'health'}}))
+      assert(ui.managed_frame_register('other', {title = 'Other Fixture', kind = 'unit'}))
+      ui.window('Managed HUD test', function()
+        local scale = ui.managed_frame_hud('fixture', 'scale')
+        assert(scale and scale > 0)
+        assert(ui.managed_frame_hud('missing', 'scale') == nil)
+        local shown, name = ui.managed_frame_hud('fixture', 'window', function(x, y, w, h, s, editing)
+          assert(w == 171 and h == 90 and s == scale and type(editing) == 'boolean')
+          assert(not ui.managed_frame_set_settings('fixture', {}))
+          assert(ui.managed_frame_hud('other', 'drag') == nil)
+          hudX, hudY = x, y
+          ui.Text('Owned contents')
+        end, 171, 90, 21, 34, false, nil, nil, nil, nil)
+        assert(shown and name:find('###modern.addon:', 1, true))
+      end)
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.draft', 'after', 'fixture',
+        function(_, _, _, c)
+          assert(type(c.serial) == 'number')
+          if c.action == 'status' then checks = (checks or 0) + 1 end
+          return false
+        end))
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.preview', 'after', 'fixture',
+        function(_, _, _, c)
+          assert(c.width > 0 and c.height > 0 and type(c.settings) == 'table')
+          sample = c.sample
+          return 171, 90
+        end))
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', 'fixture',
+        function() legacyPaints = (legacyPaints or 0) + 1 end))
+      assert(not pcall(hs.UI.extensions.RegisterSection, 'UnitFrameManager', 'addon.design', 'replace', 'fixture', function() end))
+      inlineHandle = assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.design', 'after', 'fixture',
+        function(window, section, placement, context)
+          assert(window == 'UnitFrameManager' and section == 'addon.design' and placement == 'after')
+          for _, frame in ipairs(ui.managed_frames()) do
+            if frame.id == 'fixture' then assert(context.frame == frame.key) end
+          end
+          paints = (paints or 0) + 1
+          component, inspectedTab = context.element, context.tab
+          inspectorWidth = ui.GetWindowSize()
+          ui.Text('Inline settings')
+        end))
+    )lua";
+    r.lua->set_folders({{owner, folder}});
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.Open('Player')
+      uf.editor.mode = 'Arrange'
+      assert(uf.StagePreset('Player', 'Aura Rail', false))
+      local button, text = ui.Button, ui.Text
+      ui.Button = function(label, ...)
+        buttons[label] = true
+        return button(label, ...)
+      end
+      ui.Text = function(label, ...)
+        labels[label] = true
+        return text(label, ...)
+      end
+      buttons, labels = {}, {}
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      for _, key in ipairs(uf.Frames()) do
+        if uf.Label(key) == 'Editor Fixture' then
+          local pose = uf.Position(key)
+          return pose and pose.x == 0 and pose.y == 0 and pose.attach == 'Screen'
+        end
+      end
+    )lua") == "true");
+    REQUIRE(r.run("labels = {}; return true") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, R"lua(
+      return paints == 1 and legacyPaints == nil and component == 'Frame' and inspectedTab == 'Layout'
+        and inspectorWidth < 400 and checks > 0 and sample and hudX == 21 and hudY == 34
+    )lua") == "true");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      return uf.editor.mode == 'Design' and buttons['Apply draft###uf-apply']
+        and not buttons['Add-on Settings###uf-view-Add-on Settings']
+        and labels['Frame preview'] and not labels['HUD preview']
+        and uf.DraftPreset('Player') == 'Aura Rail' and uf.Get('Player') == nil
+    )lua") == "true");
+    REQUIRE(r.run(R"lua(
+      local E = dofile('lib/unit_frames.lua').editor
+      E.element, E.tab = 'health', 'Text slots'
+      return true
+    )lua") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 2 and component == 'health' and inspectedTab == 'Text slots'") == "true");
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').editor.search = 'Party health width'; return true") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 2") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and component == 'Frame' and inspectedTab == 'Layout'") == "true");
+
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture','Arrange')") == "true");
+    REQUIRE(r.run("labels = {}; return true") == "true");
+    r.frames(1);
+    CHECK(r.run("return labels['HUD preview'] and not labels['Frame preview']") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('other')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and legacyPaints == nil") == "true");
+    REQUIRE(r.lua->run_for_test(owner, R"lua(
+      return hs.UI.extensions.Remove(inlineHandle) and ui.managed_frame_open('fixture')
+    )lua") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and legacyPaints == 1") == "true");
+    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Add-on Settings'") == "true");
+}
+
 namespace {
 // A Unit Frame Manager with one add-on frame, "fixture", whose settings section counts its draws (paints) and keeps
 // its handle (handle). The pack counts ui.SetNextWindowFocus and ListActions calls (focusCalls, listCalls) and reads
@@ -1676,7 +1935,8 @@ TEST_CASE("Unit Frame Manager: an add-on's settings page is listed again only wh
     // Retiring the section is seen without a frame change: the page goes and the manager returns to Design.
     REQUIRE(a.addon("return hs.UI.extensions.Remove(handle)") == "true");
     r.frames(1);
-    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Design' and listCalls == 1") == "true");
+    // Design, legacy, preview and the draft participant are each probed once per registry revision.
+    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Design' and listCalls == 4") == "true");
 }
 
 TEST_CASE("Unit Frame Manager: new presets preserve each frame's available readouts") {
@@ -4469,6 +4729,158 @@ TEST_CASE("Bazaar purchase window: the voucher cost by To Me (BZC_TokenLabel) fr
     CHECK(t.api->child_text("BazaarConfirmationWnd", "BZC_TotalPrice") == "Item Price: " + game::coin_compact(900));
     CHECK(t.api->click_child("BazaarConfirmationWnd", "BZC_CancelButton"));
     CHECK_FALSE(t.api->shown("BazaarConfirmationWnd"));
+}
+
+TEST_CASE("Bazaar purchase: both delivery buttons and the stack picker keep the original search quote") {
+    using namespace hailstone::net;
+    bool stacked = false, refresh = false, drop = false, parcel = true;
+    BazaarResult row{789, "0000000000004321", 900, 1, 5023, 592, "Amber", 0};
+    auto next = row;
+    SUBCASE("parcel") {}
+    SUBCASE("inventory after choosing two") { parcel = false; stacked = true; }
+    SUBCASE("cancelled send can be retried") { drop = true; }
+    SUBCASE("different listing before delivery") {
+        refresh = true;
+        next = {790, "0000000000004322", 4900, 1, 5024, 593, "Beryl", 0};
+    }
+    SUBCASE("only the unit price changed") { refresh = true; parcel = false; next.cost = 901; }
+    SUBCASE("same listing in a fresh search") { refresh = true; }
+    SUBCASE("new search during quantity") { refresh = stacked = true; next.quantity = 3; }
+    if (stacked) row.quantity = 5;
+    int drops = 0;
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    Harness t(rig.game);
+    t.host.conn = &c;
+    PlayerProfile profile;
+    profile.expansions = 0x40000;
+    c.set_profile_for_test(profile);
+    constexpr auto search = "BazaarSearchWnd";
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    const char* pay = parcel ? "BZC_UsePlatButton" : "BZC_UseTokenButton";
+    auto& api = *t.api;
+    api.show(search, true);
+    auto query = [&](const BazaarResult& listing) {
+        REQUIRE(api.click_child(search, "BZR_QueryButton"));
+        BazaarResults batch;
+        batch.trader_id = listing.trader_id;
+        batch.results.push_back(listing);
+        c.receive_zone_packet_for_test(encode(batch));
+        c.receive_zone_packet_for_test(encode(BazaarResults{}));
+        REQUIRE_FALSE(c.bazaar_search_state().searching);
+    };
+    auto buy = [&] {
+        REQUIRE(api.click_list(search, "BZR_ItemList", 0, 0));
+        REQUIRE(api.click_child(search, "BZR_BuyButton"));
+    };
+    query(row);
+    buy();
+    if (stacked) {
+        REQUIRE(api.shown("QuantityWnd"));
+        REQUIRE(t.host.quantity);
+        if (refresh) {
+            auto stale = t.host.quantity->done;
+            query(next);
+            api.begin_frame();
+            CHECK_FALSE(api.shown("QuantityWnd"));
+            stale(2);
+        } else {
+            REQUIRE(api.set_child_text("QuantityWnd", "QTYW_SliderInput", "2"));
+            REQUIRE(api.click_child("QuantityWnd", "QTYW_Accept_Button"));
+        }
+    }
+    if (!stacked || !refresh) {
+        REQUIRE(api.shown(confirm));
+        CHECK(api.child_text(confirm, "BZC_ItemLabel") == (stacked ? "Amber x 2" : "Amber"));
+        if (refresh) query(next);
+    }
+    if (refresh) {
+        // Check the click itself before another UI frame has had a chance to hide the dialog.
+        CHECK_FALSE(api.click_child(confirm, pay));
+        CHECK_FALSE(api.shown(confirm));
+    } else {
+        if (drop) {
+            hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::TraderShop),
+                [&](AppPacket& p) {
+                    auto shop = decode_trader_shop(p);
+                    if (shop && shop->buy && drops == 0) {
+                        ++drops;
+                        return plugin::Flow::Drop;
+                    }
+                    return plugin::Flow::Continue;
+                });
+            REQUIRE(api.click_child(confirm, pay));
+            CHECK(drops == 1);
+            REQUIRE(c.bazaar_row_buy_allowed());
+            buy();
+        }
+        REQUIRE(api.click_child(confirm, pay));
+        CHECK_FALSE(c.bazaar_row_buy_allowed());
+    }
+    const auto n = test::MockEqServer::count(rig.server.zone_log, Op::RandomReq);
+    c.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, Op::RandomReq) > n; }));
+    int count = 0;
+    for (const auto& packet : rig.server.zone_log) {
+        if (!is_op(packet, Op::TraderShop)) continue;
+        auto shop = decode_trader_shop(packet);
+        if (!shop || !shop->buy) continue;
+        ++count;
+        const auto& sent = *shop->buy;
+        CHECK(sent.trader_id == row.trader_id);
+        CHECK(sent.item_id == row.item_id);
+        CHECK(sent.serial == row.serial);
+        CHECK(sent.price == row.cost);
+        CHECK(sent.quantity == (stacked ? 2u : 1u));
+        CHECK(sent.method == (parcel ? 1u : 2u));
+    }
+    CHECK(count == (refresh ? 0 : 1));
+}
+
+TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and changes retire a quote") {
+    using namespace hailstone::net;
+    test::ScratchDir scratch("bazaar_delivery");
+    GameDir game(scratch.path());
+    Harness t(game);
+    PlayerProfile pp;
+    pp.expansions = 0x40000;
+    t.conn.set_profile_for_test(pp);
+    BazaarResults batch;
+    batch.zone_id = 151;
+    batch.results.push_back({789, "0000000000004321", 100015, 1, 5023, 592, "Amber", 0});
+    t.conn.receive_zone_packet_for_test(encode(batch));
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    auto check = [&](std::int64_t copper) {
+        REQUIRE(t.api->click_list("BazaarSearchWnd", "BZR_ItemList", 0, 8));
+        REQUIRE(t.api->shown(confirm));
+        CHECK(t.api->child_text(confirm, "BZC_PlatLabel") == game::coin_compact(copper));
+    };
+    check(10000); // no rate: RoF2's FormatConvertedPrice
+    for (bool wide : {false, true}) {
+        // 100015 * 0.7f rounds to 70010.5f in the server's calculation but falls just short in double.
+        for (const auto& price : {std::pair{0.2f, 20003}, std::pair{0.1f, 10002},
+                                  std::pair{0.7f, 70011}, std::pair{0.0f, 0}}) {
+            const float rate = price.first;
+            CAPTURE(wide);
+            CAPTURE(rate);
+            ByteWriter w;
+            w.le<std::uint32_t>(0);
+            w.le<std::uint16_t>(2);
+            if (wide) w.le<std::uint16_t>(0);
+            w.f32(rate);
+            w.le<std::uint32_t>(0);
+            t.conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::BazaarSearch), w.take()));
+            CHECK_FALSE(t.api->shown(confirm));
+            t.conn.receive_zone_packet_for_test(encode(batch)); // another batch cannot overwrite the voucher count
+            check(price.second);
+            CHECK(t.api->child_text(confirm, "BZC_TokenLabel") == "x 2");
+        }
+    }
+    CHECK(t.api->click_child(confirm, "BZC_CancelButton"));
 }
 
 TEST_CASE("Bazaar search: the row's own Buy button, Find Trader and Hide Traders (CBazaarSearchWnd @0x635990)") {

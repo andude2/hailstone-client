@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -154,6 +155,13 @@ struct ChatState {
     int page = 0;                          // the PAGEUP (-1) / PAGEDOWN (1) key not yet taken (hs.ChatPage)
     int page_window = -1;                  // the window it pages
     std::uint64_t colors = 0;              // bumped by a user colour's change (set_user_color)
+
+    void detach_history() {
+        history_file.clear();
+        history_appendable.clear();
+        history_saved_seq = 0;
+        history_restored = false;
+    }
 };
 
 // Hailstone: the lines each chat window (a tab is one) keeps, Hailstone's own limit (not taken from the original), so
@@ -161,7 +169,7 @@ struct ChatState {
 constexpr std::size_t kWindowLines = 1000;
 
 // Hailstone's chat history (save_chat_history): how many lines it reads back, its file's first line, and the line
-// put where the restored lines end. It keeps what the windows keep (trim_windows).
+// put where the restored lines end. It keeps what the windows keep (sync_lines).
 constexpr std::size_t kHistoryLines = 32000;
 constexpr std::string_view kHistoryHeader = "# Hailstone chat history 2";
 constexpr std::string_view kHistoryHeaderV1 = "# Hailstone chat history 1"; // no time column
@@ -663,7 +671,7 @@ struct ChatManager {
     game::SpellHitModes spell_hit_modes{};
     int default_channel = 8;    // eqclient.ini [Defaults] DefaultChannel
     bool tell_windows = false;
-    std::uint64_t synced = 0;   // ChatView::revision the tell windows were made up to
+    bool full_context_menus = false; // Modern's right-click menu, when the pack offers the manager
     std::uint64_t serial = 1;   // bumped by every change (every window's hs.ChatText version changes)
     std::uint64_t settings_revision = 1; // ManagerState reads the layout without caching or walking chat lines
     std::uint32_t next_serial = 1;
@@ -671,6 +679,7 @@ struct ChatManager {
     std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_class_colors = 0,
                   scanned_achievement_catalog = 0;
     std::uint64_t scanned_groups = 0;
+    std::size_t scanned_size = 0;
     std::uint64_t next_gen = 1;                             // ChatWnd::gen's source (never reset)
     ui::UiIni* ini = nullptr;
 
@@ -691,7 +700,7 @@ struct ChatManager {
         hit_modes.fill(0);
         spell_hit_modes.fill(0);
         tell_windows = false;
-        synced = 0;
+        full_context_menus = false;
         ++serial;
         ++settings_revision;
     }
@@ -782,6 +791,7 @@ void save_window(ui::UiIni& ini, int w) {
 void save_manager(ui::UiIni& ini) {
     ChatManager& m = manager();
     ini.put("ChatManager", "TellWindows", tell_windows_on() ? "1" : "0");
+    ini.put("ChatManager", "FullContextMenus", m.full_context_menus ? "1" : "0");
     int last = 0;
     for (int w = 1; w < m.num_windows; ++w)
         if (used(w) && !wnd(w).tell) last = w;
@@ -968,29 +978,12 @@ int window_of_line(const ui::ChatLine& l) {
     return -1;
 }
 
-// The sequence number (1-based, ChatView::revision's count) of line i of the buffer.
-std::uint64_t line_seq(const ui::ChatView& v, std::size_t i) { return v.lines[i].seq; }
-
-// Hailstone: each window's oldest lines past kWindowLines leave the buffer (lines still to be routed stay).
-void trim_windows(ui::ChatView& v) {
-    std::unordered_map<std::uint32_t, std::size_t> count;
-    for (const auto& l : v.lines)
-        if (l.window) ++count[l.window];
-    std::unordered_map<std::uint32_t, std::size_t> drop;
-    for (const auto& [serial, n] : count)
-        if (n > kWindowLines) drop[serial] = n - kWindowLines;
-    if (drop.empty()) return;
-    std::size_t out = 0;
-    for (std::size_t i = 0; i < v.lines.size(); ++i) {
-        auto d = v.lines[i].window ? drop.find(v.lines[i].window) : drop.end();
-        if (d != drop.end() && d->second > 0) {
-            --d->second;
-            continue;
-        }
-        if (out != i) v.lines[out] = std::move(v.lines[i]);
-        ++out;
-    }
-    v.lines.resize(out);
+// Each tab's entries stay in sequence order through trimming, even when other tabs' lines are interleaved.
+auto after_seq(const ui::ChatLines::Tab& rows, std::uint64_t seq) {
+    if (rows.empty() || rows.front().line->seq > seq) return rows.begin();
+    return std::upper_bound(rows.begin(), rows.end(), seq, [](std::uint64_t key, const auto& entry) {
+        return key < entry.line->seq;
+    });
 }
 
 void note_tab_update(int w, std::uint64_t seq, double now) {
@@ -1009,7 +1002,7 @@ double tab_clock() { return ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
 // CChatWindow::AddOutputText: a line in this window alone.
 void window_text(int w, const std::string& text, std::uint32_t color) {
     UiHost* h = chat_host();
-    if (!h || !h->chat || !used(w)) return;
+    if (!h || !h->chat || !h->chat->max_lines || !used(w)) return;
     h->chat->add(ui::ChatChannel::System, text, 0, color);
     h->chat->lines.back().window = wnd(w).serial;
     note_tab_update(w, h->chat->lines.back().seq, tab_clock());
@@ -1159,31 +1152,36 @@ int tell_window(const std::string& peer) {
 // The lines that came since the last look go to their windows (CChatWindowManager::AddText: ChannelMap
 // [GetChannelFromColor(colour)]); with tell windows on, a tell goes to its player's tell window instead (CEverQuest::
 // DoTellWindow), made when missing as a tab of the first one. A line keeps its window.
-void sync_lines(ui::ChatView& v) {
-    ChatManager& m = manager();
-    if (v.revision == m.synced) return;
-    std::uint64_t from = m.synced;
-    m.synced = v.revision;
+void sync_lines(ui::ChatView& v, bool before_layout = false) {
+    auto& lines = v.lines;
+    if (!lines.pending() && lines.size() <= v.max_lines) return;
+    if (!v.max_lines) return lines.clear();
     const double now = tab_clock();
-    auto first = std::upper_bound(v.lines.begin(), v.lines.end(), from,
-                                  [](std::uint64_t seq, const ui::ChatLine& line) { return seq < line.seq; });
-    for (auto it = first; it != v.lines.end(); ++it) {
-        auto& l = *it;
-        if (l.window) continue; // direct output and restored lines were already assigned
-        if (tell_windows_on() && is_tell_line(l)) {
-            int w = tell_window(l.peer);
-            if (w >= 0) {
-                l.window = wnd(w).serial;
-                if (is_incoming_tell(l)) ++wnd(w).tells_in;
-                note_tab_update(w, l.seq, now);
-                continue;
+    while (lines.pending()) {
+        auto& l = lines.next();
+        if (!l.window) {
+            // Pre-layout lines belonged to Main before tabs loaded. Restored and direct output already have a serial.
+            int w = -1;
+            if (before_layout) w = 0;
+            else if (tell_windows_on() && is_tell_line(l)) {
+                w = tell_window(l.peer);
+                if (w >= 0 && is_incoming_tell(l)) ++wnd(w).tells_in;
             }
+            if (w < 0) w = routed_window(l);
+            l.window = wnd(w).serial;
+            if (!before_layout) note_tab_update(w, l.seq, now);
         }
-        const int w = routed_window(l);
-        l.window = wnd(w).serial;
-        note_tab_update(w, l.seq, now);
+        lines.commit(kWindowLines);
     }
-    trim_windows(v);
+    // Closed tabs can still be in the log. If they fill the space a new tab needs, retire their oldest
+    // lines first. With the normal limit, 32 full active tabs fit exactly after per-tab trimming.
+    if (lines.size() > v.max_lines) {
+        for (auto it = lines.begin(); it != lines.end() && lines.size() > v.max_lines;) {
+            const auto& line = *it++;
+            if (window_of_line(line) < 0) lines.drop_oldest(line.window);
+        }
+        while (lines.size() > v.max_lines) lines.drop_oldest(lines.front().window);
+    }
 }
 
 void sync_current_chat() {
@@ -1221,13 +1219,8 @@ int up_window(lua_State* L, int arg) {
     return up_of(group_arg(L, arg));
 }
 
-// Each window's first and last line, count and generation (ChatWnd::gen) as hs.ChatText shows them, worked out again
-// when lines came or went or the windows changed: one pass over the buffer for every window, where hs.ChatText used
-// to send every window all its lines again whenever a line came to any of them. Lines leave a window only from the
-// front (trim_windows, ChatView::max_lines, a cleared buffer, hs.ChatClear's mark), so a window whose last line is
-// the same but whose first is not lost lines without getting any: a new generation, as for a change of the windows
-// (ChatManager::serial: a window freed or made, cleared, the history restored) or of a user colour.
-// `w`: a window that must have a generation (one made since the last pass has none).
+// The first and last visible sequence and counts come from each tab's index. Losing rows without an
+// append needs a new generation, as do changes to settings, colours and the content of existing groups.
 void scan_windows(const ui::ChatView& v, int w_asked) {
     ChatManager& m = manager();
     const auto* h = state().host;
@@ -1236,39 +1229,25 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     bool fresh = m.scanned != &v || m.scanned_serial != m.serial || m.scanned_colors != state().colors ||
         m.scanned_class_colors != class_colors || m.scanned_achievement_catalog != catalog;
     const bool groups_changed = m.scanned_groups != v.group_revision;
-    if (!fresh && !groups_changed && m.scanned_revision == v.revision && wnd(w_asked).gen) return;
-    std::array<std::uint64_t, kMaxChatWindows> first{}, last{};
-    std::array<std::size_t, kMaxChatWindows> count{}, raw_count{};
-    std::array<bool, kMaxChatWindows> has_groups{};
-    std::unordered_map<std::uint32_t, int> by_serial;
-    for (int w = 0; w < kMaxChatWindows; ++w)
-        if (used(w)) by_serial[wnd(w).serial] = w;
-    for (const auto& l : v.lines) {
-        int w = 0; // (window_of_line)
-        if (l.window) {
-            auto it = by_serial.find(l.window);
-            if (it == by_serial.end()) continue;
-            w = it->second;
-        }
-        auto i = static_cast<std::size_t>(w);
-        if (l.seq <= wnd(w).cleared) continue;
-        if (!count[i]) first[i] = l.seq;
-        last[i] = l.seq;
-        ++count[i];
-        has_groups[i] = has_groups[i] || !l.group_messages.empty();
-        raw_count[i] += std::max(std::size_t{1}, l.group_messages.size());
-    }
-    for (int w = 0; w < kMaxChatWindows; ++w) {
-        ChatWnd& c = wnd(w);
+    if (!fresh && !groups_changed && m.scanned_revision == v.revision &&
+        m.scanned_size == v.lines.size() && wnd(w_asked).gen) return;
+    for (auto& c : m.wnd) {
         if (!c.used) continue;
-        auto i = static_cast<std::size_t>(w);
-        if (fresh || (groups_changed && has_groups[i]) || !c.gen || last[i] < c.last ||
-            (last[i] == c.last && (first[i] != c.first || count[i] != c.count)))
+        const auto& rows = v.lines.tab(c.serial);
+        const auto begin = after_seq(rows, c.cleared);
+        const auto count = static_cast<std::size_t>(rows.end() - begin);
+        const auto first = count ? begin->line->seq : 0;
+        const auto last = count ? rows.back().line->seq : 0;
+        const bool changed_group = groups_changed && std::any_of(begin, rows.end(), [](const auto& row) {
+            return !row.line->group_messages.empty();
+        });
+        if (fresh || changed_group || !c.gen || last < c.last ||
+            (last == c.last && (first != c.first || count != c.count)))
             c.gen = m.next_gen++;
-        c.first = first[i];
-        c.last = last[i];
-        c.count = count[i];
-        c.raw_count = raw_count[i];
+        c.first = first;
+        c.last = last;
+        c.count = count;
+        c.raw_count = count ? rows.back().raw_end() - begin->raw_before : 0;
     }
     m.scanned = &v;
     m.scanned_revision = v.revision;
@@ -1277,6 +1256,7 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     m.scanned_class_colors = class_colors;
     m.scanned_achievement_catalog = catalog; // existing links revalidate after catalog replacement/retirement
     m.scanned_groups = v.group_revision;
+    m.scanned_size = v.lines.size();
 }
 
 // ---------------------------------------------------------------- the menus (CChatWindowManager::InitContextMenu)
@@ -1628,7 +1608,8 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
     const auto group = chat_tabs::group(host);
     const auto position = std::find(group.tabs.begin(), group.tabs.end(), tab);
     if (position == group.tabs.end()) return rows;
-    const bool shortcuts = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool show_manager = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool shortcuts = show_manager && !manager().full_context_menus;
     const bool multiple_tabs = group.tabs.size() > 1;
     bool other_windows = false;
     if (!shortcuts) {
@@ -1660,13 +1641,14 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
         return out;
     };
 
-    if (shortcuts) {
+    if (show_manager) {
         rows.push_back(action("Chat Window Manager", [] {
             if (UiHost* hh = chat_host(); chat_manager_presented(hh)) {
                 hh->show_window(kChatManagerScreen);
                 core::ui_revision::bump(core::ui_revision::Source::Ui);
             }
         }));
+        rows.back().rgb = 0x47b6ff;
         rows.push_back(separator());
     }
     frame(filter_label(game::kStrWindow, "Window"), [](int slot) {
@@ -2082,10 +2064,11 @@ int ChatManagerState(lua_State* L) {
     const auto previous = lua_tointeger(L, 1);
     lua_pushinteger(L, static_cast<lua_Integer>(view.revision));
     if (previous == static_cast<lua_Integer>(view.revision)) return 1;
-    record::push(L, 2, 13);
+    record::push(L, 2, 14);
     manager_windows(L, h, view.in_game);
     manager_options(L, view);
     manager_boolean(L, "tells", view.tells);
+    manager_boolean(L, "fullMenus", view.in_game && manager().full_context_menus);
     manager_integer(L, "melee", manager_common_mode(manager().hit_modes));
     manager_integer(L, "spells", manager_common_mode(manager().spell_hit_modes));
     manager_boolean(L, "textEnabled", view.text_filters && view.text_filters->enabled());
@@ -2118,14 +2101,19 @@ int ChatManagerState(lua_State* L) {
     return 2;
 }
 
-bool manager_filter_category(const game::ChatFilterItem& item, int category) {
+int manager_filter_group(const game::ChatFilterItem& item) {
     using Menu = game::ChatFilterMenu;
     if (item.menu == Menu::Filters) {
         const bool social = item.channel <= 8 || item.channel == 54; // fellowship
-        return category == (social ? 0 : kManagerOther);
+        return social ? 0 : kManagerOther;
     }
-    if (category == static_cast<int>(Menu::Extended) && filter_group_parent(item.menu) == Menu::Extended) return true;
-    return category == static_cast<int>(item.menu);
+    return static_cast<int>(item.menu);
+}
+
+bool manager_filter_category(const game::ChatFilterItem& item, int category) {
+    using Menu = game::ChatFilterMenu;
+    return category == -1 || category == manager_filter_group(item) ||
+        (category == static_cast<int>(Menu::Extended) && filter_group_parent(item.menu) == Menu::Extended);
 }
 
 bool manager_filter_joined(const game::ChatFilterItem& item, const ChatManagerView& view) {
@@ -2140,7 +2128,7 @@ bool manager_filter_search(std::string_view text, std::string_view query) {
 }
 
 // received, available = hs.ChatManagerFilters(tab, serial, category, query[, receivedInto[, availableInto]]).
-// A query searches the complete catalog; a tab's presence here does not change which tab is up in a chat frame.
+// Category -1 or a query searches the complete catalog. Each row includes its own category and display order.
 int ChatManagerFilters(lua_State* L) {
     UiHost& h = host(L);
     const auto slot = luaL_checkinteger(L, 1);
@@ -2159,8 +2147,10 @@ int ChatManagerFilters(lua_State* L) {
     else record::push(L, 6, 0);
     const int available = lua_gettop(L);
     std::array<lua_Integer, 2> rows{};
-    if (view.in_game && manager_tab_matches(slot, serial) && category >= 0 && category <= kManagerOther) {
+    if (view.in_game && manager_tab_matches(slot, serial) && category >= -1 && category <= kManagerOther) {
+        int order = 0;
         for (const auto& item : game::chat_filter_items()) {
+            ++order;
             if ((!query.empty() || manager_filter_category(item, static_cast<int>(category))) &&
                 manager_filter_joined(item, view)) {
                 push_text(L, [&] { return filter_text(item, view.joined); });
@@ -2171,8 +2161,10 @@ int ChatManagerFilters(lua_State* L) {
                     const bool here = owner == slot - 1;
                     const auto row = ++rows[here ? 0 : 1];
                     lua_pushvalue(L, here ? received : available);
-                    record::element(L, row, 5);
+                    record::element(L, row, 7);
                     manager_integer(L, "id", item.channel);
+                    manager_integer(L, "category", manager_filter_group(item));
+                    manager_integer(L, "order", order);
                     record::text(L, "name", std::string_view(name, size));
                     manager_integer(L, "window", wnd(owner).group);
                     manager_integer(L, "tab", owner + 1);
@@ -2278,6 +2270,52 @@ bool manager_route_filter(lua_State* L, int w, const ChatManagerView& view) {
     return false;
 }
 
+// Validate the whole move before changing anything. Undo uses the same operation with the endpoints
+// reversed. A reused slot or a joined channel that changed position must never receive a stale edit.
+bool manager_move_filters(lua_State* L, const ChatManagerView& view) {
+    if (!lua_istable(L, 4)) return false;
+    const auto count = lua_rawlen(L, 4);
+    const auto catalog = game::chat_filter_items();
+    if (!count || count > catalog.size()) return false;
+    // A sparse Lua table can have several valid lengths. Never commit just its first run of rows.
+    lua_pushnil(L);
+    while (lua_next(L, 4)) {
+        if (!lua_isinteger(L, -2) || lua_tointeger(L, -2) < 1 ||
+            lua_tointeger(L, -2) > static_cast<lua_Integer>(count)) {
+            lua_pop(L, 2);
+            return false;
+        }
+        lua_pop(L, 1);
+    }
+    auto& owners = manager().channel_map;
+    auto next = owners;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (lua_rawgeti(L, 4, static_cast<lua_Integer>(i + 1)) != LUA_TTABLE) {
+            lua_pop(L, 1);
+            return false;
+        }
+        const int row = lua_gettop(L);
+        for (int field = 1; field <= 6; ++field) lua_rawgeti(L, row, field);
+        const auto id = manager_int(L, row + 1, 0, game::kChatChannelCount - 1);
+        const auto from = lua_tointeger(L, row + 2);
+        const auto to = lua_tointeger(L, row + 4);
+        const bool valid = id && manager_tab_matches(from, lua_tointeger(L, row + 3)) &&
+            manager_tab_matches(to, lua_tointeger(L, row + 5)) && from != to &&
+            !wnd(static_cast<int>(to) - 1).tell && owners[*id] == from - 1 && next[*id] == owners[*id] &&
+            std::any_of(catalog.begin(), catalog.end(), [&](const auto& item) {
+                return item.channel == *id && manager_filter_joined(item, view) &&
+                    (item.menu != game::ChatFilterMenu::ChatChannel ||
+                     manager_string(L, row + 6) == view.joined[item.channel - game::kChatChannelFirstServer]);
+            });
+        lua_settop(L, row - 1);
+        if (!valid) return false;
+        next[*id] = static_cast<int>(to) - 1;
+    }
+    owners = next;
+    changed();
+    return true;
+}
+
 bool manager_tab_action(lua_State* L, std::string_view action, int slot, const ChatManagerView& view, int& result) {
     const int w = slot - 1;
     const bool on = lua_toboolean(L, 4) != 0;
@@ -2376,6 +2414,14 @@ bool manager_global_action(lua_State* L, UiHost& host, std::string_view action, 
         if (tell_windows_on() != on) set_tell_windows(on);
         return true;
     }
+    if (action == "full-menus") {
+        if (!lua_isboolean(L, 4)) return false;
+        if (manager().full_context_menus != on) {
+            manager().full_context_menus = on;
+            save_manager();
+        }
+        return true;
+    }
     if (action == "melee" || action == "spells") {
         const auto mode = manager_int(L, 4, 0, 2);
         if (!mode) return false;
@@ -2409,8 +2455,9 @@ int ChatManagerAction(lua_State* L) {
     plugin::cxx_guard(L, [&] {
         view = &manager_view(h);
         if (!view->in_game) return;
-        if (slot == 0 && serial == 0) ok = manager_global_action(L, h, action, result);
-        else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
+        if (slot == 0 && serial == 0) {
+            ok = action == "move-filters" ? manager_move_filters(L, *view) : manager_global_action(L, h, action, result);
+        } else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
                  action == "combine-window" || action == "size") {
             if (manager_group_matches(slot, serial))
                 ok = manager_window_action(L, h, action, static_cast<int>(slot), result);
@@ -2642,16 +2689,11 @@ int ChatText(lua_State* L) {
                   (static_cast<std::uint64_t>(held) >> 40) == (static_cast<std::uint64_t>(version) >> 40) &&
                   (static_cast<std::uint64_t>(held) & kSeqMask) <= (c.last & kSeqMask);
     if (append) after = (static_cast<std::uint64_t>(held) & kSeqMask) | (c.last & ~kSeqMask);
-    std::size_t from = 0;
-    if (append) {
-        from = h.chat->lines.size();
-        while (from > 0 && h.chat->lines[from - 1].seq > after) --from;
-    }
+    const auto& rows = h.chat->lines.tab(c.serial);
     lua_newtable(L);
     lua_Integer i = 0;
-    for (std::size_t k = from; k < h.chat->lines.size(); ++k) {
-        const auto& l = h.chat->lines[k];
-        if (line_seq(*h.chat, k) <= c.cleared || window_of_line(l) != w) continue;
+    for (auto it = after_seq(rows, std::max(after, c.cleared)); it != rows.end(); ++it) {
+        const auto& l = *it->line;
         auto push = [&](std::string text) {
             plugin::push_made(L, std::move(text)); // (out of this frame before the push: plugin/lua_keep.h)
             lua_rawseti(L, -2, ++i);
@@ -2894,14 +2936,15 @@ int ChatActivate(lua_State* L) {
     return 0;
 }
 
-// hs.ChatMenu(slot)   -- the chat window's context menu at the mouse (CChatWindow::HandleRButtonDown: the menus
-// brought up to date for the tab that is up)
+// hs.ChatMenu(slot[, modern])   -- full menu for the window's selected tab. With true, open the Modern menu
+// for the logical tab slot, including a background tab, without changing the selection.
 int ChatMenu(lua_State* L) {
     UiHost& h = host(L);
-    int w = up_window(L, 1);
-    if (w < 0) return 0;
-    ImVec2 mp = ui_mouse_pos();
-    h.open_menu(mp.x, mp.y, chat_context_rows(w + 1));
+    const bool modern = lua_isboolean(L, 2) && lua_toboolean(L, 2);
+    const int tab = modern ? manager_int(L, 1, 1, kMaxChatWindows).value_or(0) : up_window(L, 1) + 1;
+    if (!valid_slot(tab) || !used(tab - 1)) return 0;
+    const ImVec2 mp = ui_mouse_pos();
+    h.open_menu(mp.x, mp.y, chat_context_rows(tab, modern ? ChatMenuStyle::Shortcuts : ChatMenuStyle::Full));
     return 0;
 }
 
@@ -3292,11 +3335,9 @@ int ChatLink(lua_State* L) {
         const auto [end, error] = std::from_chars(data, data + length, seq);
         if (error != std::errc{} || end != data + length || seq <= wnd(w).cleared) return 0;
         sync_lines(*h.chat);
-        auto& lines = h.chat->lines;
-        auto it = std::lower_bound(lines.begin(), lines.end(), seq,
-                                   [](const ui::ChatLine& line, std::uint64_t key) { return line.seq < key; });
-        if (it != lines.end() && it->seq == seq && window_of_line(*it) == w)
-            h.chat->toggle_chat_group(*it);
+        const auto& rows = h.chat->lines.tab(wnd(w).serial);
+        const auto it = after_seq(rows, seq - 1);
+        if (it != rows.end() && it->line->seq == seq) h.chat->toggle_chat_group(*it->line);
         return 0;
     }
     if (luaL_checkinteger(L, 2) == kAchievementLink) {
@@ -3775,21 +3816,18 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
     mark.restored = true;
     mark.window = wnd(0).serial;
     const std::size_t n = old.size();
-    host.chat->lines.push_front(std::move(mark));
-    for (auto it = old.rbegin(); it != old.rend(); ++it) {
-        it->window = wnd(routed_window(*it)).serial;
-        host.chat->lines.push_front(std::move(*it));
-    }
-    // (counted as lines added, and every line numbered again in order: the restored ones come before the rest)
-    host.chat->revision += n + 1;
+    for (auto& row : old) row.window = wnd(routed_window(row)).serial;
+    old.push_back(std::move(mark));
     auto& lines = host.chat->lines;
-    for (std::size_t i = 0; i < lines.size(); ++i) lines[i].seq = host.chat->revision - lines.size() + i + 1;
+    lines.prepend(old);
+    // Restored lines come before the current session, so renumber in chronological order.
+    host.chat->revision += n + 1;
+    auto seq = host.chat->revision - lines.size();
     if (appendable) {
         s.history_appendable = file;
-        s.history_saved_seq = lines[n].seq; // the mark: the lines after it are this session's, not in the file
+        s.history_saved_seq = seq + n + 1; // the mark: the lines after it are this session's
     }
-    trim_windows(*host.chat);
-    while (lines.size() > host.chat->max_lines) lines.pop_front();
+    for (auto& row : lines) row.seq = ++seq;
     log::info("chat history: {} lines from {}", n, file.string());
 }
 
@@ -3840,14 +3878,23 @@ void save_chat_history(bool ending) {
     // lines, which keeps it from growing.
     ChatState& s = state();
     UiHost* h = s.host;
-    if (!h || !h->chat || s.history_file.empty() || h->chat->lines.empty()) return;
+    if (!h || !h->chat || s.history_file.empty()) {
+        if (ending) s.detach_history();
+        return;
+    }
+    sync_lines(*h->chat);
     const auto& lines = h->chat->lines;
+    if (lines.empty()) {
+        if (ending) s.detach_history();
+        return;
+    }
     std::string out;
     if (ending || s.history_appendable != s.history_file) {
         const std::size_t first = lines.size() > kHistoryLines ? lines.size() - kHistoryLines : 0;
         out += kHistoryHeader;
         out += '\n';
-        for (std::size_t i = first; i < lines.size(); ++i) format_history_line(out, lines[i]);
+        for (auto it = std::next(lines.begin(), static_cast<std::ptrdiff_t>(first)); it != lines.end(); ++it)
+            format_history_line(out, *it);
         core::file_writer().replace(s.history_file, std::move(out));
         s.history_appendable = s.history_file;
     } else {
@@ -3862,7 +3909,8 @@ void save_chat_history(bool ending) {
         }
     }
     s.history_saved_seq = lines.back().seq;
-    if (ending) s.history_restored = false;
+    // The same view can receive a new MOTD and exit again before another character loads a layout.
+    if (ending) s.detach_history();
 }
 
 // The chat state keeps the host it was last given: forget one that goes away (a test's, a closed session's), so the
@@ -3878,6 +3926,7 @@ void forget_chat_requests() {
 
 void chat_host_gone(const UiHost& host, const ui::UiIni& ini) {
     if (state().host == &host) {
+        state().detach_history();
         state().host = nullptr;
         state().colors_loaded = false;
         forget_chat_requests(); // a key's request no window took goes with the chat it was for
@@ -3914,6 +3963,7 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
         if (auto v = eqclient.get("Defaults", "DefaultChannel"); v && !v->empty()) m.default_channel = std::atoi(v->c_str());
     }
     m.tell_windows = num("TellWindows", 0) != 0;
+    m.full_context_menus = ini.get_own("ChatManager", "FullContextMenus") == "1";
     // CChatWindowManager_LoadLanguageSettings: the language if the character knows it, else 0.
     auto language = [&](int id) {
         if (id < 0 || id > 31) return 0;
@@ -4051,10 +4101,9 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
                 const int window = line.restored && line.text == kHistoryMark ? 0 : routed_window(line);
                 line.window = wnd(window).serial;
             }
-            sync_lines(*host.chat); // new lines with no prior route still get their usual tell handling
-        } else {
-            m.synced = host.chat->revision;
+            host.chat->lines.reindex();
         }
+        sync_lines(*host.chat, !profile_change);
     }
     push_hit_modes();
     ++m.serial;
@@ -4165,8 +4214,9 @@ std::string chat_visible_text() {
     for (int w = 0; w < kMaxChatWindows; ++w) {
         if (!used(w)) continue;
         std::vector<std::string> lines;
-        for (const auto& line : v.lines) {
-            if (line.seq <= wnd(w).cleared || window_of_line(line) != w) continue;
+        const auto& rows = v.lines.tab(wnd(w).serial);
+        for (auto it = after_seq(rows, wnd(w).cleared); it != rows.end(); ++it) {
+            const auto& line = *it->line;
             if (line.group_messages.empty()) {
                 lines.push_back(game::strip_mq_colors(game::strip_links(line.text)));
             } else {

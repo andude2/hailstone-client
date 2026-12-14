@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "game/spawn_name_lookup.h"
+
 namespace hailstone::game {
 
 inline constexpr int kGroupSlots = 6;
@@ -56,6 +58,15 @@ struct GroupState {
     bool remove(const std::string& name, std::uint32_t spawn_id = 0);
     // OP_GroupDisbandYou / leaving the zone: no group.
     void clear();
+
+    const Spawn* member_spawn(const WorldState& world, const GroupMember& member) const {
+        return spawns_.find(world, member.name, true, &member);
+    }
+    const Spawn* pet_of(const WorldState& world, std::uint32_t owner) const { return spawns_.pet_of(world, owner); }
+    void pet_owner_changed() { spawns_.owners_changed(); }
+
+private:
+    mutable SpawnNameLookup spawns_;
 };
 
 // One of the player's pets.
@@ -90,9 +101,15 @@ struct PetState {
     // The pet the native pet window shows (the local player's PetID): the
     // latest spawn to arrive whose owner is the player. NMS focuses a pet by
     // despawning and respawning it (Mob::ConfigurePetWindow), so this follows
-    // the server's focused pet.
+    // the server's focused pet. While that pet is listed it stays the window's through the delete, and another
+    // listed pet's OP_PetBuffWindow does not take the window (GameConnection::update_pet_presence).
     std::uint32_t focused = 0;
     std::uint32_t pet_target = 0; // OP_PetHoTT
+    bool listed(std::uint32_t spawn_id) const {
+        for (const PetInfo& pet : list)
+            if (pet.spawn_id == spawn_id) return true;
+        return false;
+    }
     void clear() { *this = {}; }
 };
 

@@ -72,13 +72,22 @@ while (window.poll_events()) {
 Open **EQ → UI Managers → Chat Window Manager**, choose it by right-clicking a chat tab or the chat output, or enter
 `/chatmanager`. In the Gamepad pack `/chatmanager` opens its Chat Settings window, which edits the same settings
 ([gamepad.md, Gamepad windows](gamepad.md#gamepad-windows)).
-The cards show the open frames and the tabs in each frame. Select a frame to manage its name, tab-label size,
-position lock, and tabs. Select a tab to edit its incoming filters, formatting, appearance, and placement.
-**Filters** shows what the selected tab receives and what is available to move into it. Adding a message type
-moves that route to the selected tab. Removing it sends the route back to Main Chat. **Chat-wide settings** holds
-**Use Tell Windows** and the `/filter name` list shared by all characters. Set melee or spell hit reports in bulk,
-or expand **Individual hit modes…** to set each report type. **Options → Chat & Social → Chat Filters** sets which game messages are shown,
-such as hiding a category or showing only your group's messages.
+**Filters** opens with a card for each tab, grouped by chat window. The **Filter library** shows the current
+destination of each message type, including joined channels. Search by name or phrase such as “too far away”.
+Drag a filter from the library or another card onto a tab, or click it and choose a destination. **+ Add filter**
+starts with the destination. **+ more** lists the other filters in that tab. The × on a filter returns it to the
+main tab. Each route has one destination. Changes take effect immediately. **Undo** can reverse moves while the
+manager stays open.
+
+Use the arrow beside **Filters** to switch between **Drag & drop**, **Routing grid** and **Batch assign**.
+The grid lets you pick a tab for each row. In Batch assign, check filters or choose a quick pick, select a
+destination and review the moves before confirming. A batch is one edit and one Undo.
+
+Select a window name to manage its name, tab-label size, position lock and tabs. Select a tab name to see
+all its filters. Choose **Tab settings** there for formatting, appearance and placement. **Visibility** controls which messages you see
+and shares the settings in **Options → Chat & Social → Chat Filters**. **Text filters** edits the `/filter name`
+list shared by all characters. **Chat-wide settings** includes **Use Tell Windows**, **Chat bubbles** and hit
+reports. Set melee or spell reports in bulk, or expand **Individual hit modes…** to set each report type.
 
 **Formatting** offers an opt-in player level, abbreviated or full class label, class-colored names, local name
 mentions, channel labels, and timestamp formats and color. It starts with the existing chat format. The preview
@@ -99,7 +108,10 @@ Right-click any tab or the chat output for the shortcut menu when the interface 
 offers the manager, the **Window** layout menu, **Always Chat Here**, reply and tell shortcuts, **Channel**,
 **Language**, unread highlight and color, **Use Tell Windows**, and actions to clear or close chat. Use the manager
 to create, rename, detach, move, reorder, and combine tabs and windows or change routing, hit modes, and appearance.
-An overflow button lists all tabs when the strip fills.
+An overflow button lists all tabs when the strip fills. For the older menu with **Filters**, **Hit Modes** and
+tab management, turn on **Full right-click menus** in the manager. It starts off for each character. Both menus
+put **Chat Window Manager** in bright blue at the top. **Preview** opens the main tab's working menu. The …
+on a card opens that tab's menu without selecting it.
 
 Moving a tab keeps its filters, output and scroll position. Background tabs flash in their colour every half second
 for five seconds, then stay highlighted until selected. Later messages to a tab that is already highlighted do
@@ -211,9 +223,13 @@ Tracking is local Hailstone presentation and sends no server requests.
 - Each tracked quest shows up to three revealed, unfinished objectives in native order, with counts and locations.
 - Its title and All objectives open that quest in the journal.
 - In Achievements, **Track** / **Tracked** toggles your own Open or Locked achievement. Pins use stable achievement
-  IDs and follow the character across catalog refreshes and logins. The tracker shows up to three known unfinished
-  objectives and their available counts. Only received own completion clears a pin automatically.
-- In Modern, a tracked achievement's title and All objectives open its details, and either type can be collapsed.
+  IDs and follow the character across catalog refreshes and logins. By default, each pin shows the first three
+  unfinished objectives and their available counts. When the server marks an objective complete it leaves the
+  preview and the next unfinished one takes its place. Only confirmed completion of the achievement clears the pin.
+- **Show all** appears when the preview omits objectives. It expands that achievement in place, including finished
+  steps marked with a check in Modern or **Done** in Gamepad. **Show fewer** returns to the unfinished preview.
+  Each pin keeps its own choice across progress updates until untracked or logged out.
+- In Modern, a tracked achievement's title opens its details. The arrow beside a quest or achievement folds its list.
 - It has the ordinary HUD move, resize, lock, fade and roll-up.
 - Hiding it keeps the tracking flags; the journal's Show tracker brings it back. With nothing tracked it starts hidden unless shown.
 
@@ -590,7 +606,13 @@ The saved layout renders in both packs. The editor is in Modern. Use `--ui-demo 
 
 In Modern, open **Unit Frame Manager** from **EQ → UI Managers** or a managed frame's right-click menu. Select a frame or click a bar in the preview to open its settings. Use **Arrange** to drag frames or set anchors and offsets. **Presets & Copy** can stage a preset for all eligible frames or the selected frame, and copy selected settings between frames. **Show saved layout** compares your edits with the current HUD. Use **Apply draft** to save or **Discard draft** to restore the saved settings. The draft is kept in memory only: changes not applied are lost when the manager is closed (it opens on a fresh draft of the saved layout), and a change of character starts a fresh draft from that character's frames.
 
-An add-on frame can provide an **Add-on Settings** view. Its controls and save actions belong to the add-on. Returning to **Design**, **Arrange**, or **Presets & Copy** restores the current layout draft.
+When a managed HUD frame would extend past the screen, Modern keeps it on screen without changing its saved position.
+Dragging it back starts at the visible edge. The frame keeps its anchor and the offset on any axis you leave alone,
+even with grid snapping on. This applies to built-in frames and add-ons using the Modern HUD.
+
+An add-on frame can provide controls inside **Design** or in a dedicated **Add-on Settings** view. Inline controls
+appear under the component and tab selectors, with the selected frame in the preview. The layout draft remains
+available in **Design**, **Arrange**, and **Presets & Copy**. The add-on owns its controls and when they save.
 
 **Hailstone Default** restores the built-in appearance. Arrange offsets are saved separately from presets. The stock Player retains its level, class, XP, AA, and attached cast row. The stock Target retains its con, HP, Target of Target, available aggro, and effects. Under **Target → Aggro → Text slots**, **Top other threat** controls whether the customized Target shows that name when the server supplies it.
 
@@ -738,6 +760,10 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
     A tab with no format of its own yet (a profile from before per-tab timestamps, or a new tab) follows the Modern
     pack's old shared setting (`chat.timestamps`, where a saved `1` is 24-hour with seconds) until one is picked.
   - Each window and tab keeps its own last 1000 lines (Hailstone's limit).
+    The client routes pending lines before retiring the oldest line in the receiving tab. At 32 full tabs,
+    a message in one tab leaves the others intact. Closed tabs yield space first when a new tab needs it.
+    A chronological log preserves the chat history file order. Per-tab sequence indexes let incremental
+    reads skip unrelated history. Unrouted messages are bounded separately at 32000 lines between reads.
   - A tell window flashes once when another player's tell comes in (`hs.ChatWindows`' `tellsIn`).
   - A window reads only the lines since its version (`hs.ChatText(slot, version, names, stamps, true)`), and everything again (`reset`) when its lines changed otherwise. Line wrap and height are cached until the width or font change. A word wider than the output (a long name or a run with no space) is broken where the row ends, at a character's start, as ImGui's own wrapped text breaks it.
 
@@ -885,6 +911,7 @@ Helper: `lib/social.lua`.
 
 - **FriendsWindow**: friends and ignored, add, Who / Remove.
 - **RaidWindow**: twelve reflowing group cards, ungrouped players above, roles, search, the invitation banner. Leave and Make Leader ask first, Make Leader naming the selected member (Hailstone, as the gamepad pack).
+  Both packs offer Invite Expedition and Invite Task before the first member joins. These use the native roster buttons and need no target.
   - A member dropped on a card, or "Move here", is selected in the game's list and that group's button pressed. The game enables those buttons only in a locked raid, so an unlocked raid's leader gets it locked first. A full group refuses the drop.
 - **RaidOptionsWindow**, **LFGuildWnd**.
 - **GuildManagementWnd**: roster, notes, message of the day, ranks. Promote, Demote, Make Leader and Remove ask first, naming the selected member; selecting another member puts the question away (Hailstone, as the gamepad pack).
@@ -1287,6 +1314,13 @@ ItemDisplayWindow (.. #6) over `game/item_display.h`, pieces placed where the ga
 
 #### `lua_ui_social.cpp`
 
+The GuildManagementWnd child `Hailstone_GuildRoster` returns `visible,online,revision` through
+`hs.UI.windows.Text`. The counts apply the MemberList offline and alt filters. Compare the entire value
+to detect changes, even when a roster refresh, rank name, presence, class colour or public note changes
+without changing the counts. Selection remains the third answer of `ListInfo`. Reading counts or column
+headers leaves the rows unformatted. The window caches requested rows across frames, and bulk reads
+such as `WindowList` and `/outputfile guild` still return every filtered row.
+
 FriendsWindow, GuildManagementWnd, RaidWindow. A raid roster's `hs.ListClick("RaidWindow", list, row, "right")` or `RAID_MemberActionsButton` opens the member's shared menu (`menus.lua`), which rechecks membership and permissions when activated.
 
 #### `lua_ui_socialedit.cpp`
@@ -1344,8 +1378,9 @@ AchievementsWnd and AchievementWnd (`achievements.lua`, both packs; `lib/achieve
 - Missing counts stay unavailable; a known zero is real. Satisfaction never implies counts or completion. Type 3 is descriptive only.
 - Comparison rows match by bucket and component ID. Received text is plain.
 
-**Tracker API.** `hs.UI.achievements.Tracked(ids[, revision])` reads the compact own-progress view for the Objectives HUD
-independently of the selected detail. See [Achievement tracking](ui-api.md#achievement-tracking).
+**Tracker API.** `hs.UI.achievements.Tracked(ids[, revision[, expanded]])` reads the player's own progress for the
+Objectives HUD independently of the selected detail. Each pin can request a preview or the full list.
+See [Achievement tracking](ui-api.md#achievement-tracking).
 
 **Achievement actions** return `(accepted, reason)`; indices are unsigned 32-bit integers, tokens exact decimal strings, and the connection rechecks both.
 
@@ -1363,6 +1398,14 @@ independently of the selected detail. See [Achievement tracking](ui-api.md#achie
 MapViewWnd, MapToolbarWnd and EditLabelWnd (`map.lua`, `maptoolbar.lua`, `editlabel.lua`) over `game/map_data.h`.
 
 **Map files.** `maps/<zone>.txt` (layer 0) and `<zone>_1.txt`..`_3.txt`, with `L x1, y1, z1,  x2, y2, z2,  r, g, b` and `P x, y, z,  r, g, b,  size,  text_with_underscores` records, named by the zone's short name (EQG zones alike). Map coordinates are (−X, −Y, Z) of the game's spawn axes, i.e. (−world.y, −world.x, z) here.
+
+The file reader finds and parses all four layers together on zone entry, even when the map window is closed, so
+the minimap can use them. A new zone entry, map pack or atlas selection supersedes the previous request. The zone
+name and player marks are available while the layers load. The frame measures label text with the current fonts,
+publishes the lines and labels together and refreshes an open search. A late world box changes only the view bounds.
+The editing tools and Save wait for a complete map. If a layer is listed but cannot be read, the other layers stay
+visible. A chat message explains that reopening the map retries the load. A Clear question belongs to the map that
+opened it. Opening the map through a failed Find scans the installed packs just like opening it by hand.
 
 **Drawing**, as MapViewMap::Draw: the 472 × 360 fit; zoom (wheel ×1.5, buttons ×1.1, kept across zones, 1000 at first); pan; layer, label and height filters; label placement (24 places) and search; the maps directory combo (`Main` `MapSkin`); lines, labels, the line being walked, group members, the player's arrow (Sense Heading over 190, else a plus) along the compass heading, and "Range = n". Other players, NPCs and the target are not drawn; the modern map's Find marks are a Hailstone addition.
 
@@ -1581,7 +1624,15 @@ The info panel, spawn list and "Lua UI" control window are off unless `ui.dev_wi
 
 Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loop's phases (60-frame average beside the slowest of the last 300), renderer counts, memory and traffic.
 
-**With frame generation** (docs/graphics.md "Frame generation"): the headline shows rendered and displayed rates (`app::frame_rates`); a section adds the share of frames with an in-between frame, totals and skip reasons (a cut or resize; no free swapchain image), present mode and image count, the last wait for the second image, and frame generation's GPU time where the device can time it. The graph and phases stay per real frame.
+The graph, percentiles and phases measure main-loop updates. Skipped draws still contribute elapsed time.
+Rendered FPS counts submitted frames. Displayed FPS counts images accepted for presentation, including repeats
+and generated images, independently of the real image's result. It cannot measure when a monitor shows a pixel.
+The developer HUD and bug reports use the rate of real images accepted for presentation.
+
+**With frame generation** (docs/graphics.md "Frame generation") the performance window also shows the share of
+submissions with an accepted in-between image, repeats at cuts and camera snaps, skipped images, present mode,
+image count, pacing waits and GPU time where available. The GPU pass, frame generation and FSR 3 timers all
+account for wrap at the queue's timestamp bit count.
 
 **Log hitches** (`ui.perf_log_hitches=1`) logs every frame over 2.5 times the typical frame time (20 ms at least) as `perf: hitch ...`, phases longest first, then sections of 1 ms or more (`; in it: ...`). The typical frame time is a running average of the frames that were not hitches; after 30 hitches in a row it starts again from the latest frame, so a lasting drop in frame rate (a heavier zone, a slower power state) is not logged as a hitch every frame.
 

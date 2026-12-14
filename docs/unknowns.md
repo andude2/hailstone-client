@@ -193,16 +193,13 @@ Short entries stay on one line.
 
 The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/research/shared-gpu-memory.md):
 
-- **Reads after the lease ends.** `player`
-  - When sharing stops, a client copies its imports into its own images (`GpuSharedCache::localize`), reading each import once more after leaving the lease.
-  - A client whose shared frame did not finish within 2 seconds gives up the lease (by disconnecting) while that frame may still be running.
-  - Vulkan gives an external image to one instance at a time. Both cases only read immutable images every client
-    keeps in `SHADER_READ_ONLY_OPTIMAL`; the copy's change to `TRANSFER_SRC_OPTIMAL` is on the client's own image object.
-  - Unknown: whether a driver may rewrite such an image's memory (compression metadata) on that transition.
-  - Settle: Khronos guidance or the driver vendors' word on external images. A validation-layer run of the failure
-    paths on AMD, NVIDIA and Intel would at least rule out API misuse.
-- **Failure paths** `player` (broker killed, a client killed holding the lease, lease timeout, hung frame,
-  localisation): unit-tested only, not on Windows with real GPUs.
+- **Failure paths** `player`
+  - A client denied a lease skips the imported work and rebuilds privately from the original assets. A slow
+    frame keeps its lease until GPU completion. A real device loss triggers renderer recovery.
+  - Verify on Windows with two or more active clients and Vulkan validation. End the broker, end a client
+    holding a lease, delay a lease beyond five seconds and stall a frame. Check the remaining clients, private
+    reload, texture contents and lifetime during recovery. A peer disconnect during a stalled GPU submission
+    still needs testing at the broker's idle limit.
 
 ## Network and session
 
@@ -297,6 +294,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: tracing `CGuildMgmtWnd::WndNotification`'s GotoURL case.
 - **Login receive-idle timeout.** `player` A client choice of 14.8 s. The original login manager sets no receive-idle
   limit; what the original login owner does with a silent link is not traced.
+- **World and zone admission progress.** `player` Hailstone gives each required step 180 seconds even on a live
+  transport (docs/protocol/rof2-packets.md "Admission progress"). The original's response to a missing step
+  while keepalives continue is unverified. Trace the world and zone entry waits with a delayed application reply.
 - **Chat link (UCS) timeouts and retries.** `player`
   - Follows UniversalChatProxy_Connect @0x7f0040's Params (chat_server.cpp `ucs_session_options`) and the owner check in
     UniversalChatProxy_GiveTime @0x7efea0 (every 5 s, unacknowledged data over 30 s ends the link).
@@ -359,14 +359,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: a capture of a destructible spawn with a suffix, or the original's register use at `UnSerializeSpawn`.
 - **Plugins' WebSocket connections on Windows and over TLS.** `server`
   - Now: the WinHTTP back end (`platform/websocket.cpp`) is written from Microsoft's documentation and is on
-    (`HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off). It is built with MSVC and clang-cl and its unit tests run
-    under Wine, whose WinHTTP differs from Windows' in places (docs/ci.md, "Problems the first runs showed" note 5);
-    it has not run on Windows itself. A run there (the websocket and native-plugin cases, and a plugin's `wss://`
-    connection to a real service) must still show:
-    - The cases with a ping that carries a payload, which check less or nothing under Wine: that Windows answers a
-      ping with its payload (RFC 6455 5.5.3; Microsoft's pages do not say), never loses the stream over one, and
-      keeps its own pong out of a `WinHttpWebSocketSend` running on the sender thread ("a ping in the middle of a
-      large upload").
+    (`HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off). The loopback tests run on Windows and under Wine.
+    On Windows a ping during a large upload could change the bytes received without changing the message length.
+    With 8 KiB fragments the receiver got the original message and matching pong. Wine differs (docs/ci.md).
+    Still to check on Windows, including against a real service over TLS
     - Whether WinHTTP answers a ping while no `WinHttpWebSocketReceive` is pending: the reader stops receiving while
       the caller's receive buffer is full. Wine answers only inside a receive.
     - "An upgrade that is never answered" ending near its 1 s with `ERROR_WINHTTP_TIMEOUT`, and how long a close while
@@ -385,8 +381,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     - The timeouts after the upgrade: whether the WebSocket handle takes over the request's receive timeout (set to
       none before `WinHttpWebSocketCompleteUpgrade`) or its own (Wine: a 30 s socket timeout that sends an
       unsolicited pong and waits on), and whether a send to a peer that stopped reading ever times out.
-    - "A caller that does not read holds the peer back" with something left waiting on the server (Windows' loopback
-      buffers; a WARN under Wine).
     - An IPv6 address (cracked by `WinHttpCrackUrl` as `http_get` does), and whether WinHTTP checks the server's
       `Sec-WebSocket-Accept` (libcurl does not).
   - The real fix for the closes that wait is WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`, docs/todo.md), where
@@ -412,9 +406,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - A hand-extracted Hailstone folder has no record of what was shipped (`update/installed.txt`), so its first update
     removes none of the files a release dropped; later updates do (docs/updater.md).
   - Settle: a file list in the first-install archives.
-- **Windows paths of the updater.** `player` WinHTTP, and renaming the running `hailstone.exe`, `SDL3.dll` and CEF's
-  DLLs into `update/previous/`, are written from Microsoft's documentation and compile, but have not run. Settle: a
-  release installed and updated on Windows.
+- **Windows paths of the updater.** `player` A scratch install exercises a running program and its loaded SDL library
+  through install and rollback. Still open are the WinHTTP download and the browser files in a full release.
+  Settle with a release installed and updated on Windows.
 - **Other windows on the same folder.** `player` Hailstone windows on the same folder that the client did not start
   itself (not the box set's) are not seen when it installs an update at quit.
 
@@ -533,6 +527,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     "Trades out of reach"), when the NPC dies or leaves, or when the Give window is hidden.
   - Settle: the log says which close it was (`trade with <name>: cancelled, ...`, `trade: the give window was closed`);
     the next occurrence settles it.
+- **NPC hand-in warning.** `trace` The Give window asks before handing over an item with a filled,
+  visible augment socket. The text is Hailstone's. Check CGiveWnd's warning in RoF2 with a socketed item
+  to settle the exact wording and whether hidden sockets also prompt.
 - **Trade answers nobody asked for.** `player` (docs/mechanics.md "Trade answers nobody asked for"). Hailstone cancels a
   TradeRequestAck that does not answer its own waiting request, closes an open trade with it, and refuses requests while
   its own waits. A deliberate change from the original, against EQEmu re-pointing the trade.
@@ -663,25 +660,34 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Combat, abilities and spells
 
+- **A cast the server never answers.** `player`
+  - Unknown: whether RoF2 ever ends a cast, or takes off its pending request (IsItemPending), without the server's
+    OP_ManaChange or a zone change. EQEmu answers nothing when a gem holds another spell on the server
+    (Handle_OP_CastSpell) or for an InterruptSpell without a spell while it is not casting (`/stopcast` included).
+  - Now: Hailstone's `cast_reply_timeout` (on by default) lets the cast go after its cast time and recovery (at least
+    1.5 s); off, the client waits for the next zone, with every gem locked
+    (`GameConnection::expire_cast_reply`).
+  - Settle: the original's cast and pending paths traced past StopSpellCast, or the original client against a stock
+    server given a gem that holds another spell there.
 - **A melee push while riding.** `player`
   - Unknown: IWasHit (@0x5a07b0) adds a melee hit's force to the rider's own speeds, never the mount's; whether the
     rider's speeds move it while seated was not traced (getting off copies the mount's speeds over them, @0x590510).
   - Now: a mounted player is not pushed (`GameConnection::report_successful_hit`); on foot the push applies.
   - Settle: the rider's per-frame physics while mounted in DoMainLoop, or a mounted player hit with force on a stock
     server under the original client.
-- **A cure's counters after a fade.** `player` EQEmu fades a fully cured buff before the cure's landing OP_Action.
-  - Now: the client skips its counter prediction for that type only when both arrive in the same network update (one `GameConnection::update`).
-  - In different updates, the next debuff of that type shows fewer counters than the server holds (its icon stays;
-    EQEmu sends no `slot_data` to correct it). A natural fade of the same type in the same update also skips a real
-    partial cure's display.
-  - Settle: EQEmu sending `slot_data` in `ENCODE(OP_Buff)`, or a live capture showing the two never split.
-- **Counters at zone-in.** `player`
-  - Unknown: `OP_BuffCreate` has no `slot_data`, and `ProfileBuff.counters` is decoded but not mapped to `BuffSlot.slot_data`.
-  - Now: when a cure reaches such a buff, the client stops predicting and leaves its removal to the server; it does not
-    empty the icon or guess which other buff the cure removes. Locally placed buffs and buffs with nonzero `OP_Buff`
-    slot data have known counters.
-  - Settle (to predict from zone-in data): confirm how the profile's count maps to per-effect slots (see "Spell gems and
-    buff stacking" in [mechanics.md](mechanics.md)).
+- **Directional shadow step around moving actors.** `player`
+  - Unknown: exact mode 2 sweep actor selection, boundary rounding and the final position report timing on live RoF2.
+  - Now: use Hailstone's zone mesh, switch and vehicle probes, animated obstacles and zone regions. Require a
+    floor and send the final position immediately. See [Directional shadow step](mechanics.md#directional-shadow-step).
+  - Settle: compare a cast on a moving platform and beside a zone line against the original's position updates.
+- **Mixed counter types and unpaired cures.** `player`
+  - Unknown: how a single profile total should display across several positive counter types. A success without
+    its opening OP_Action also gives no way to identify the cause of a fade from an earlier update.
+  - Now: restore single-type totals, keep mixed totals unknown and pair intervening fades with the matching
+    success on the player across updates. A success alone uses only same-update fades. A new opening replaces
+    the previous one, so nested spells on the player can lose the pairing.
+  - Settle: per-effect server data or captures of mixed buffs and nested cures with the remaining counts.
+    See [Cure counters](mechanics.md#cure-counters).
 - **The combat flag across a zone change.** `player`
   - Now: OP_PlayerProfile's rest timer starts the downtime only (PcClient_ApplyPlayerProfileData @0x57a04a), as the
     original does, and the combat flag (+0x31bc) keeps its last OP_RestState value. A new login starts out of combat.
@@ -745,6 +751,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     renderer fades no actor yet, so it is 1 in play.
   - An actor's own emitters (CActor::vf126 @0x1003a950, the DLL's own caller of the creator) take the moddat.ini
     PESFactor of the point's actor.
+  - Some equipment files name absent points or emitter definitions outside the installed actor table. The
+    client skips these effects. Whether the alternate index applies requires a matching file set and an
+    observed selection by the original client. The model viewer reports these separately from items without
+    drawable materials. Confirm whether the latter are intentional placeholders before substituting geometry.
   - Floor flag: an entry with the floor flag (.prt +0x5c) is made on the floor below its point (a sweep down, + 0.05)
     with the actor's matrix and no point, so it does not follow the actor. What makes it again as the actor moves was
     not traced, so the client keeps it on its point.
@@ -801,7 +811,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - The modern pack also makes an inventory slot's hotbutton when the left button drags off the slot, not only on the
     half-second hold (CInvSlotWnd::HandleLButtonHeld). The hold's length is taken as the right button's 500 ms.
   - The original's left button released off the slot (not held) is taken as the click on the slot pressed.
-- **Not implemented:** `player` `/gems` (the Gems mini-game window).
 - **`/spellscribe`.** `trace` Sends opcode 0x51e5 only when the world's OP_LogServer +0x18 is non-zero. EQEmu sends 0
   (and has no handler), so it does nothing there. The two numbers it reads are unused in the original too.
 - **`/offlinemode`.** `player`
@@ -933,9 +942,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Looting: questions open when the session ends.** `player`
   - When the loot session ends (OP_LootComplete, unk_CLootWnd_ResetLootSession) with a NO DROP or Loot All question
     open, the client drops the question unanswered and clears the window's popup flag (+0x398), so a later yes cannot
-    loot that slot of the next corpse.
-  - Unknown: whether the original's ConfirmationDialog outlives the session.
-  - Settle: reading what ResetLootSession does to an open dialog 100 / 0x65.
+    loot that slot of the next corpse. Hailstone also clears the corpse's quantity slider on close.
+  - Unknown: whether the original's ConfirmationDialog or quantity slider outlives the session.
+  - Settle: reading what ResetLootSession does to an open dialog 100 / 0x65 and CQuantityWnd.
   - A zone change, and a disconnect, drop every open and waiting question the same way (their side state, such as an
     augment's pending request, taken back as a no would).
 - **Shared bank slots** `player` are always usable; the server refuses when the feature is off.
@@ -958,6 +967,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   its item clicks, casts, memorizing, augments and guild bank requests; loot, merchant, bank, book and combine requests
   are not counted.
 - **Bazaar.** `player`
+  - The parcel fee uses EQEmu's packed 14-byte delivery update or the 16-byte RoF2 layout, with the original
+    estimate until one arrives. A live search and purchase with a known delivery rate would settle which layout
+    is sent and whether the displayed fee matches the debit, including a fractional copper result.
   - A failed purchase is recognised by EQEmu's echo (trader id and already-sold 0xffffffff). Not tried live.
   - The trader stall check uses the movement's `pTouchingSwitch` (the floor switch under the player, `game/mechanics/touching_switch.h`).
     When a static floor or decorative mat stops that sweep first, Begin Trader also checks the live stall model's
@@ -1143,6 +1155,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **First encounters and appearance churn in a live crowd.** `player` The renderer prioritizes the player, target and
+  visible in-range models and drops unused looks from both caches. Measure time to first pose for a newly selected
+  target, frame times, direct and worker model times, and settled memory across
+  repeated visits. Check how much time first uploads still spend on default textures and the shared library lock.
 - **The race change result's starting city.** `server` Handle_RaceChangeResult @0x4ba750 stores the reply's +8 at
   the character's +0x295c; the client decodes it but keeps it nowhere. Settle: what reads +0x295c in the original.
 - **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
@@ -1333,6 +1349,14 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## World rendering
 
+- **EQG zone MPL coverage.** `player` The client uses the actor RGB blend and scaled base UVs for ordinary
+  zone materials. Compare a fixed Crescent Reach prop and terrain patch with reference images to settle
+  whether any material class uses a different UV set or blend.
+
+- **Device resets during scene loading.** `player` An interrupted build retains the zone and retries with a
+  replacement device. CPU tests cover the renderer guards and repeated-loss policy.
+  - Open: verify the same character resumes in the requested zone after a driver reset during upload or descriptor
+    creation, including a second loss during recovery, under validation on dedicated test hardware.
 - **Radeon MSAA qualification.** `player`
   - Recorded Windows Plane of Knowledge checks: RX 9070 XT at 1/2/4 samples, AO off, the depth pre-pass and classic
     lighting; RTX 3070 and integrated AMD at 4x; RX 9070 XT's single-sample Temporal/FSR 3.1 paths with and without
@@ -1392,6 +1416,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     ambient illumination and A replacing material gloss. `CB1`/`CBS1` use full RGB normals.
   - Static-model effect selection for the `CBGG1` alias is untraced; it keeps the shared-class interpretation.
   - Modern HDR gain 2.5 and the weather treatment are Hailstone rendering choices.
+- **Dranik's Catacombs A banners.** `player`
+  - Unknown: the appearance and vertex lighting of the 21 placements with mismatched model names.
+  - Now: after an exact miss, the two declarations use the corresponding passable underscore models in that archive.
+    The stock folder has no matching placement lighting files, so the meshes keep their own colors.
+  - Settle: compare the orientation, lighting and placement against a confirmed reference in the zone.
 - **EQG winding.** `player` EQG triangles are treated as counter-clockwise front faces (found by testing).
 - **WLD.** `player`
   - Placements with Z = -32768 are loaded as stored.
@@ -1666,9 +1695,10 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 - **Placement fidelity.** `server` Collision movement uses a sphere sweep and a ground or ceiling probe. Confirm
   edge contacts, wall rotation and reset defaults, and placement bounds for NPC items in live multi-level housing.
   The preview starts in cursor mode or the next available mode.
-- **Saved layouts.** `server` Saving named layouts, reconciling items for a scoped restore, and undoing a restore
-  are open. Restore sends one bulk operation after creating an undo snapshot. A matching server handler or a
-  request and reply fixture is needed to verify success, rejection, and partial application.
+- **Saved layouts.** `server` Hailstone saves a local layout and Undo snapshot. It restores matching free-mode
+  objects in the current estate through ordinary placement requests. Verify the item serial, transform, area,
+  permission and reply ordering on a housing server. The original sends one bulk operation after creating an undo
+  snapshot. Its request and reply need a handler or fixtures for success, rejection and partial application.
 - **Placement's area check and reply.** `server`
   - Uses the areas in the server's axis order, as occupancy does. The original asks with the actor's position and box;
     the axis order there is not confirmed.
@@ -1874,7 +1904,27 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Now: the 16 bytes are not read; the gravity is its pull down alone (the direction's z times its strength); the
     first texture is drawn. A modified client's loader of these models does the same with gravity and textures.
   - Settle: emitters of the newer kind compared, side by side, with a viewer that draws them as their own client does.
-- **Which EQ sound kind a creature's sound takes.** `player` (`assets/m2/m2_creatures.cpp` eq_kind_sounds;
+- **Where a creature without held-item hand points holds EQ's items.** `player` (`assets/m2/m2_creatures.cpp`
+  m2_creature_model; docs/m2-models.md "Creature models")
+  - Unknown: nothing to settle from the original: EQ's items in a creature's hands are Hailstone's own. Many
+    creatures have no attachment 1 or 2 (the hand points the other client holds items at), only their spell hand
+    points (21 left, 22 right), which may sit off the palm.
+  - Now: a hand without its own point holds EQ's items at its spell hand point; a shield without point 0 goes to the
+    left hand. A race block's grips move them where they sit wrong.
+  - Settle: in game, against creatures that have both kinds of point, comparing where each sits.
+- **A CASC install's geoset groups a row names nothing for.** `player` (`assets/m2/m2_creatures.cpp` geoset_ids_of,
+  m2_creature_model; docs/m2-models.md "Creature models")
+  - Unknown: what the newer client shows of a geoset group a row's `CreatureDisplayInfoGeosetData` rows leave out,
+    and of a row that has none; and that a pair's index is its group less one.
+  - Now: a pair (index, value) shows (index + 1) x 100 + value; a group with no pair is hidden; a row with no pairs
+    shows every variant (as a 3.3.5 row's geosets 0). From the data alone: of `fileid\1339502.m2`'s 159 rows, all
+    name 1xx (its legs), 110 name 2xx and 97 name 3xx (its shoulder pads); value 1 is named as often as any; none of
+    the 69,285 pairs names 0.
+  - Seen: drawn so, three rows of `fileid\1339502.m2` look whole by eye (2026-12-11): 86043 (103 203) with bare
+    shoulders, 68635 (109 304) with one set of shoulder pads, 68925 (101 201 301) without armour; before, all four
+    sets of shoulder pads overlapped.
+  - Settle: a few rows drawn side by side with the newer client, a shoulder-padded and a bare one of the same model.
+ `player` (`assets/m2/m2_creatures.cpp` eq_kind_sounds;
   docs/m2-models.md "Creature sounds")
   - Unknown: nothing to settle from the original: EQ's 44 kinds and a creature's CreatureSoundData sounds are two
     clients' lists, and the match between them is Hailstone's choice, opt-in by a race block's `sounds = creature`.

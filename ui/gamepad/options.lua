@@ -188,6 +188,16 @@ local function upscalerChoices()
   return choices
 end
 
+local function upscalerRow()
+  local choices = upscalerChoices()
+  local active = API.settings.Option("active_upscaler")
+  local label = "Upscaler (next start)"
+  if active and active ~= API.settings.Option("upscaler") then
+    label = "Upscaler (running " .. (choices[active + 1] or "an add-on") .. ")"
+  end
+  return optionRow(label, "upscaler", choices)
+end
+
 -- The upscale quality presets (render/temporal.h UpscaleQuality: 0 Native AA .. 4 Ultra Performance), each a render
 -- scale; 5 Custom (another render scale) shows but is stepped past.
 local function upscaleQualityRow()
@@ -815,6 +825,7 @@ local PAGES = {
         { "Auto-inventory fills pack stacks first", "pack_stacks_first", true },
         { "Put down items while casting", "cast_put_down", true },
         { "Hot buttons while casting", "buttons_while_casting", true },
+        { "Unlock gems the server never answers", "cast_reply_timeout", true },
         { "Use tell windows", "use_tell_windows" },
         { "Attack until XTarget clear", "attack_until_xtarget_clear", true },
         { "Auto Target Attackers", "auto_target_xtarget", true }, { "Face target on attack", "face_on_attack", true },
@@ -882,6 +893,7 @@ local PAGES = {
       fontRow(),
       detectGraphicsRow(),
       optionRow("Shadows", "shadows", { "Off", "Low", "Medium", "High" }),
+      optionRow("Point light shadows", "light_shadows", { "Off", "1", "2", "3", "4", "5", "6", "7", "8" }),
       optionRow("Keep far shadows", "shadow_keep", "bool"),
       rangeRow("Shadow clip plane", "shadow_clip_plane", 0, 100, 5,
         function(v) return string.format("%d (%d units)", v, v * 5 + 10) end),
@@ -889,7 +901,7 @@ local PAGES = {
       upscaleQualityRow(),
       optionRow("Render scale", "render_scale", { 33, 100, 1, " %" }),
       sharpeningRow(),
-      optionRow("Upscaler (next start)", "upscaler", upscalerChoices()),
+      upscalerRow(),
       optionRow("Frame generation (Temporal, FSR 3.1)", "frame_gen", "bool"),
       optionRow("Ambient occlusion", "ao", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),

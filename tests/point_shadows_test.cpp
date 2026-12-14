@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "assets/model.h"
+#include "assets/texture.h"
 #include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 
@@ -42,15 +43,69 @@ TEST_CASE("point shadow faces: the major axis picks the face, the other two over
     CHECK(std::abs(edge.ndc.y) < 1.0f);
 }
 
-TEST_CASE("point shadow faces: a box shows on the faces whose side of the light it reaches") {
+TEST_CASE("point shadow faces: a box must reach the padded projection on each face") {
     glm::vec3 light(0, 0, 0);
     // A box east of the light, above and below it.
     CHECK(box_reaches_face(light, 0, {5, -1, -1}, {6, 1, 1}));
     CHECK_FALSE(box_reaches_face(light, 1, {5, -1, -1}, {6, 1, 1}));
-    CHECK(box_reaches_face(light, 4, {5, -1, -1}, {6, 1, 1}));
-    CHECK(box_reaches_face(light, 5, {5, -1, -1}, {6, 1, 1}));
+    CHECK_FALSE(box_reaches_face(light, 4, {5, -1, -1}, {6, 1, 1}));
+    CHECK_FALSE(box_reaches_face(light, 5, {5, -1, -1}, {6, 1, 1}));
+    CHECK(point_shadow_faces(light, {40, 1, 1}, {42, 2, 2}) == 1u);
+    CHECK(point_shadow_faces(light, {-1, -1, -1}, {1, 1, 1}) == 0x3fu);
+    // At a seam the smaller coordinate is just inside the 0.97 margin on its own face.
+    CHECK(point_shadow_faces(light, {100, 98, 0}, {101, 99, 1}) == 0x05u);
+    CHECK(point_shadow_faces(light, {-11, -11, 10}, {-10, -10, 11}) == 0x1au);
+    // Check against lighting.glsl point_shadow_clip for points inside translated boxes.
+    const glm::vec3 origin(13, -7, 24);
+    for (int i = -5; i <= 5; ++i)
+        for (int j = -5; j <= 5; ++j)
+            for (int k = -5; k <= 5; ++k) {
+                const glm::vec3 d(i, j, k);
+                const glm::vec3 p = origin + d;
+                const auto mask = point_shadow_faces(origin, p - glm::vec3(0.1f), p + glm::vec3(0.1f));
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float along = std::abs(d[axis]);
+                    const float transverse = std::max(std::abs(d[(axis + 1) % 3]), std::abs(d[(axis + 2) % 3]));
+                    if (along > 0 && transverse * kPointShadowFaceScale <= along)
+                        CHECK((mask & (1u << (axis * 2 + (d[axis] < 0 ? 1 : 0)))) != 0);
+                }
+            }
     // Wholly above it.
     CHECK_FALSE(box_reaches_face(light, 5, {-1, -1, 2}, {1, 1, 3}));
+}
+
+TEST_CASE("point caster lists include seams, guard bands and lights inside a caster") {
+    const glm::vec3 light(2.0f, 7.0f, -10.0f);
+    CHECK(point_shadow_faces(light, light, 1) == 63);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 0, 0), 1) == 1);
+    CHECK(point_shadow_faces(light, light + glm::vec3(-10, 0, 0), 1) == 2);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 9.8f, 0), 0) == 5);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 8, 0), 1) == 5);
+    CHECK(point_shadow_faces(light, light + glm::vec3(-10, 10, -10), 1) == 38);
+    PointCasterLists lists;
+    lists.add(42, 5);
+    lists.add(43, 1);
+    REQUIRE(lists[0].size() == 2);
+    CHECK(lists[0][1] == 43);
+    REQUIRE(lists[2].size() == 1);
+    CHECK(lists[2][0] == 42);
+    CHECK(lists[1].empty());
+    lists.clear();
+    CHECK(lists[0].empty());
+    CHECK(lists[2].empty());
+}
+
+TEST_CASE("moving a fire keeps earlier authored shadow cubes") {
+    std::vector<assets::PointLight> lights{light_at({0, 0, 10}, 60), light_at({100, 0, 10}, 60)};
+    PointShadows shadows(2);
+    const auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    shadows.mark_built(builds.front());
+    REQUIRE(shadows.slots()[builds.front()].light == 0);
+    lights.resize(1);
+    shadows.refresh_lamps(lights, 1);
+    CHECK(shadows.slots()[builds.front()].built);
+    CHECK(shadows.update(lights, {}, 0.016f).empty());
 }
 
 TEST_CASE("point shadows: the brightest lights near the camera get the slots, nearest built first") {
@@ -79,6 +134,74 @@ TEST_CASE("point shadows: the brightest lights near the camera get the slots, ne
     // Built, they fade in; nothing more to build while the camera stays.
     CHECK(shadows.update(lights, glm::vec3(0.0f), 0.1f).empty());
     CHECK(shadows.slots()[0].strength == doctest::Approx(0.4f + 0.064f).epsilon(1e-3));
+}
+
+TEST_CASE("point shadows: cutouts can animate color without changing the cached shadow") {
+    assets::Image a{2, 1, assets::PixelFormat::RGBA8, {std::vector<std::byte>(8)}};
+    a.mips[0][3] = std::byte{255};
+    auto b = a;
+    b.mips[0][0] = std::byte{128};
+    CHECK(same_shadow_alpha(a, b));
+    b.mips[0][7] = std::byte{1};
+    CHECK_FALSE(same_shadow_alpha(a, b)); // even one alpha step can move the filtered edge
+    b = a;
+    b.format = assets::PixelFormat::BC1;
+    CHECK_FALSE(same_shadow_alpha(a, b));
+    b = a;
+    b.mips.emplace_back(4);
+    CHECK_FALSE(same_shadow_alpha(a, b));
+}
+
+TEST_CASE("point shadows: BC1 cutouts distinguish transparent index three from four-color mode") {
+    assets::Image a{4, 4, assets::PixelFormat::BC1, {std::vector<std::byte>(8)}};
+    a.mips[0][4] = std::byte{3}; // equal endpoints, texel zero transparent
+    auto b = a;
+    b.mips[0][2] = std::byte{1}; // second endpoint higher, still transparent
+    CHECK(same_shadow_alpha(a, b));
+    b.mips[0][4] = std::byte{2};
+    CHECK_FALSE(same_shadow_alpha(a, b));
+    b.mips[0][4] = std::byte{3};
+    b.mips[0][0] = std::byte{2}; // first endpoint higher, index three now an opaque color
+    CHECK_FALSE(same_shadow_alpha(a, b));
+
+    a.mips[0].pop_back();
+    CHECK_FALSE(same_shadow_alpha(a, a));
+    a.width = a.height = 1024;
+    a.mips[0].resize(assets::mip_size(a.format, a.width, a.height));
+    CHECK_FALSE(same_shadow_alpha(a, a)); // a large replacement keeps the conservative refresh
+}
+
+TEST_CASE("point shadows: cutout frames refresh only affected cubes within the build budget") {
+    const std::vector<assets::PointLight> lights = {light_at({5, 0, 10}, 60), light_at({30, 0, 10}, 60)};
+    const ShadowCutout gears[] = {{200, 4}};
+    PointShadows shadows(2);
+    auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto first = builds.front();
+    shadows.mark_built(first, 0, gears);
+    CHECK_FALSE(shadows.cutout_refresh(199, 0));
+    builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto second = builds.front();
+    CHECK_FALSE(shadows.cutout_refresh(200, builds.size())); // the new light comes first
+    shadows.mark_built(second);
+    REQUIRE(shadows.update(lights, {}, 0.25f).empty());
+    shadows.set_live(first, true);
+    CHECK(shadows.cutout_refresh(200, 0) == first);
+    shadows.mark_built(first, 200, gears);
+    CHECK(shadows.slots()[first].live);
+    CHECK(shadows.slots()[first].strength == doctest::Approx(1.0f));
+    CHECK_FALSE(shadows.cutout_refresh(399, 0));
+    CHECK_FALSE(shadows.cutout_refresh(1000, 0)); // a full cycle later
+    // Two changed shadows, one spare build. Even a rapidly looping texture cannot monopolize it.
+    shadows.mark_built(second, 200, gears);
+    CHECK(shadows.cutout_refresh(400, 0) == second);
+    shadows.mark_built(second, 400, gears);
+    CHECK(shadows.cutout_refresh(600, 0) == first);
+    shadows.reset();
+    CHECK_FALSE(shadows.cutout_refresh(600, 0));
+    shadows.resize(0);
+    CHECK_FALSE(shadows.cutout_refresh(600, 0));
 }
 
 TEST_CASE("point shadows: a light keeps its slot against a slightly better one; a new zone empties them") {
@@ -146,8 +269,23 @@ TEST_CASE("point shadows: the moving lights' share of the slots") {
     CHECK(shadows.slot_count() == 5);
     CHECK(shadows.dynamic_slots().size() == 3);
     // The moving lights draw into the live cubes after the zone lights'.
-    CHECK(shadows.dynamic_cube(0) == 8 + 5);
-    CHECK(shadows.dynamic_cube(2) == 8 + 7);
+    CHECK(shadows.dynamic_cube(0) == 10);
+    CHECK(shadows.dynamic_cube(2) == 12);
+}
+
+TEST_CASE("point shadows: every allocated cube has one owner at every light count") {
+    for (std::uint32_t slots = 0; slots <= kMaxPointShadows; ++slots) {
+        PointShadows shadows(slots);
+        std::vector<int> seen(point_shadow_cubes(slots));
+        for (std::uint32_t i = 0; i < shadows.slot_count(); ++i) {
+            ++seen.at(shadows.cube_of(i));
+            shadows.set_live(i, true);
+            ++seen.at(shadows.cube_of(i));
+        }
+        for (std::uint32_t k = 0; k < shadows.dynamic_slots().size(); ++k)
+            ++seen.at(shadows.dynamic_cube(k));
+        for (int count : seen) CHECK(count == 1);
+    }
 }
 
 TEST_CASE("point shadows: the carried light and the brightest spells get the moving slots") {
@@ -199,6 +337,52 @@ TEST_CASE("point shadows: the carried light and the brightest spells get the mov
     CHECK_FALSE(shadows.dynamic_slots()[1].used);
 }
 
+TEST_CASE("point shadows: overlapping bursts keep separate light but share one cube") {
+    PointShadows shadows(8);
+    DynamicShadowLights moving;
+    moving.spells = {source_at({10, 0, 0}, 50), source_at({10.05f, 0, 0}, 50),
+                     source_at({100, 0, 0}, 50)};
+    shadows.set_dynamic(moving, {});
+    SceneLighting lighting;
+    lighting.params.y = 3;
+    for (std::size_t i = 0; i < moving.spells.size(); ++i) {
+        lighting.lights[i].position_radius = glm::vec4(moving.spells[i].position, 50);
+        lighting.lights[i].color = glm::vec4(moving.spells[i].color, 0);
+    }
+    shadows.apply(lighting, {}, {}, 512);
+    CHECK(lighting.point_shadow_params.x == 2.0f);
+    CHECK(lighting.lights[0].color.w == 1.0f);
+    CHECK(lighting.lights[1].color.w == 1.0f);
+    CHECK(lighting.lights[2].color.w == 2.0f);
+    CHECK(glm::vec3(lighting.lights[1].color) == moving.spells[1].color);
+    moving.spells.resize(2);
+    shadows.set_dynamic(moving, {});
+    CHECK_FALSE(shadows.dynamic_slots()[2].used);
+    moving.spells[1].radius = 55;
+    shadows.set_dynamic(moving, {});
+    CHECK(shadows.dynamic_slots()[2].used);
+}
+
+TEST_CASE("point shadows: disabled indoor lamps retire only static slots") {
+    PointShadows shadows(8);
+    const std::vector lamps{light_at({10, 0, 0}, 60)};
+    const auto builds = shadows.update(lamps, {}, 0.25f, render::daylight(12, false, 0, 0, 1, 1));
+    REQUIRE(builds.size() == 1);
+    shadows.mark_built(builds.front());
+    DynamicShadowLights moving;
+    moving.spells.push_back(source_at({50, 0, 0}, 70));
+    shadows.set_dynamic(moving, {});
+    const auto dark = render::daylight(12, false, 0, 0, 1, 0);
+    CHECK(shadows.update(lamps, {}, 0.25f, dark).empty());
+    CHECK(shadows.caster_reach(lamps).count == 1);
+    SceneLighting lighting;
+    shadows.apply(lighting, lamps, {}, 512);
+    CHECK(lighting.point_shadow_params.x == 1.0f);
+    CHECK(lighting.point_shadow_light[0].x == 50.0f);
+    // In daylight the baked term can remain visible even at 0% lamp strength.
+    CHECK(shadows.update(lamps, {}, 0.25f, render::daylight(12, true, 0, 0, 1, 0)).size() == 1);
+}
+
 TEST_CASE("point shadows: few slots all go to the zone's lights") {
     PointShadows shadows(2);
     DynamicShadowLights moving;
@@ -247,16 +431,42 @@ TEST_CASE("point shadows: shadow keys name the first light in the same place, as
     }
 }
 
+TEST_CASE("point shadows: repeated keys share one slot at the strongest score and retain the cache") {
+    const glm::vec3 eye(0.0f);
+    std::vector<assets::PointLight> lights(5, light_at(eye, 60));
+    lights[0].color = glm::vec3(0.01f);
+    lights[4].position.z = 0.05f;
+    lights.push_back(light_at({80, 0, 0}, 60));
+    lights.push_back(light_at({100, 0, 0}, 60));
+    PointShadows shadows(2);
+    const auto builds = shadows.update(lights, eye, 0.1f);
+    REQUIRE(builds.size() == 1);
+    const auto slot = builds.front();
+    CHECK(shadows.slots()[slot].light == 0);
+    CHECK(shadows.slots()[1 - slot].light == 5);
+    CHECK_FALSE(shadows.caster_reach(lights).reaches(eye, 1));
+    shadows.mark_built(slot);
+    lights[4].color *= 2.0f;
+    shadows.update(lights, eye, 0.1f);
+    CHECK(shadows.slots()[slot].built);
+    CHECK(shadows.slots()[slot].strength == doctest::Approx(0.4f));
+    CHECK(shadows.caster_reach(lights).reaches({61, 0, 0}, 2));
+    CHECK_FALSE(shadows.caster_reach(lights).reaches({63, 0, 0}, 2));
+    shadows.reset();
+    lights[4].position = {0, 15, 0};
+    shadows.update(lights, eye, 0.1f);
+    CHECK(shadows.slots()[0].light == 4);
+    CHECK(shadows.slots()[1].light == 0);
+}
+
 TEST_CASE("point shadows: a zone light's entry holds its key; the scene's lights carry their entries") {
     std::vector<assets::PointLight> lights = {light_at({0, 0, 0}, 60), light_at({0, 0, 0}, 60)};
     PointShadows shadows(8); // 5 for the zone, the carried light's and the spells' after
     DynamicShadowLights moving;
     moving.carried = source_at({1.5f, 2.25f, 4.0f}, 65.0f);
     shadows.set_dynamic(moving, glm::vec3(0.0f));
-    // One cube is built a frame: both in two.
-    for (int frame = 0; frame < 2; ++frame)
-        for (std::uint32_t b : shadows.update(lights, glm::vec3(0.0f), 0.016f)) shadows.mark_built(b);
-    shadows.update(lights, glm::vec3(0.0f), 1.0f);
+    for (std::uint32_t b : shadows.update(lights, glm::vec3(0.0f), 0.016f)) shadows.mark_built(b);
+    CHECK(shadows.update(lights, glm::vec3(0.0f), 1.0f).empty());
     SceneLighting lighting;
     // The scene's lights: the carried one first, a light the zone has, one with no shadow.
     lighting.params.y = 3.0f;
@@ -265,13 +475,12 @@ TEST_CASE("point shadows: a zone light's entry holds its key; the scene's lights
     lighting.lights[2].position_radius = glm::vec4(500.0f, 0.0f, 0.0f, 60.0f);
     lighting.lights[2].color.w = 7.0f; // an old tag goes
     shadows.apply(lighting, lights, glm::vec3(0.0f), 512);
-    // Both zone lights are chosen (the second shares the first's key), then the carried light.
-    REQUIRE(lighting.point_shadow_params.x == 3.0f);
+    // Both zone lights share a cube, followed by the carried light.
+    REQUIRE(lighting.point_shadow_params.x == 2.0f);
     CHECK(lighting.point_shadow_slot[0].z == 1.0f);
-    CHECK(lighting.point_shadow_slot[1].z == 1.0f);
-    CHECK(lighting.point_shadow_slot[2].z == 0.0f); // a moving light has no key
-    CHECK(glm::vec3(lighting.point_shadow_light[2]) == moving.carried->position);
-    CHECK(lighting.lights[0].color.w == 3.0f);
+    CHECK(lighting.point_shadow_slot[1].z == 0.0f); // a moving light has no key
+    CHECK(glm::vec3(lighting.point_shadow_light[1]) == moving.carried->position);
+    CHECK(lighting.lights[0].color.w == 2.0f);
     CHECK(lighting.lights[1].color.w == 1.0f); // the first entry in its place
     CHECK(lighting.lights[2].color.w == 0.0f);
     // Lights past the count are left alone.

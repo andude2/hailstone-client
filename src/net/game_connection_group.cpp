@@ -54,26 +54,6 @@ std::string base_name(std::string n) {
     return n;
 }
 
-const game::Spawn* group_member_spawn(const game::WorldState& world, const std::string& name) {
-    for (const auto& [id, s] : world.spawns) {
-        if (s.is_corpse || (!iequals(s.name, name) && !iequals(base_name_view(s.name), name) &&
-                            !game::display_name_iequals(s.name, name))) continue;
-        if (game::Spawn::GetSpawnType(&s) != game::eSpawnType::MOUNT) return &s;
-    }
-    return nullptr;
-}
-
-const game::Spawn* group_pet_of(const game::WorldState& world, std::uint32_t owner) {
-    if (owner == 0) return nullptr;
-    for (const auto& [id, s] : world.spawns) {
-        // Mercenaries can also carry MasterID. Use the live, targetable pet linked by that ID. RoF2 reads the owner's
-        // PetID (+0x2b4) instead; which spawns it can name is not traced (docs/unknowns.md "Group pet targeting").
-        if (s.pet_owner_id == owner && id != owner && s.targetable && !s.is_corpse && !s.temp_pet && !s.mercenary &&
-            game::Spawn::GetSpawnType(&s) == game::eSpawnType::PET) return &s;
-    }
-    return nullptr;
-}
-
 // CGroupBase's member list and HandleWorldMessage_Group (game/group_rules.h,
 // vector-checked) on GroupState: member handles are slot indices, and 6 is a
 // member HandleWorldMessage_Group just created.
@@ -433,6 +413,12 @@ void GameConnection::set_pet_list(std::vector<game::PetInfo> list) {
                                       [&](const game::PetInfo& e) { return e.spawn_id == pets_.focused; });
     auto focused = pets_.focused;
     if (!focused_listed) focused = pets_.list.empty() ? 0 : pets_.list.front().spawn_id;
+    if (focused != pets_.focused) {
+        pets_.pet_target = 0;
+        // The list can replace one pet with the next before its spawn arrives.
+        // Presence retained across a respawn belongs only to the previous ID.
+        if (!world_.spawns.count(focused)) pet_present_ = false;
+    }
     set_window_pet(focused);
     log::debug("pet list: {} pet(s)", pets_.list.size());
 }
@@ -443,7 +429,12 @@ void GameConnection::update_pet_presence() {
     // changes to there being one, ReissueToggledPetCommands (game::pet_commands_to_reissue) sends the toggles that
     // are on to the new pet, before the packets after its spawn (the server's OP_PetCommandState among them). The
     // window's showing and hiding (PopupOnPet) is the window's own (app/lua_ui_misc.cpp).
-    bool has = pet_window_linked() && pets_.focused && world_.spawns.count(pets_.focused);
+    // Hailstone's extension for a server with several pets (PetState::list): a listed pet that was there stays there
+    // while the server replaces its spawn (a delete, then the spawn again), so that does not send its toggles again;
+    // the commands toggle, and a second one would switch taunt off. The list does not make a pet be there before
+    // its spawn came. Without a list this is the original's rule.
+    bool has = pet_window_linked() && pets_.focused &&
+               (world_.spawns.count(pets_.focused) || (pet_present_ && pets_.listed(pets_.focused)));
     if (has == pet_present_) return;
     pet_present_ = has;
     if (!has) return;
@@ -458,6 +449,9 @@ void GameConnection::note_pet_spawn(const game::Spawn& s) {
     // NMS re-sends the focused pet's spawn when the focus changes.
     if (world_.player_id == 0 || s.pet_owner_id != world_.player_id || s.temp_pet || s.is_corpse || s.id == world_.player_id) return;
     if (pets_.focused != s.id) {
+        // The window's pet went while listed (update_pet_presence kept it) and a pet the list does not have comes:
+        // a new pet, which gets the toggles.
+        if (!world_.spawns.count(pets_.focused) && !pets_.listed(s.id)) pet_present_ = false;
         pets_.focused = s.id;
         pets_.pet_target = 0;
         pet_buffs_.clear();
@@ -469,12 +463,7 @@ void GameConnection::forget_pet_spawn(std::uint32_t spawn_id) {
     if (pets_.focused != spawn_id) return;
     // NMS despawns and respawns the focused pet within one update; keep the
     // focus on a listed pet so the window does not flicker, else drop it.
-    bool listed = std::any_of(pets_.list.begin(), pets_.list.end(),
-                              [&](const game::PetInfo& p) { return p.spawn_id == spawn_id; });
-    if (listed) {
-        update_pet_presence(); // the spawn is gone until NMS sends it again
-        return;
-    }
+    if (pets_.listed(spawn_id)) return; // and it stays there for update_pet_presence
     pets_.focused = 0;
     pets_.pet_target = 0;
     pet_buffs_.clear();
@@ -787,6 +776,11 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
         break;
     case Op::PetBuffWindow:
         if (auto bi = decode_buff_icons(p)) {
+            // Hailstone's extension for a server with several pets (PetState::list): it sends each pet's buffs, and
+            // the window stays on its pet, whose spawn alone moves it (note_pet_spawn). Another listed pet's packet
+            // is dropped. Without a list the packet's pet is the window's, as in the original.
+            if (bi->entity_id != pets_.focused && pets_.listed(bi->entity_id) && pets_.listed(pets_.focused) &&
+                world_.spawns.count(pets_.focused)) break;
             if (bi->all_buffs || bi->entity_id != pets_.focused) pet_buffs_.clear();
             if (!bi->entity_id) break;
             pets_.focused = bi->entity_id;
@@ -899,13 +893,17 @@ void GameConnection::group_disband() {
     send_zone(encode_group_generic(Op::GroupDisband, GroupGeneric{me, me}));
 }
 
+const game::Spawn* GameConnection::group_member_spawn(const game::GroupMember& member) const {
+    return group_.member_spawn(world_, member);
+}
+
 const game::Spawn* GameConnection::group_member_pet(const game::GroupMember& member) const {
-    const auto* owner = group_member_spawn(world_, member.name);
-    return owner ? group_member_pet(owner->id) : nullptr;
+    const auto* owner = group_member_spawn(member);
+    return owner && !owner->is_corpse ? group_member_pet(owner->id) : nullptr;
 }
 
 const game::Spawn* GameConnection::group_member_pet(std::uint32_t owner_id) const {
-    return group_pet_of(world_, owner_id);
+    return group_.pet_of(world_, owner_id);
 }
 
 void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
@@ -918,14 +916,14 @@ void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
         const auto& member = group_.slots[k];
         if (member.name.empty()) continue;
         if (row++ == n) slot = k;
-        const auto* spawn = group_member_spawn(world_, member.name);
-        w.members[k] = spawn ? static_cast<int>(spawn->id) : -1;
+        const auto* spawn = group_member_spawn(member);
+        w.members[k] = spawn && !spawn->is_corpse ? static_cast<int>(spawn->id) : -1;
     }
     w.selected = group_member_targeted_;
     w.target = world_.target_id ? static_cast<int>(world_.target_id) : -1;
     w.player = world_.player_id ? static_cast<int>(world_.player_id) : -1;
     w.pet_id_of = [&](int owner) {
-        const auto* pet = group_pet_of(world_, static_cast<std::uint32_t>(owner));
+        const auto* pet = group_member_pet(static_cast<std::uint32_t>(owner));
         return pet ? static_cast<int>(pet->id) : -1;
     };
     w.spawn_by_id = [&](std::int32_t id) { return world_.spawns.count(static_cast<std::uint32_t>(id)) ? id : -1; };
@@ -1310,6 +1308,7 @@ void GameConnection::reset_group_leadership() {
 }
 
 void GameConnection::reset_raid_leadership() {
+    raid_replay_ = {};
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_assist_names = {};
@@ -1327,7 +1326,7 @@ void GameConnection::reset_raid_leadership_for_zone() {
     // ability ranks again, but the delegates stay the same people. EQEmu re-announces a delegate only when they are
     // already in the new zone (SendRaidAssisterTo needs entity_list.GetMob), and its delegate request is a toggle:
     // with the names forgotten, the member menu would show a later-arriving Main Assist unset and its click would
-    // clear them. So the names and the members' flags are kept; the roster's resend links them again.
+    // clear them. reset_social_for_zone moves the names aside until those members reappear.
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_markers = {};
@@ -1602,6 +1601,12 @@ void GameConnection::handle_leadership_ability(Op op, const AppPacket& p) {
         if (auto d = decode_delegate_ability(p); d && d->action <= 1 && d->ability >= 3 && d->ability <= 5 &&
                                               (!d->name.empty() || d->spawn_id)) {
             const bool removed = d->action == 1;
+            // An explicit role update can precede the member's roster entry.
+            if (d->ability == 3 || d->ability == 4) {
+                auto& hints = d->ability == 3 ? raid_replay_.assists : raid_replay_.markers;
+                for (auto& name : hints)
+                    if (iequals(name, d->name)) name.clear();
+            }
             auto same = [&](std::uint32_t id, const std::string& name) {
                 if (!d->name.empty() && !name.empty()) return iequals(name, d->name);
                 return d->spawn_id && id == d->spawn_id;

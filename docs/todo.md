@@ -13,6 +13,8 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 ### 0.8, freeze the surfaces
 
 - [x] Lua 5.4.7 to 5.5.1: packs and add-on repositories fixed, the break in the changelog (8b43300, in 0.7.2-beta).
+- [x] Check compatibility of the versioned UI names, public `mq` module members and C declarations against the
+  current baseline (docs/ci.md). Keep additions possible.
 - [ ] **Review `hs.*` across both packs and the `mq` module.**
   - Rename or remove what is not wanted for good.
   - Then write the stable set down (`docs/ui-api.md`, `docs/plugins.md`) with the rules for adding to it after 1.0.
@@ -39,7 +41,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 - [ ] **Windows** ("Updates", "Add-ons", "Code health").
   - The updater run (WinHTTP, renaming the running `hailstone.exe`).
-  - The plugins' WebSocket connections run on Windows itself (WinHTTP's WebSocket calls, on by default, tested under Wine only; docs/unknowns.md).
+  - [x] Windows WebSocket and plugin loopback tests, including a ping during a large upload.
   - WebSocket connections through WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`), so that a close ends the upgrade and a stuck send or receive at once, by the documented means.
   - Add-ons run.
   - The Lua review fixes built with MSVC under Wine.
@@ -51,7 +53,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 ### 0.10, live play on stock EQEmu
 
-- [ ] **Write the checklist.**
+- [x] **Write the checklist.** See [Stock client acceptance and soak](stock-acceptance.md).
   - Its own doc, played on the stock PEQ test server, both packs, a physical controller.
   - What a GM character can script goes in `tests/live/*.quest`, run by `tools/live_smoke.sh` (docs/ci.md "Live smoke
     tests"), which the nightly run plays: zoning, items, NPCs, combat and spells so far (spells with
@@ -62,7 +64,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Live smoke scripts for combat and casting: spawn a mob, melee it, loot it; memorize, cast, buff and fade
   (`tests/live/combat.quest`, `spells.quest`; the `melee`, `memorize`, `cast`, `expect-buff`, `fade` and `click-off`
   steps of `tools/quest_probe.h`).
-- [ ] Shadow step (SPA 379): the zone collision `land_spell` needs ("Combat and spells").
+- [ ] Check directional shadow step (SPA 379) on moving platforms and near zone lines in live play ("Combat and spells").
 - [ ] The collision radius, too wide for doorways ("Movement").
 - [ ] Verify leave and follow-up requests in live play ("Adventures").
 - [ ] UCS reconnection and a wrong chat key ("Items and commerce").
@@ -72,13 +74,15 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Placement modes, surface fit, item preview status, and placed NPC preview binding.
 - [x] Item filters, Locate, storage from the cursor, placement from storage, item-specific context actions, and alternate-currency escrow.
 - [x] Neighborhood voting and trophy windows when the server supplies their state.
-- [ ] Saved layouts, bulk restore, and undo.
+- [x] Named housing layouts, restore of matching placed objects and undo through ordinary placement requests.
+- [ ] Verify the original single-request bulk restore and its results with a housing server.
 - [ ] Verify housing interactions live and complete the remaining permission and item-move checks in `docs/unknowns.md`.
 
 ### 0.12, memory and soak
 
 - [ ] Character archives and the base cost ("Memory").
 - [ ] Session-long caches evicting ("Code health"); freed appearances' texture slots are freed already ("Check live").
+- [x] Minute-by-minute client sampling and a report for overlapping sessions (docs/stock-acceptance.md).
 - [ ] An hour in a busy hub with zoning, and several clients on the shared asset cache.
 - [ ] Golden-image tests for a few zones (docs/plan.md section 5).
 - [x] Nightly performance scenes: a Release client's `--bench` in four zones in the viewer and logged in, each night's
@@ -95,7 +99,6 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 Not blocking 1.0:
 
-- `/gems`.
 - `/travel`, waypoints and the mesh editor.
 - Levitation paths.
 - Tactical queries for bots.
@@ -214,13 +217,11 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Cure counters over multiple effect slots of one buff.**
   - A cure spends against that buff's whole local counter pool and caps it at zero, leaving removal to the server's fade.
   - Surplus is not carried to later buffs, as in RoF2. Tests: `tests/cure_counters_test.cpp`.
-- [ ] **Counters at zone-in.**
-  - `OP_BuffCreate` all-buffs lists carry no `slot_data`, so curse counters are lost on zone-in.
-  - `ProfileBuff.counters` is decoded but not mapped to `BuffSlot.slot_data` (docs/unknowns.md "Combat, abilities and spells").
-- [ ] **Shadow step (SPA 379) does nothing live.**
-  - `land_spell` has no zone collision: point_in_world, collide_sphere, collide_line, floor_height and is_valid_teleport are stubbed in src/game/hit_landing.cpp.
-  - The result has no position for the connection to apply.
-  - Needs collision in HitLandingContext, a port of IsValidTeleport and a teleport result applied with a position update.
+- [x] **Single-type counters at zone-in and split cure messages.** Restore the profile total across matching lists and pair the fade with the landing across frames. Tests in `tests/game_connection_buff_test.cpp`.
+- [ ] **Mixed counter types and unpaired cures.** See "Combat, abilities and spells" in docs/unknowns.md.
+- [x] **Directional shadow step (SPA 379).** Zone collision, IsValidTeleport, floor snap and final position update.
+  - Tests in `tests/hit_by_spell_vectors_test.cpp` and `tests/feign_death_spell_test.cpp`. Check moving actors and zone boundaries live (docs/unknowns.md).
+- [x] **Modern Chat Window Manager** with drag and drop, click-to-choose, routing grid, batch assignment, visibility, Undo and optional full right-click menus ([Modern chat tabs](dev-ui.md#modern-chat-tabs)).
 - [x] **Spell Hit Modes: Normal, Abbreviated and Number Only** for direct damage, DoTs, heals and HoTs; full log lines and incoming-chat hooks kept (docs/mechanics.md "Spell hit modes"). Seen live 2026-11-18 with direct damage and heals; DoTs and HoTs not tried.
 - [x] **Personal and guild tribute.**
   - Received bonus items feed local stats/effects; they retire on deactivation, selection changes, opt-out and context changes.
@@ -240,6 +241,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Extended chat channels 57..107 and user colours 355..408 for servers that send a later client's chat colours (a Hailstone extension; stock routing and colours unchanged; docs/mechanics.md "Extended chat routing").
 - [x] Missiles: a despawned source or target handled as DeleteMyMissiles; flying through walls with a target is the original's behaviour (60b1934). Not tested live (no archer).
 - [x] Archery's held models: the bow in the left hand from the shot until the next melee swing, with OP_WearChange (DoAttack @0x5a5000, DoRangedAttack @0x5a4920, SetHeldModel @0x5923f0). Not checked live.
+- [x] moddat.ini's held-model switches (DisAtt, DisPriAtt, DisSecAtt, DisShlAtt; CHierarchicalActor vf77 @0x10042c60): dragons and SPT hold nothing (`game::HeldItemSwitches`, docs/formats/characters.md "Held items"). Not checked live.
+- [x] SetHeldModel @0x5923f0 returns at once for a spawn of race 14 (GetRace, vtable +0x88), so a werewolf, an illusion's included, shows no held model on any point (`game::drawn_appearance`, `Appearance::held_models`). Not checked live.
 - [ ] SetHeldModel's local special cases are not ported on any path: a range item named IT159*, IT10758* or IT10742* shown in an empty hand (sent as 0x9f, 0x2a06, 0x29f6), and IT36 shown as IT13 while spawn +0xa2 is set.
 - [x] **Valid spell missiles.**
   - Spell lifetime, launch and ending stages, stationary area contact, source physics clock, spell 859 local presentation. Not checked live.
@@ -271,7 +274,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Held buffs seen live (a SPA 436 buff freezes Courage's countdown). Melee checked by hand.
 - [ ] Distance-scaled spell effects live (needs a spell with a distance modifier cast at range). Buff caster ids are in unknowns.md.
 - [x] Commands: `/discipline`, `/doability`, `/stopdisc`, `/memspellset`, `/spellscribe`, `/targetgroupbuff` / `/tgb`, `/autofire`, `/melody`, `/dismount`, `/aggrometer`, `/buyer`, `/claim` (f3c5c5d).
-- [ ] `/gems`: the Gems mini-game (CGemsGameWnd, 0x6705f0 to 0x6734e0), a port of its own.
+- [x] Leave `/gems` to the optional Gemfall plugin.
 - [x] **`/discipline` after `/stopdisc`** (358bf04, checked live).
   - A second `/discipline` right after `/stopdisc` is not refused by the client (NMS disc timer map or a missing server timer packet).
   - The reuse list is empty after zone-in until the server sends timers.
@@ -336,6 +339,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] Verify instance selection and PvP leaderboard details against a server that produces complete replies.
 - [ ] Investigate the 11 deferred entries in [Future commerce packet investigation](unknowns.md#future-commerce-packet-investigation) using server senders or packet captures. Reproduce merchant recovery and pending item completion end to end before enabling their actions.
 - [ ] **Merchant Recover (buy back) page.** Neither pack shows a buy back list and the stock `MW_Recover_Button` stays disabled (`app/lua_ui_items.cpp`): the client keeps no recover list. Stock EQEmu never offers the page (its `OP_ShopRequest` tabs are buy / sell and, for RoF2, parcels; the Recover bit is never set) and keeps sold items in the merchant's own Buy list instead. Needed before building it: a server that sets the Recover tab, a capture of the list it sends, the row removal (`0x1409`) and the recovery request and reply (`0x6292`) (unknowns.md "Future commerce packet investigation").
+- [x] Keep Destroy, Attune, stack, loot and raid answers tied to what the player saw. Respect No Destroy for a single item and let canceled merchant or trader requests be retried. Tests in `tests/action_confirmation_test.cpp`.
 - [x] **No OP_MoveItem from an inventory or bag slot while casting** (EQEmu kicks for it; docs/mechanics.md "Item moves while casting"). Tests: `tests/bag_windows_test.cpp`.
 - [x] **The original's item moves while casting, read**: RoF2's slot click does nothing, silently, during a cast that is not a bard song (CInvSlot::HandleLButtonUp @0x695670). Hailstone refuses only a pickup, with a line of its own: a deliberate difference (docs/mechanics.md "Item moves while casting").
 - [x] **A window per bag slot (Pack<n>, BankPack<n>, SharedBankPack<n>); a swapped bag closes its window** (docs/dev-ui.md "Pack1..10"). Tests: `tests/bag_windows_test.cpp`, `tests/inventory_bags_key_test.cpp`.
@@ -353,7 +357,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Use the gamepad action with a physical controller.
 - [x] **Stock achievements:** bounded compressed catalog, primary state and counters, categories/search/status filters, linked details, nearby-player comparisons, reward views and refresh, both UI packs. Live use reported generally working (2026-11-12); targeted acceptance below.
 - [x] **Achievement browser usability:** collapsible categories with deduplicated totals, compact rows, inline objectives and reward actions, responsive layouts in both packs. No request runs from filtering or drawing.
-- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs; reads known progress and retires pins on confirmed completion.
+- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs. Preview unfinished objectives, expand each pin to see all steps and retire pins on confirmed completion.
 - [x] **Catalog reloads keep the decoding schema of in-flight comparison/link requests.** Valid retired replies drain without updating newer views; malformed replies and timeouts keep their guards.
 - [x] Reward-window presentation: numbered choices with measured long-name captions, full item details and tile/name inspection, prominent claim/confirmation controls, separate maintenance actions in both packs.
 - [x] **Stock XML category badges:** base/hover/selected variants, native aspect, right-aligned counts; missing art keeps the category name. Reward selection uses full-card choices, grant summaries and a fixed claim/confirmation footer in both packs.
@@ -366,6 +370,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **The service windows' ranges and timers checked against the original** (docs/mechanics.md "Leaving an NPC interaction"). Open: the mercenary liaison's check cadence (docs/unknowns.md) and walking away from each service live.
 - [x] **Trades with players cancel out of range:** beyond the partner's avatar height + 20, on the same 500 ms check as hand-ins; outstanding items and coin return through the server. Checked: CTradeWnd::OnProcessFrame @0x780b50.
 - [x] **Trades with players: answers nobody asked for are cancelled** (EQEmu re-points the trade to whoever answers; docs/mechanics.md "Trade answers nobody asked for"). Mock-server tests only.
+- [x] Keep merchant quantity answers with the selected item and confirm augmented NPC hand-ins against the full offer.
+- [ ] Check the original NPC Give warning text and hidden augment sockets (docs/unknowns.md).
 - [ ] **Trades with players: a click on an empty trade slot** puts the cursor item in that slot, as CInvSlot::HandleLButtonUp @0x695670 does for player trades and NPC hand-ins alike. Hailstone does that for NPC Give slots only; player trades still merge into a matching stack or take the first free slot (docs/protocol/rof2-packets.md, TradeRequestAck).
 - [ ] **Trades with players: the merchant page-handler-2 exception** (docs/mechanics.md "Leaving an NPC interaction"). Live separation checked 2026-11-18: walking or teleporting out of reach cancels, items and coin intact.
 - [x] Partial-stack looting asks the quantity (EQEmu ignores it); Link All; the loot music (entry 5 has no asset).
@@ -377,6 +383,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The tradeskill window: favourites, request waits, combine checks, trivial colours.
 - [x] **Hailstone's tradeskill window:** each component's carried count (green / red), how many can be made, Combine / Combine N / Combine All with each result put away and a stop when the inventory is full (docs/mechanics.md). Not seen live.
 - [x] Trades: the item request counter in IsOkToTransact; a busy answer cancels the trade.
+- [x] Bazaar purchases keep the chosen listing through both questions and allow a retry after a cancelled send.
+- [ ] Verify the Bazaar delivery reply layout and the quoted parcel fee against a live purchase (docs/unknowns.md).
 - [x] Bazaar purchase: EQEmu's TradeRequestFailed reads as a failure (5cf3f63; mock test only).
 - [x] **Seen live (5ba3a3b and before):** partial-stack corpse loot, Link All and Loot All; a two-client trade with coin and busy refusals; Ctrl bag moves and the bag swap; tradeskill search and favourites; the bandolier's Make Hot Button and Auto Swap; the merchant's Qty and Lvl.
 - [x] **The item display's icon links its item into the active chat window's input** (CItemDisplayWnd::WndNotification, IconButton), both packs; X in the gamepad one. Seen live 2026-11-18.
@@ -422,6 +430,9 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **The world and zone link-death timeout is the original's 180 s of silence** (Params 0x12, UdpConnection +0x15c), not 15 s.
   - 15 s is the keepalive delay (Params 0xe) and /offlinemode's exit window (0x3a98 @0x53ddc3).
   - Login (14.8 s) and chat (44 s) keep the client's limits (docs/unknowns.md). Checked live 2026-10-31.
+- [x] Bound stalled world and zone admission on an active link. Mock tests cover missing replies, slow progress,
+  character selection, add-on consent and server file sync.
+- [ ] Check the original's response to a missing admission reply while keepalives continue (docs/unknowns.md).
 - [x] **Session limits against a hostile or broken server.**
   - Early packets bounded in bytes (4 MiB) as well as count; the delivered-but-unread queue bounded (64 MiB, then the session ends).
   - An ack for a packet not yet sent ignored.
@@ -452,15 +463,21 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Placement controls, surface fit and preview feedback in all four modes, including placed NPC previews.
 - [x] Housing item list filters, placement, location, storage, item-specific menu actions, and housing item exports.
 - [x] Alternate-currency escrow, neighborhood voting, and trophy windows.
-- [ ] Saved layouts, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
+- [ ] Native bulk layout exchange, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
 
 ## 2. Looks and sound
 
+- [x] Standalone character archives use global animations and equipment. Races without a RoF2 model row can use a live model ([Live models](layout.md#live-models)).
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
+- [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
+  upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.
+- [ ] Validate texture broker interruption on Windows with multiple clients and GPU validation enabled
+  ([remaining cases](unknowns.md#shared-gpu-textures)).
 - [x] **Grass AO with MSAA on Radeon RX 9070 XT.** Zero-height lawn blades no longer send NaN. A global resolve-write to AO-read barrier (spec-redundant, an unconfirmed driver workaround) is kept. [Qualification limits](unknowns.md#world-rendering).
 - [ ] **Re-test the RX 9070 XT grass AO flicker with the lawn NaN fix alone**; remove the AO memory barrier in `VkContext::begin_overlay` if it stays clear ([unknowns](unknowns.md#world-rendering)).
 - [x] **Shared actor visibility, texture slots, EQG armour and carried lights:** shared actor/nameplate/pick/target visibility, idle texture-slot reclamation and capacity retry, four-weight EQG armor bindings, server-selected carried lights. Live GPU acceptance pending.
 - [x] **Held-item effects and textures:** WLD clouds and separate bitmap animation frames, animated actor textures, EQG surface maps and authored additive lighting, character selection/item previews, instance cleanup.
+- [ ] Compare ordinary EQG MPL coverage on Crescent Reach terrain and props against reference images (docs/unknowns.md).
 - [ ] **Held-item effects, open** (unknowns.md).
   - Native WLD density setting and small-node suppression.
   - Animation-trigger timing.
@@ -506,6 +523,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Passable ladders** (Cabilis's LADDERCB101, every polygon passable). Clickable from the top as in the original; climbed by walking or swimming into them by Hailstone's own rule, switched by `hailstone.cfg` `[movement] passable_ladders`. Seen live 2026-11-18.
 - [x] **Solid ladders** (Hailstone's own, switched by `hailstone.cfg` `[movement] solid_ladders`). The movement meets a ladder as one slab, so every race climbs the rung ladders small races fell through. Seen live 2026-11-18.
 - [x] Complete five-word armor records across spawn/wear/save/preview paths, Hero's Forge category and membership filters, Drakkin illusion feature updates.
+- [x] Resolve ornaments on both preview hands and preserve each EQG item's archive when sharing geometry and binding textures.
+- [ ] Verify missing item points, models without materials and the selection of alternate actor emitter indices against matching game data (see unknowns.md).
 - [x] **Modern Hero's Forge aliases resolved in an armor-only cache**, carrying their native surface maps and layer parameters into modern actor lighting.
 - [x] **Hero's Forge body visibility** keeps Luclin neck skin when a Forge chest hides the torso and keeps base body meshes when the replacement armor fails to load.
 - [ ] **Compare modern Hero's Forge fits against the original client** across races/genders, animations, previews and illusion/equipment transitions.
@@ -520,10 +539,13 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 - [x] Fog and haze: eased between places, the sky's colour, a storm band, lightning (e069ae2). The original's area fog has no data in either install.
 - [x] Weather transitions over tens of seconds (e069ae2).
+- [x] Visual floor and patch queries use the EQG heightmap renderer's packed heights. The visual index builds alongside zone upload.
 - [x] **Sky: a tilted sun path, ozone, ambient from the sky model, a colour grade** (09624d4). Rough: dense forest shade, red dusk haze in lopingplains/commons, everfrost flat, befallen blue.
 - [x] **Volumetric clouds over the atmosphere** (`display.volumetric_clouds`). Marched at half size, a quarter a frame; the weather's storm closes them over. Seen live 2026-11-18.
   - Open: cloud shadows on the ground, god rays through the clouds, the cost on an integrated GPU.
 - [x] **EQG surfaces** (look-surfaces): water reflects the drawn sky and noswap environment maps; modern lava (crust, LavaH walls), blood/coloured falls, foam only on rising floors; animated texture sidecars; the one unpainted heightmap tile (scorchedwoods).
+- [x] Avoid reloading the diffuse file for each pack map. Distinguish missing, invalid and capacity-limited textures.
+- [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, planar reflections, TAA.
 - [x] **Upscaling: a render scale** (`display.render_scale`, 50 .. 100 %) with AMD FSR 1 (EASU + RCAS, `display.sharpness`). Not seen in game or with /viewport.
 - [x] **Hailstone Texture Studio: HD texture packs built from the player's files on their GPU** (ncnn Vulkan, the PBRify models).
@@ -535,6 +557,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] **Relief on photo ground** (docs/graphics.md "Relief"). Built packs' photo material tiles get a height map from the materials' displacement (`relief` per material); the zones' opaque classic surfaces draw it with parallax occlusion mapping and its own sun shadow. Seen in the zone viewer (Qeynos Hills), not in a live session.
   - Ground Relief in Options (`display.relief`), off on the Low tier. The studio's rules set `relief` per material (hailstone-texstudio).
   - Open: the other 33 zones seen; the normal maps faded with distance (they show the photos' repeat); placed objects and EQG terrain; the upscaled textures (a height from their normal maps); the studio's size estimate leaves out the height maps.
+- [x] Large repeated static props with matching lighting share geometry and keep their opaque cover-map casters.
 - [x] **Model overrides** (docs/graphics.md "Model overrides"). Binary glTF models in a texture pack drawn in place of a zone's objects; collision stays on the game's mesh.
   - Open: doors and other moving objects (the object renderer); a scale or offset for hand-made models.
 - [x] **Generated trees** (docs/graphics.md "Generated trees").
@@ -606,7 +629,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
-- [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
+- [ ] Complete a Windows update from a real feed with WinHTTP and the browser files.
+  - [x] Run a Windows scratch install over the running executable and loaded DLLs, then test startup and rollback.
 - [ ] Windows: a power cut between moving the running `hailstone.exe` into `previous/` and moving the new one in leaves no program (docs/updater.md "Limits and open points"). Linux and macOS keep the old file until the new one replaces it in one rename (hard link into `previous/`); Windows cannot replace a running program's file, so an order without that moment is still to find (a launcher stub, or a staged name the next start swaps in).
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
@@ -702,7 +726,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Add-ons against the real GitHub: a public repository's release and branch, through GitHub's redirects to its asset hosts (unit tests and an in-memory GitHub only).
 - [ ] Add-ons on Windows (the WinHTTP final-address check compiles; not run) and a plugin add-on on macOS.
 - [x] **Plugins' WebSocket connections** (`ws_*`, docs/plugins.md "WebSocket connections"): the system's libcurl on Linux and macOS, WinHTTP on Windows. Unit tests against an in-process `ws://` server.
-  - Open: the Windows back end (on; `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off) is built with MSVC and clang-cl and its tests run under Wine, but it has not run on Windows itself; a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
+  - The default Windows back end passed the loopback tests. Still open, a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
 - [x] **A `core` package does not write over an add-on's plugin folder:** its files in such a folder are left out of the install (5df5960; docs/addons.md).
 - [x] **Dependencies between add-ons** (`requires` / `wants`): each offered on its own card after the add-on (the index first, else the record's source), an add-on that waits until what it requires runs and stops with it, `mq.addon` and the host's `addon_version`, the rows' notes (docs/addons.md "Dependencies"). Unit tests, test hosts and an in-memory GitHub.
   - Open: a dependency's card from the real add-on index; an add-on with `requires` released and installed from GitHub; a plugin that requires a script, live.
@@ -1082,10 +1106,11 @@ The lists below name only what is still missing (checked against the registered 
   - Sustained play with zoning; Intel hardware.
 - [ ] Shared GPU textures on Linux (a Unix socket passing opaque FDs) and more than 16 clients (docs/research/shared-gpu-memory.md).
 - [x] **Device loss recovery** (docs/research/device-loss.md). A lost GPU device (Windows TDR, Linux GPU recovery) rebuilds the renderer and loads the zone again while the game keeps running; `/debug_gpulost` simulates one.
+  - A reset during a zone load stops further renderer construction. A second reset during recovery retries in safe mode. The stage guards and retry policy have CPU tests. Hardware acceptance of this path remains open.
+- [x] On a GPU that offers `VK_EXT_device_fault`, log its report on a real device loss (docs/research/device-loss.md).
 - [ ] **Device loss recovery, open** (docs/research/device-loss.md "Open").
   - `/debug_gpulost` tried in the client: recovered. Still to do: a real TDR (`dxcap -forcetdr`) and an amdgpu reset, in game, at character select and with a box set.
-  - `VK_EXT_device_fault` read and logged on a loss.
-  - A `DeviceLost` thrown by a renderer's own call (outside `VkContext`) still ends the client.
+  - Driver recovery during loading and repeated resets during a rebuild require hardware verification.
   - Driver restart times per vendor, and whether the external upscaler provider can be started again (its `create` is called once).
 
 - [ ] **The layer order does not hold for `net`, `assets` and `platform`: they include headers from above.**
@@ -1099,7 +1124,10 @@ The lists below name only what is still missing (checked against the registered 
     - move the shared pieces down: the position unpacking, race and appearance tables, zone names and the sine table into `core/` or the layer that reads them, and the packet structs out of `game::` types;
     - or write the real order into docs/plan.md and AGENTS.md: GameConnection above `game`; the tables `assets` reads as a lower part of `game`.
 - [ ] Far shadow cascades are redrawn every frame; reusing them needs per-cascade tracking of moving casters first.
-- [ ] Session-long caches (`ModelArchiveStore` libraries' dress and model caches, `EqgCharacterStore`) never evict.
+- [x] Queue first-seen world race models and sweep unused appearance meshes from the zone and shared caches together.
+- [x] Prioritize player, target and in-range models. Retire stale appearances, poses and motion on spawn id reuse.
+- [ ] Measure first-encounter frame times and settled memory in a busy zone with the race model worker and shared look sweep.
+- [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.
 - [ ] Other `hs.*` functions still build `std::string` temporaries inside push expressions; move them to `plugin/lua_keep.h` as they are touched.
 - [ ] **The pack's consent window is guarded from its first draw only:** a script drawing before it on that first frame can still add to it once. Pre-register it as guarded.
@@ -1139,6 +1167,7 @@ Voice macros and audio triggers; the commercial-service windows (the marketplace
 
 ## Memory
 
+- [x] Share layered armour's EQG source geometry, report unique geometry bytes and release unused EQG models and parts on zone changes.
 - [x] **A zone's textures and uploads** (docs/graphics.md). A fully opaque power-of-two image's mip chain is built by the GPU (on an sRGB view, in linear light, as the CPU chain); the zone's uploads are staged to the card in pieces. The PR author measured a peak commit about 115 MB lower in the zone viewer; a live session in a small classic zone showed no change. Not measured again since.
 - [ ] **The character archives: the largest single term in the client's memory.**
   - The 135 global character archives cost about 926 MB (the log's `zone load: start: 345 MB`, then `zone load: start: 1271 MB` after them).

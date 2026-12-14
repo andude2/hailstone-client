@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -74,6 +75,7 @@ public:
     struct MissileActor {
         std::uint32_t id = 0;
         const assets::CharacterMesh* emitters = nullptr;
+        std::size_t input = 0; // source instance before compaction
     };
     const std::vector<MissileActor>& missile_actors() const { return missile_actors_; }
     bool missile_transform(std::uint32_t id, glm::mat4& world) const;
@@ -85,13 +87,14 @@ public:
 
     // This frame's instances to the renderer (render::ObjectRenderer::prepare), before the shadows: the doors and
     // objects then cast into the cascades (draw_shadow) and the lights' cubes (renderer(), for
-    // render::plan_point_shadows and draw_point_shadows). draw records the scene pass; without a prepare this frame
-    // it prepares first.
-    void prepare(const render::FrameInfo& frame);
+    // render::plan_point_shadows and draw_point_shadows). The opaque draw prepares if needed.
+    // The translucent draw follows it, sharing its matrices and lighting.
+    bool has_instances() const { return !instances_.empty(); }
+    void prepare(const render::FrameInfo& frame, const glm::mat4* view_proj = nullptr);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view);
+              const game::ViewDistance& view, render::ObjectPhase phase);
     void set_brightness(float b);
     // The animated textures' clock (render::ObjectRenderer::set_time), before the shadows and the scene.
     void set_time(double seconds);
@@ -102,8 +105,8 @@ public:
     bool line_of_sight(const glm::vec3& a, const glm::vec3& b,
                        const std::function<bool(const glm::vec3&)>& ignore_hit = {}) const;
     std::optional<float> floor_below(const glm::vec3& p, float step_up) const;
-    // Drawn doors and placed scenery, including passable parts, at their current transform. Never dropped items,
-    // placement ghosts, missiles or creature actors. This does not affect movement collision.
+    // Drawn doors and placed scenery, including passable parts, at their current transform. Dropped items, coins,
+    // placement ghosts, missiles and creatures neither contribute nor advance the revision. Independent of collision.
     std::optional<float> visual_surface_below(const glm::vec3& p) const;
     std::uint32_t visual_generation() const { return visual_generation_; }
     bool visual_surfaces(const glm::vec2& low,const glm::vec2& high,
@@ -182,7 +185,7 @@ public:
     };
     std::optional<PlacedBounds> placed_bounds(std::uint32_t re, std::uint32_t item) const;
     // The placement ghost's model's local bounds (from its tag), none without a model.
-    std::optional<PlacedBounds> ghost_bounds() const;
+    std::optional<PlacedBounds> ghost_bounds(std::string_view tag = {}) const;
     std::size_t placed_count() const { return placed_.size(); }
 
     std::size_t door_count() const { return doors_.size(); }
@@ -214,6 +217,7 @@ private:
         float scale = 1.0f;
         glm::vec3 center{0.0f};       // world
         float bound = 0.0f;           // world bounding radius
+        std::uint64_t motion_key = 0; // matches the last prepared list even if update changed its order
         std::uint32_t pick_mask = 2;  // the actor's collision restriction mask
         std::uint32_t seen = 0;       // the update that last found it in the connection's lists
         bool inverted = false;        // `inverse` is transform's (computed again only when the transform changes)
@@ -224,6 +228,8 @@ private:
         mutable std::vector<glm::vec3> flora_tris;
         mutable glm::mat4 flora_at{0.0f};
         mutable const Model* flora_model = nullptr; // the model flora_tris was made from; null before any
+
+        bool has_visual_surface() const { return visible && model && !model->shape.visual.empty(); }
     };
     struct PlacedDoor : Placed {
         std::string name;
@@ -238,6 +244,8 @@ private:
         game::GroundObject source; // the record it was built and placed from
     };
 
+    struct ModelSource;
+    void resolve_model(const std::string& base, ModelSource& out, bool geometry_only);
     const Model* model_for(const std::string& name);
     void add_object_emitters(Placed& placed);
     // Resources/OnDemandResources.txt EQGM/EQGS entries: "<NAME>_ACTORDEF" ->
@@ -246,16 +254,23 @@ private:
     // The EQG archives <zone>_assets.txt lists, in its order.
     void load_zone_assets();
     std::shared_ptr<const assets::PfsArchive> archive(const std::string& file);
-    void place(Placed& p, const glm::mat4& transform, float scale);
+    // Returns whether the transform changed. Only the lists sampled by visual_surfaces advance its revision.
+    bool place(Placed& p, const glm::mat4& transform, float scale);
     // Records `p`'s bounds in flora_changes_ when it is drawn with a model.
     void note_flora(const Placed& p);
 
-    render::VkContext& vk_;
     const GameDir& game_;
-    std::filesystem::path shader_dir_;
-    std::unordered_map<std::string, std::pair<std::string, std::string>> on_demand_; // actor -> archive, member
+    struct ObjectFile {
+        std::string archive, member;
+        bool skinned = false;
+    };
+    std::unordered_map<std::string, ObjectFile> on_demand_;
     bool on_demand_loaded_ = false;
-    std::vector<std::shared_ptr<const assets::PfsArchive>> zone_assets_;
+    struct ZoneArchive {
+        std::string file;
+        std::shared_ptr<const assets::PfsArchive> archive;
+    };
+    std::vector<ZoneArchive> zone_assets_;
     bool zone_assets_loaded_ = false;
     std::unordered_map<std::string, std::shared_ptr<const assets::PfsArchive>> archives_;
     std::unique_ptr<render::ObjectRenderer> renderer_;
@@ -277,11 +292,17 @@ private:
     bool floor_changed_ = false; // within update(): floor_generation_ moves at its end
     const Model* placed_model(const std::string& tag);
     std::vector<render::ObjectRenderer::Instance> instances_;
+    struct PendingEmitter {
+        int handle;
+        MissileActor actor;
+    };
+    std::vector<PendingEmitter> pending_missile_emitters_, pending_object_emitters_;
     std::vector<MissileActor> missile_actors_;
     std::unordered_map<std::uint32_t, glm::mat4> missile_transforms_;
     std::vector<MissileActor> object_actors_;
     std::vector<std::pair<std::uint32_t, glm::mat4>> object_transforms_; // by id (update sorts it)
     std::uint32_t next_object_actor_ = kObjectActorBit;
+    std::vector<std::uint64_t> dropped_keys_;
     bool prepared_ = false; // prepare ran this frame (draw clears it)
 };
 

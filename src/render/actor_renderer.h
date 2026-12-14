@@ -24,14 +24,17 @@
 #include <glm/glm.hpp>
 
 #include "assets/character.h"
+#include "assets/character_hands.h"
 #include "core/latest_jobs.h"
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
+#include "render/actor_dress_queue.h"
 #include "render/actor_layers.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
 #include "render/culling.h"
 #include "render/gpu.h"
+#include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 #include "render/texture_claims.h"
 #include "render/vk_context.h"
@@ -87,7 +90,42 @@ struct ActorDraw {
     std::uint64_t motion_key = 0;
 };
 
+// A race/gender is resolved once per renderer. No spawn or renderer references cross to the worker.
+class ActorModelQueue {
+public:
+    struct Choice {
+        std::shared_ptr<const assets::CharacterModel> model;
+        bool actor = false;
+        bool human_fallback = false;
+    };
+    struct Stats {
+        std::size_t resolved = 0, synchronous = 0, pending = 0;
+        double worker_ms = 0.0, synchronous_ms = 0.0;
+    };
+    static core::JobPriority priority(const game::WorldState& world, std::uint32_t id, bool hidden,
+                                      float distance, float clip);
+    // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
+    std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
+                                 const std::shared_ptr<const game::HeightTables>& tables,
+                                 std::uint16_t race, std::uint8_t gender, bool defer,
+                                 core::JobPriority urgency = core::JobPriority::Normal);
+    void poll();
+    Stats stats() const;
+    void stop();
+    void wait_idle() { if (jobs_) jobs_->wait_idle(); } // tests
+
+private:
+    struct Result {
+        Choice choice;
+        double ms = 0.0;
+    };
+    Stats stats_;
+    std::unordered_map<std::uint32_t, Choice> choices_;
+    std::unique_ptr<core::LatestJobs<std::uint32_t, Result>> jobs_;
+};
+
 struct ActorRenderStats {
+    ActorModelQueue::Stats model_lookups;
     std::size_t instances = 0;
     std::size_t unposed = 0;  // instances in neither the view nor a shadow's reach: not posed (actor_needs_pose)
     std::size_t draws = 0;
@@ -95,19 +133,14 @@ struct ActorRenderStats {
     std::size_t own_surface_tables = 0;
     std::size_t models = 0;   // meshes (models and appearances) uploaded so far
     std::size_t dressed = 0;  // appearances applied this frame
-    std::size_t undressed = 0; // spawns drawn this frame still waiting for theirs (being built, or past the budget)
-    double dress_ms = 0.0;    // main-thread time applying them (their meshes and textures put up for the GPU), and
-                              // making the default meshes of new models
+    std::size_t undressed = 0; // in-range spawns still waiting for their model or appearance
+    double dress_ms = 0.0;    // main-thread time installing distinct appearances for the GPU
     double upload_ms = 0.0;   // the frame's one upload submission of new meshes and textures (its fence wait)
     std::size_t textures = 0;
     std::size_t missing_textures = 0; // textures that failed to load (drawn untextured)
     double cpu_ms = 0.0;      // last frame's CPU time in draw()
 };
 
-// Whether a spawn whose bounds are the sphere (`center`, `radius`) is posed this frame: when it can reach `view`
-// (the camera's frustum; null: always), or when `shadows` can take it, within `shadow_reach` of `shadow_from` (0 or
-// less: everywhere), the reach beyond which ActorRenderer's shadow draws pass it over. A spawn neither in view nor
-// casting into a shadow shows nowhere: its animation still runs (prepare_spawns), only its bones are not posed.
 // Which of the actors' passes (opaque and alpha-tested, blended, additive) a draw_prepared call records. The scene
 // splits them round the grass: Opaque before it, Translucent (the blended and additive parts, which write no depth)
 // after it, so the grass does not cover a glass shield or a glow. All records the three at once.
@@ -116,8 +149,11 @@ enum class ActorPhase : std::uint8_t { All, Opaque, Translucent };
 struct ActorPassRange { int first = 0, end = 3; };
 ActorPassRange actor_phase_passes(ActorPhase phase);
 
-bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool shadows,
-                      const glm::vec3& shadow_from, float shadow_reach);
+// Pose for the camera (null: always) or a shadow within the shadow clip. Without the sun, an offscreen
+// actor needs a GPU pose only for a light whose active sphere it reaches. Attachments pose on demand.
+bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
+                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points = {},
+                      bool* visible = nullptr);
 
 class ActorRenderer {
 public:
@@ -135,18 +171,25 @@ public:
     ActorRenderer(const ActorRenderer&) = delete;
     ActorRenderer& operator=(const ActorRenderer&) = delete;
 
-    // The actor BuildActorForSpawn makes for a spawn's race and gender. A race without a row uses HUM / HUF
-    // (NpcManager_GetModelCode); a row whose actor is not loaded gets HUM / HUF too (`human_fallback`: the
-    // spawn becomes a Human, WorldState::make_actors). `model` is null when the actor exists but its build failed
+    // The actor BuildActorForSpawn makes for a spawn's race and gender. Live racedata may supply a missing
+    // model or race. Otherwise both a race without a row and a missing actor use HUM / HUF (human_fallback).
+    // Only the latter can change race in WorldState::make_actors. `model` is null if the actor's build failed
     // (a static actor without a mesh), or when not even HUM / HUF is loaded (draw a box instead). A skeletal actor
     // with no mesh of its own (race 127's IVM) is a model with empty geometry: its held items still dress onto its
     // bones, and a bare one draws nothing.
-    struct ModelChoice {
-        std::shared_ptr<const assets::CharacterModel> model;
-        bool actor = false;
-        bool human_fallback = false;
-    };
-    ModelChoice choose_model(const game::Spawn& spawn);
+    using ModelChoice = ActorModelQueue::Choice;
+    // Immediate for a caller that needs an answer now (mount linking, animation lengths, previews).
+    ModelChoice choose_model(const game::Spawn& spawn) { return *lookup_model(spawn, false); }
+    // Ordinary world updates, draws and picking retry on a later frame while the model is built.
+    void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
+    std::optional<ModelChoice> request_model(const game::Spawn& spawn,
+                                             core::JobPriority urgency = core::JobPriority::Normal) {
+        return lookup_model(spawn, true, urgency);
+    }
+    std::shared_ptr<const assets::CharacterModel> ready_model(const game::Spawn& spawn) {
+        auto choice = request_model(spawn);
+        return choice ? choice->model : nullptr;
+    }
     // A model drawn for one spawn in place of what choose_model would give (/debug_m2_creature_change), until the zone
     // changes; null puts the spawn's own back.
     void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
@@ -191,9 +234,16 @@ public:
         glm::vec3 position;
         float heading;
     };
+    // Age the animation clock without visiting the spawns or touching GPU resources on a skipped update.
+    void skip_spawn_frame(float dt);
     void prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos, const game::WorldState& world,
                         std::uint32_t hide_id, float dt, bool defer_lighting = false,
                         const SpawnPreview* preview = nullptr);
+    // The same in two steps for the client. Between them drawn_bone can already pose attachments for
+    // the lights, so set_pose_view can use this frame's light positions before committing the GPU bones.
+    void animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos, const game::WorldState& world,
+                        std::uint32_t hide_id, float dt, const SpawnPreview* preview);
+    void pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting);
     // `phase` splits it round the grass (ActorPhase); Translucent returns the ids the Opaque call found.
     const std::unordered_set<std::uint32_t>& draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj,
                                                            const glm::vec3& camera_pos, const game::ViewDistance& view,
@@ -224,9 +274,10 @@ public:
     // the instances that can show (actor_needs_pose). Until it is set, every instance is posed (the viewers).
     // The camera's view matrix (the world to the eye) an M2 creature's billboard bones face (ActorDraw::camera_view).
     void set_camera_view(const glm::mat4& view) { camera_view_ = view; }
-    void set_pose_view(const glm::mat4& view_proj, bool shadows) {
+    void set_pose_view(const glm::mat4& view_proj, bool sun, const PointShadowReach& points = {}) {
         pose_view_ = frustum_from(view_proj);
-        pose_shadows_ = shadows;
+        pose_sun_ = sun;
+        pose_points_ = points;
     }
 
     // Draws explicit instances (the model viewer).
@@ -267,7 +318,7 @@ public:
     };
     bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
     // The radius about the model origin, at the model's scale, used for the frustum, the shadows' reach and the
-    // picking pre-selection: the model's own, or for a body-less skeleton (race 127's IVM) its dressed items' reach
+    // picking pre-selection: the model's own or its dressed items' reach
     // (CharacterMesh::held_reach) when that is farther.
     static float bound_radius(const assets::CharacterModel& model, const assets::CharacterMesh* mesh);
     // An actor's bound_radius at the scale it is drawn at (a rider's is its mount's seat bone's), as prepare and
@@ -299,11 +350,21 @@ public:
     // A bone's world matrix as last drawn. The skeleton is posed once per spawn per frame and kept (bone_cache_):
     // an actor's effects, its nameplate and spells on it each ask for bones of the same pose. Main thread only.
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
+    // First person keeps a local hand pose for attached effects only. It never joins drawing, shadows or picking.
+    static bool keep_hand_pose(const game::WorldState& world, const game::Spawn& spawn, std::uint32_t hide_id,
+                               bool first_person, bool otherwise_hidden);
+    // While a replacement is dressing, keep only effects whose items are still in the same hand.
+    static assets::CharacterMesh pending_hand_effects(const assets::CharacterMesh& old, const game::Appearance& look);
+    const ActorDraw* hand_pose(std::uint32_t id) const {
+        return id == player_id_ && hand_pose_ ? &*hand_pose_ : nullptr;
+    }
+    bool effect_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // The actor's own world matrix as last drawn (its place, turn and scale; the actor's vtable +0x2c4 matrix that
     // spell emitters on it take their axes from); false when it was not drawn.
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     // This render attempt's model pose, also for intentionally hidden/clipped actors; not visibility evidence.
     bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
+    bool pending_render_transform(std::uint32_t id, std::uint64_t frame) const;
     // current_render_transform's answer from one render attempt's poses: none unless `frame` is the attempt's
     // (prepared_frame) and the device's current frame (frames_begun); then a spawn's drawn pose (`drawn`, the
     // attempt's last_draws_), else the pose kept for a modeled spawn it did not draw (`undrawn`: hidden on purpose,
@@ -382,12 +443,24 @@ public:
                                   glm::mat4& world);
     // One instance of prepare's to pose: actors[actor] with `mesh`, into its slice [first, first + count) of the
     // frame's bones.
+    enum class PosePriority { Focus, Visible, Equipment, Shadow };
+    // Equipment vertices in the input space of each bone they follow. Built once per GPU mesh.
+    struct EquipmentBox {
+        std::uint16_t bone;
+        glm::vec3 lo, hi;
+    };
+    static std::vector<EquipmentBox> equipment_boxes(const assets::CharacterMesh& mesh);
+    static float posed_radius(std::span<const EquipmentBox> boxes, std::span<const glm::mat4> bones,
+                              glm::vec3 center, float body, float broad);
     struct PoseJob {
         std::size_t actor = 0;
         const assets::CharacterMesh* mesh = nullptr;
         std::uint32_t first = 0, count = 0;
         bool posed = false;
+        PosePriority priority = PosePriority::Visible;
     };
+    // Assign slices within capacity. A rejected job gets first == capacity and no slice.
+    static std::uint32_t fit_poses(std::span<PoseJob> jobs, std::uint32_t capacity);
     // Poses, skins (the mesh's skin bones after the skeleton's) and places each job's instance into its own slice of
     // `bones`, on the workers (core::parallel_for). A job whose skin bindings fail, or that makes other than `count`
     // bones, is left posed false and its slice unwritten.
@@ -425,6 +498,10 @@ public:
     const assets::CharacterLibrary& library() const { return *library_; }
 
 private:
+    ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library, bool scene);
+    void ensure_bones(std::size_t slot, std::uint32_t count);
+    void ensure_descriptors(std::size_t slot);
+    void write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer);
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
     struct Part {
         std::uint32_t first_index = 0;
@@ -449,6 +526,7 @@ private:
     struct GpuModel {
         Buffer vertices;
         Buffer indices;
+        std::vector<EquipmentBox> equipment;
         std::vector<Part> parts;
         std::array<std::size_t, 4> pass_offsets{}; // sorted part boundaries, including the final end
         bool used = false; // drawn since the renderer was made (release_kept keeps only these)
@@ -465,9 +543,11 @@ private:
     };
     struct SpawnState {
         std::shared_ptr<const assets::CharacterModel> model;
+        std::uint64_t incarnation = 0;
         std::shared_ptr<const assets::CharacterMesh> mesh; // current appearance, or null
         game::Appearance appearance;
         bool dressed = false;
+        FirstAppearance initial{};
         game::SpawnAnimState anim; // the original's animation choice state
         const assets::AnimationClip* motion_clip = nullptr; // the movement clip last asked
         ActorLayers layers; // the two bone groups and the action playing (OP_Animation)
@@ -496,6 +576,7 @@ private:
         TextureUse use = TextureUse::Color;
         std::optional<assets::TextureMap> map;
         bool environment = false; // a DDS cube converted to an octahedral 2D texture
+        std::shared_ptr<const std::string> item_archive{};
         std::string key() const; // texture_slots_'s
     };
     // A texture read for the GPU: the image as it goes up as `use` (a colour texture's mips built already), or
@@ -518,6 +599,7 @@ private:
             std::optional<TextureRef> native_normal, auxiliary_surface, coverage, secondary;
         };
         std::vector<std::byte> vertices;
+        std::vector<EquipmentBox> equipment;
         std::vector<PartPlan> parts;
         std::unordered_map<std::string, ReadTexture> textures;
     };
@@ -537,25 +619,30 @@ private:
         std::optional<MeshPlan> plan;
         ClaimHold held;    // the textures this job claimed: given back if it is dropped before they are installed
         int deferred = 0;  // frames it waited for a texture another job is reading
+        bool applied = false; // the first subscriber already paid for this install
+        std::optional<std::uint64_t> deferred_frame; // a crowd waiting for a texture counts once per frame
     };
     // The worker's job: touches nothing of the renderer's but `claims`, and the library through its locked calls.
     static Dressing dress_off_thread(const assets::CharacterLibrary& library,
                                      std::shared_ptr<const assets::CharacterModel> model,
-                                     const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims);
+                                     const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims,
+                                     std::shared_ptr<const assets::CharacterMesh> cached);
     // A texture the plan needs that has no slot, is not in the plan and is pending with another job (TextureClaims):
     // installing now would decode it here, on the main thread.
     bool waits_for_claimed(const MeshPlan& plan) const;
     // Asks the worker (started on first use) for a spawn's appearance; supersedes the spawn's request before.
     void request_dress(std::uint32_t id, const std::shared_ptr<const assets::CharacterModel>& model,
-                       const game::Appearance& appearance);
+                       const game::Appearance& appearance, core::JobPriority priority,
+                       std::shared_ptr<const assets::CharacterMesh> cached);
     // Stops the worker (waiting for the appearance it is building) and forgets what it finished.
     void stop_dresser();
     std::shared_ptr<TextureClaims> claims_;
-    std::unordered_map<std::uint32_t, Dressing> ready_; // done, waiting for a frame's budget
+    ActorDressQueue<Dressing>::Ready ready_; // done, waiting for a frame's budget
     // The appearances applied so far by model and look: a spawn asking for one again (coming back past the actor
     // clip, a crowd in the same uniform) takes it at once. Holds the model, its key's object.
     struct Looks {
         std::shared_ptr<const assets::CharacterModel> model;
+        std::optional<assets::HandPoints> hands;
         std::vector<std::pair<game::Appearance, std::shared_ptr<const assets::CharacterMesh>>> looks;
     };
     std::unordered_map<const assets::CharacterModel*, Looks> looks_;
@@ -571,7 +658,7 @@ private:
     const std::shared_ptr<const assets::CharacterMesh>* applied_look(const assets::CharacterModel& model,
                                                                      const game::Appearance& a) const;
     // Stopped (stop_dresser) first thing in the destructor and release_kept. Its jobs hold their own references.
-    std::unique_ptr<core::LatestJobs<std::uint32_t, Dressing>> dresser_;
+    std::unique_ptr<ActorDressQueue<Dressing>> dresser_;
     // The mesh on the GPU; a new one's buffers and textures join `upload`, which the caller submits before the
     // frame's commands use them.
     const GpuModel* gpu_model(const assets::CharacterMesh& mesh, UploadBatch& upload);
@@ -593,15 +680,18 @@ private:
 
     struct Prepared {
         const GpuModel* gpu = nullptr;
+        bool fallback = false; // visible instance whose bones could not be drawn
         std::uint32_t bone_offset = 0;
         std::uint32_t surface_offset = 0; // the model's first record in this frame's surface table; 0: old path
         bool eqg = false;
         glm::vec3 center{0.0f}; // the model origin and its bounding radius at its scale
         float radius = 0.0f;
         float inside_radius = 0.0f; // inside_radius: whether a spell's light lies within it
+        float body_radius = 0.0f; // the body's draw radius including any stretch from the mount
         float alpha = 1.0f;
     };
     std::vector<Prepared> prepared_;
+    PointCasterLists point_casters_;
     std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
     std::optional<glm::mat4> seen_view_; // opaque and translucent draws usually share a view
     std::vector<std::uint32_t> prepared_ids_; // prepare_spawns' spawns, for draw_prepared
@@ -627,7 +717,7 @@ private:
     bool surface_capacity_reported_ = false;
     std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets_; // prepare()'s per-mesh tables, reused
     std::shared_ptr<const assets::CharacterLibrary> library_;
-    // The world's racedata tables, kept from prepare_spawns for choose_model's live model codes.
+    // The world's racedata tables, kept from poll_models or prepare_spawns for live model codes.
     std::shared_ptr<const game::HeightTables> height_tables_;
     ActorRenderStats stats_;
 
@@ -636,7 +726,9 @@ private:
     std::unordered_map<const assets::CharacterMesh*, std::shared_ptr<const assets::CharacterMesh>> mesh_refs_;
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
-    std::unordered_map<std::string, ModelChoice> by_code_;
+    ActorModelQueue model_queue_;
+    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
+                                            core::JobPriority urgency = core::JobPriority::Normal);
     // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
     // no model: the game's.
     std::unordered_map<std::uint32_t, ModelChoice> by_look_;
@@ -650,7 +742,10 @@ private:
     std::unordered_map<std::uint32_t, SpawnState> spawns_;
     std::unordered_set<std::uint32_t> drawn_;
     std::unordered_map<std::uint32_t, ActorDraw> last_draws_; // the spawns drawn last frame, for spawn_pose
+    std::optional<ActorDraw> hand_pose_; // same lifetime as last_draws_, never itself a drawn actor
+    std::optional<assets::CharacterMesh> pending_hands_;
     std::unordered_map<std::uint32_t, glm::mat4> undrawn_transforms_; // current poses absent from last_draws_
+    std::unordered_set<std::uint32_t> pending_transforms_; // known spawns still waiting on their model this frame
     std::uint64_t current_render_frame_ = 0;
     // drawn_bone's poses of last_draws_, by spawn. An entry is marked stale when its spawn's last_draws_ entry is
     // written, and keeps its storage for the next pose.
@@ -665,9 +760,9 @@ private:
     std::uint64_t texture_time_ms_ = 0;
     std::optional<glm::mat4> camera_view_; // set_camera_view's
     double clock_ = 0.0;
+    float skipped_seconds_ = 0.0f;
     std::minstd_rand rng_{0x5eed};
 
-    std::uint64_t shared_listener_ = 0; // VkContext::on_shared_textures_moved
     std::vector<Texture> textures_; // a freed slot holds no image (drawn white) until it is used again
     std::vector<std::uint32_t> free_textures_;
     std::unordered_map<std::string, TextureSlot> texture_slots_;
@@ -680,6 +775,7 @@ private:
     void free_model(GpuModel& g);
     void retire_model(GpuModel& g);
     std::uint32_t max_textures_ = 0;
+    std::array<std::uint32_t, VkContext::kFramesInFlight> descriptor_capacity_{};
     std::array<std::uint32_t, VkContext::kFramesInFlight> descriptor_textures_{}; // textures written into each set
 
     // Each frame's bones, then from kMaxBones on each instance's bones a frame ago at the same place (actor.vert's
@@ -692,13 +788,14 @@ private:
     std::vector<glm::mat4> staged_bones_, staged_bones_before_;
     // prepare's instances to pose, each with its slice of staged_bones_ (kept for its memory).
     std::vector<PoseJob> pose_jobs_;
+    std::uint32_t player_id_ = 0, target_id_ = 0;
     static constexpr std::size_t kPoseGrain = 4; // instances a worker takes at a time
     bool scene_ = true;
     std::array<void*, VkContext::kFramesInFlight> bones_mapped_{};
 
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
-    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorPool, VkContext::kFramesInFlight> pools_{};
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipelines_[3]{};
@@ -707,7 +804,8 @@ private:
     glm::vec3 shadow_from_{0.0f};
     float shadow_reach_ = 0.0f;
     std::optional<Frustum> pose_view_; // set_pose_view
-    bool pose_shadows_ = true;
+    bool pose_sun_ = true;
+    PointShadowReach pose_points_;
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
 
 public:

@@ -99,8 +99,8 @@ donation receipt when the cursor is empty. That receipt uses the server's reply.
   ARM's own default NaN is positive; a NaN operand passes through as on x86-64 (the first one, quieted).
 - A deliberate difference where the original never ends: shadow step (SPA 379) walks its distance down by 2 as a float
   while above 5; from 2^25 up `distance - 2` can round back to `distance` and the original loops for ever. Hailstone
-  stops at the first step that leaves the distance unchanged; every base that ends in the original ends at the same
-  step.
+  stops at the first step that leaves the distance unchanged in replay. The live collision path has a separate
+  [work bound](#directional-shadow-step).
 
 #### Vector replay by family
 
@@ -812,6 +812,11 @@ applies the action to the inventory slot and socket, then refreshes the item.
 A drop on a worn slot then checks the class only (6611). An Attuneable item with NoDrop clear asks (confirmation
 0x7a, eqstr 5912); yes is the ordinary MoveItem with NoDrop set.
 
+Hailstone checks the cursor again when the player answers Destroy or Attune. The item must still be the same
+placement, with the same stack, augments and contents. Attune also checks the destination and Destroy checks the
+amounts of coin. A server-supplied No Destroy flag blocks the button, Fast Item Destroy and `/destroycursor`.
+A stack split from inventory needs the original stack and a free cursor.
+
 `can_use_item`: class, then deity 6857, level 136, race 6856 (skipped for type 20), prestige; refusals print for a
 player. Auto-inventory equips only what passes it.
 
@@ -970,6 +975,12 @@ Whatever closes the book, its hide worker (unk_CSpellBookWnd_HideWorker @0x75b7c
 (12045, "Aborting memorization of spell."), else a scribe whose request is not yet sent (12044, "Aborting scribing of
 spell."), and drops the rest of a spell set.
 
+Hailstone checks that the same scroll still occupies the cursor and the book slot is still empty at the
+end of the gauge, including after outgoing hooks. Only a queued scribe counts as pending. Some EQEmu
+refusals return chat alone, so after 30 seconds without an answer Hailstone releases that request and
+asks the player to check the book and inventory. It never retries automatically. A late scribe reply
+still updates the book without answering a different request.
+
 `get_spell_mem_ticks_left` runs once per draw of the book's memorise gauge:
 
 - A tick when now - last > max(100, (levelNeeded - level + 5) x 100).
@@ -981,6 +992,11 @@ spell."), and drops the rest of a spell set.
   so without the table trained Meditate reads 0 and every memorise takes the slowest step. When the game folder has
   no SkillCaps.txt the client uses the profile's trained value instead: the client's own fallback, as the original
   always has the file.
+
+Hailstone keeps the spell ID while a gem menu choice or spell set waits to begin. It looks the spell up again
+when the gauge starts and when sending. A swap can move the spell. Removing it or changing the destination gem
+cancels that entry and a set continues with the next. Only queued memorization and forget requests count as
+pending. Canceling the initial load request stops the set.
 
 `finish_memorizing`: the gem gets the spell, eqstr 12007 in colour 264, gem timer now + RecastTime + 1000. Mode 1
 hides the book unless it was open before, mode 2 goes on, else the cast window refreshes.
@@ -999,6 +1015,14 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
 - `can_use_memorized_spell_slot`: gems < 8, then g - 8 < the SPA 326 total. No profile or profile +0x340c: all.
 - The click needs now > gem timer and now > recovery; the tint needs not casting, a valid spell, now >= both and the
   linked timer ready. The focus reuse mod only shortens the overlay's total.
+- Hailstone (option `cast_reply_timeout`, hailstone.ini `game.cast_reply_timeout`, Options > Gameplay "Unlock Gems
+  the Server Never Answers" in Modern or Options > Game in Gamepad, on by default): the client waits for the
+  server's OP_ManaChange until the cast time plus the spell's recovery, at least 1.5 s
+  (`GameConnection::kCastReplyGraceMs`), have passed since OP_CastSpell went out. A song is not timed. Past that the
+  cast and its pending request end, and the gem and recovery locks CastSpell set lift unless the server has replaced
+  them (`GameConnection::expire_cast_reply`, a warning in the log). The cast's own reply, if it still comes within
+  10 s, unlocks the gem it names but ends no later cast and answers no later request. Off: RoF2's wait, until the
+  next zone with every gem locked; the warning is logged either way. See [unknowns.md](unknowns.md).
 - Hailstone: hovering a memorized gem shows a countdown ("Recast in") while its recast overlay is active. Both
   shipped packs and the C++ spell bar read it from the same display timer as the overlay (`hs.UI.spells.GemInfo`'s
   `left` field, in milliseconds), so the global recovery alone shows none.
@@ -1083,9 +1107,13 @@ every gem full and none picked, the status line says how to replace one.
 
 #### Cure counters
 
-Locally placed buffs carry their effect slot data, counters included, into the buff window. The counters are
-client-local: EQEmu's OP_Buff refresh sends `slot_data` as zeros. An all-zero refresh, or a full list that keeps the
-spell in its slot, keeps them; a real value overwrites them.
+Locally placed buffs carry their effect slot data, counters included, into the buff window. At zone-in,
+EQEmu sends the remaining total in OP_PlayerProfile (`Client::Handle_Connect_OP_ZoneEntry`, RoF2 profile encoder).
+For a single counter type, `CalculateCounters` counts the positive bases of its effects. Hailstone assigns that
+remaining total to the last effects first so a partial cure continues in the same order as before zoning.
+Only the total is authoritative. A zero, a total above the spell's bases or multiple positive counter types
+leave prediction unknown. An all-zero OP_Buff refresh, or a full list that keeps the spell in its slot, keeps
+the counters. Nonzero OP_Buff slot data overwrites them.
 
 A cure (SPA 35/36/116/369):
 
@@ -1100,8 +1128,29 @@ it itself below 1, which against EQEmu's zeroed `slot_data` removed debuffs the 
 the original rule (`HitState::rof2_single_slot_cures`). Checked: HitBySpell @0x43e8c0, GetPCSpellAffect @0x433fd0,
 RemovePCAffectex.
 
-EQEmu fades a fully cured buff (OP_Buff fade 1) before the cure's OP_Action (`Mob::SpellOnTarget`), so a fade of a
-counter type in the same network update skips the prediction for that type.
+EQEmu's `Mob::SpellOnTarget` sends an opening OP_Action, runs the effects and then sends success (flag 4).
+An intervening fade or removal from the buff list skips prediction for its counter type on that landing,
+even across frames. An opening on the player replaces any unmatched opening and clears earlier fades. A
+server sending success alone gets only the same-update fallback.
+
+#### Directional shadow step
+
+EQEmu leaves SPA 379 to the client (`SE_ShadowStepDirectional`). On the successful OP_Action the client samples
+the old position (kind 9). HitBySpell @0x4403a6 finds the floor normal with a radius 1 sphere, turns the player's
+heading by the second base in degrees (511 units per turn, truncated) and tries distances above 5, counting down
+by 2. Each accepted step changes the origin of the next one. The sight line still starts two units above the
+original position. A step with base 8 on a flat, clear floor therefore travels 8 and then 6.
+
+PlayerZoneClient::IsValidTeleport @0x506a20 checks the centre-to-centre sweep (CDisplay @0x490f60, mode 2,
+radius 0.25, end within 0.01 on each axis). From the candidate at fixed z it checks the region every two units
+back along the heading, rejecting teleport flags (0x48c890). Each accepted step plays the Teleport sound and
+snaps to GetPlayerFloorHeight plus AvatarHeight. Hailstone applies the final centre once through the movement
+correction path and sends OP_ClientUpdate. Ordinary Shadowstep, Gate and server teleports keep their own paths.
+
+Hailstone requires zone collision, a supporting surface and a destination floor above the underworld boundary.
+It leaves an outstanding server position correction in charge and declines movement while frozen, dead, waiting
+for a port or changing zones. The live path skips a base over 512 to bound the nested region scans. These are
+conservative client limits. Moving actors and region boundaries still need a live comparison (docs/unknowns.md).
 
 #### Feign death by spell
 
@@ -1143,6 +1192,10 @@ A NO DROP item needing confirmation is left out of the queue and opens the first
 (@0x6bdf93). Another such item aborts the queue but leaves that question alive for its slot. A loot question pending
 before the scan stays unchanged.
 
+Hailstone binds each NO DROP or quantity answer to the open corpse, its session and the item at that slot. Closing
+the window, a refused request, session completion or the player's death retires the loot questions. An unrelated
+inventory quantity dialog stays open.
+
 Closing after Loot All waits for every outstanding loot reply. The original's close timing for that overlap is
 untraced (docs/unknowns.md).
 
@@ -1181,6 +1234,17 @@ recruiter declines an offer that is up (CAdventureRequestWnd::AboutToHide @0x618
 
 Closing a tribute master leaves benefits, favour and outstanding donation replies alone. The trainer and trades also
 close when their partner dies (Handle_OP_Death @0x532b50).
+
+#### Merchant quantities and NPC hand-ins
+
+- Hailstone keeps Buy, Sell and item parcel quantities with the selected stock row or inventory slot in the
+  current merchant session. It checks the instance, price and count while the question is visible, then compares
+  the complete item at acceptance. A replacement or a changed quote requires a new click.
+- Give asks before handing an augmented item to an NPC. No keeps the offer open. Yes sends TradeAcceptClick
+  only if the NPC, trade session, all four slots (including augments) and offered coin still match. Closing
+  the trade also closes its question. Plain NPC offers are checked again after outgoing hooks, in case an
+  augmented item was added there. Plain offers and player trades need no extra click. Hailstone uses its
+  own warning text pending confirmation of the original's wording (docs/unknowns.md).
 
 #### Trades out of reach
 
@@ -1233,6 +1297,9 @@ whose open reply comes out of reach at once (the original at its next 500 ms che
 When the bank window hides, every container window closes, carried bags included; the world container is released,
 the tradeskill window and quantity window hide, and both "all bags" keys go back to opening (0x697e40). Checked:
 CBankWnd::OnShow @0x627760 -> CContainerMgr::CloseAllContainers @0x65d4e0.
+
+A merchant purchase, sale or player trader purchase counts as pending only once the request is queued. An outgoing
+hook that cancels the request or reopens the shop leaves the current window ready to try again.
 
 Quantity questions, point-purchase confirmations and guild-bank text entry end with their owning session; reopening
 the NPC makes a new one. World-slot questions and world-mold confirmations close with the station, and a world recipe
@@ -1404,12 +1471,18 @@ buff window (@0x641810, to `CSpellDisplayManager::ShowSpell` through @0x641190),
 
 - An item whose click spell is not CastNotStanding stands a sitting player up when auto-stand is on, else 12441 (300
   for a skill) and, feigning, 12368, and nothing is sent.
-- Then IsItemPending + 1 and OP_ItemVerifyRequest {slot, target}. The client checks no level, recast or charges.
+- Then OP_ItemVerifyRequest {slot, target}. Only queued requests increment IsItemPending.
+  The client checks no level, recast or charges.
 
 #### The verify reply
 
-`handle_item_verify_reply`: every reply but slot 0x407's takes back IsItemPending; a negative spell stops there. By
-item type:
+Hailstone allows one outstanding verification per slot because the reply carries no request ID.
+A matching reply releases that request. Timer replies (slot 0x407), duplicate replies without a request
+and replies for other slots cannot release it. The request records the local inventory placement.
+A negative spell or an item moved, replaced or reloaded before the reply stops there. A canceled
+Consume or DeleteItem does not spend the item locally.
+
+For the original item, `handle_item_verify_reply` checks its type.
 
 - Food and drink (types 14 / 15) at 6000 or more: 12074 / 12077.
 - Other food and drink: 8501/12075 (8502/12078) with the name; hunger or thirst + FoodDuration x 100 / 2, up to 6000;
@@ -1684,6 +1757,10 @@ The respawn window's Select waits for the packet's +8 delay and an available sel
 #### Same-zone hover respawn
 
 Completion waits for the living own spawn with its new ID before releasing movement.
+
+Hailstone allows three minutes from the first same-zone bind acknowledgement for that spawn.
+After that it returns to login with a respawn error. Other traffic and repeated acknowledgements
+do not extend the wait. A valid player record or a new zone ends it.
 
 - The old corpse stays. The new spawn's position, heading and fresh physics body replace the movement state; pending
   isometric click-to-move is cancelled.
@@ -1987,8 +2064,11 @@ Other (22), and keeps 99 user colours (User_1..99). Checked: `CChatWindowManager
 - Every colour up to 354 goes where the original sends it: `Chat::NonMelee` (283) to Non Melee Hits,
   `Chat::DotDamage` (325) and colours below 256 to Other (stock EQEmu's DoT ticks excepted, below), 348 to
   Emotes, 349 to Guild.
-- The client's own lines keep the original's colours (environmental hits 0x10a / 0x149 / 0x117, deaths 0x116, randoms
-  0x11f, interruptions 289, considers); none is extended.
+- The client's own lines use stock colours (environmental hits 0x10a / 0x149 / 0x117, deaths 0x116, randoms
+  0x11f, interruptions 289, considers).
+- For `OP_BeginCast`, Hailstone routes cast announcements by caster ID. Your casts use the default spell colour
+  (264, **Spells > Mine**). Other casters, including bards, use 288 (**Spells > Others**). Spell Awareness can
+  add a spell name without changing the destination.
 - The Filters menu is InitContextMenu's for channels 0..56; the extended channels are in an Extended (server) submenu
   after ALL (Direct Damage, Damage Over Time, Healing, Damage Shields, Environmental Damage, Random Rolls, Other
   Messages). Channels 82, 83, 86, 87, 90..94 and 96 are in no menu.
@@ -2083,6 +2163,11 @@ ExecuteCmd self and party cases (0x4d8000 and 0x4d80c0). Hailstone resolves the 
 which also tracks charm changes. Temporary pets, mercenaries, mounts and corpses are skipped (RoF2 reads the
 owner's PetID instead; docs/unknowns.md "Group pet targeting").
 
+The Group window, F2–F6 and pet bars use the same spawn lookup. An exact player name takes precedence over a
+display name. An ordinary NPC with the same name cannot stand in for an absent player. Mercenary rows still
+accept numbered NPC names. The pet index tracks changes to the spawn set, charm and MasterID, and checks
+targetability when used.
+
 Clicking a member's name in the Modern or Gamepad Group window selects the member. Click the green pet bar in
 Modern to select the pet directly. If the client has no living spawn for the member, the member click and group
 key fall back to the nearest player corpse with that member's name in the current zone. A member who has already
@@ -2175,8 +2260,11 @@ State:
 - Delegation and marks change locally only when the server confirms them.
 - Delegates are reconciled by member name, also against zero-numbered roster snapshots.
 - Departures, disbanding and zoning clear marks and delegate spawn IDs.
-- Zoning keeps the delegates' names and the members' Main Assist and Mark NPC flags: EQEmu re-announces a delegate
-  only when already in the new zone, and its delegate request toggles, so re-choosing a forgotten one would clear it.
+- At a zone handoff the client clears the previous roster and lock. EQEmu sends the current members and sends
+  a lock only when locked. Someone removed while zoning may receive no raid at all.
+- The client keeps Main Assist and Mark NPC names privately during the roster replay. A returning member can
+  regain their role until the leader update ends the replay. Explicit assignments take priority. EQEmu only
+  re-announces delegates already in the zone, and choosing the same delegate again would toggle the role off.
 
 #### Purchase and effects
 
@@ -2191,6 +2279,10 @@ effects, and feed the character sheet and ATK label; the server stays authoritat
 Spell Awareness adds the spell name to another caster's casting message when the active leader grants it and the
 caster is at most five levels above the player (the spell must be in the player's spell data). GM spell
 identification is independent of it.
+
+Hailstone keeps the displayed raid leader's name with the invitation. If a different leader invites the player
+before the answer, neither button nor timeout answers the new invitation. It gets its own question. The commands
+`/raidaccept` and `/raiddecline` answer the latest invitation and dismiss its dialogs.
 
 Invite Expedition and Invite Task in the raid window invite missing members of the player's expedition or shared task
 **into the raid**: ordinary named raid invitations, skipping the player and existing members, rechecking raid
@@ -2333,7 +2425,11 @@ bazaar's and barter's Preview buttons send OP_ItemPreviewRequest (id and ornamen
 The item shows on a copy of the player in its first visible worn slot (head, arms, wrist 10, range, hands, primary,
 secondary, chest, legs, feet): weapons held, the other hand kept unless a two-hander is involved; range in the left
 hand; armour by material and tint. Otherwise alone, unless its IDFile is IT63 / IT64 ("No item preview available.").
-Hailstone uses its own orbit camera.
+Both the previewed item and the other hand use their enabled ornament models. The secondary hand uses its own
+ornament model when present, otherwise the primary ornament. A disabled ornament leaves the item's original model.
+The copy follows the same racial tint rules and Hero's Forge display filter as the player in the world. An open
+preview updates when the player's model, scale or displayed equipment changes, including the other hand's
+ornament. Hailstone uses its own orbit camera.
 
 #### Evolving items: Final Result
 
@@ -2381,9 +2477,28 @@ uses the wheel for height. Alt and vertical motion resize supported items. Ctrl 
 the item. Ctrl+Alt and vertical motion change height in free mode. Shift slows relative movement and adjustments.
 The preview and its status show whether the current position passes the area, surface, and player-overlap checks.
 
+A placed NPC appears through its spawn. If the server switches a placed item to an NPC, the old prop, its pick
+target and its collision disappear together. Switching back restores the prop even if its model tag never changed.
+
 `/outputfile realestate` lists the character's loaded plots and packed estates. `/outputfile guildhall` lists the
 current guild plot and its descendants when the player can edit that plot's items. Both use the housing state the
 server has sent in this session.
+
+#### Housing layouts
+
+In either Items window, open **Layouts** with context menus enabled. Save a name for the movable items already
+placed where you stand. The yard and house are separate. The character can keep up to 32 names, each up to
+32 letters, numbers, spaces, hyphens or underscores. Delete a saved layout from the same menu.
+
+Restore asks before moving the matching objects. It saves one Undo snapshot, then moves one item at a time.
+Each step waits for the server's success and the matching placed object. Only the same item and serial in the
+same estate qualify. A different zone, instance, owner or address invalidates the saved scope. Stored items, NPCs, wall-only pieces and items that disallow free placement stay put.
+You need ownership or Move Item access. The server still checks placement.
+
+Choose **Stop layout restore** or close Items to stop. A move already sent can still finish. Undo works even
+after a partial restore or a restart, and skips any object that has since moved away from the requested position.
+The next restore replaces that snapshot. Hailstone uses individual placement requests because the original bulk
+exchange has no verified fixture (docs/unknowns.md).
 
 #### Real estate: transferring a plot
 

@@ -937,6 +937,20 @@ Faces run only when `faces` is on, and always with `read` alone.
 
 ## Compiled plugins
 
+### Compatibility baseline
+
+Keep the published prefix of `PluginHostApi` and `HailstoneHooks` in order. Append new entries at the end and
+check the supplied table size before using them. Preserve each record's field types, offsets, packing and
+meaning. Introduce a separate record and access function for an incompatible layout. Preserve the numeric
+constants and callback signatures a compiled plugin uses. Check older binaries with the host before release.
+
+The baseline in `tools/data/public_api.json` covers the current ABI 9 declarations: upstream ABI 4's prefix plus
+this branch's appended calls. An intentional break
+before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
+value kinds when extending the script module. Entries starting with an underscore are implementation details.
+
+### Building a plugin
+
 A plugin is a `.dll`, `.so` or `.dylib` built against `sdk/hailstone_plugin.h`, a plain C interface that works with
 any compiler. It follows MacroQuest's plugin shape: export the callbacks you need and use the MQ-style helpers.
 
@@ -1227,7 +1241,9 @@ changes as a plugin. With the `extend` capability a plugin can:
     shown as "Vanguard", "VAN"); see "Class names" below;
   - `register_class(class_id, name, short_name, like_class)`: a class past RoF2's 16 (17-19) that plays by a stock
     class's rules; see "New classes" below;
-  - `set_pet_list`: several pets, with their gauges and the focused pet;
+  - `set_pet_list`: several pets, with their gauges and the focused pet. While a pet is listed, the pet window
+    stays on it when the server sends its spawn again or another listed pet's buffs (OP_PetBuffWindow), and its
+    toggles (taunt, hold ...) are sent once, not again with each new spawn;
   - `set_vitals`: the server's HP, mana and endurance in place of the client's formulas; the values also become the
     current points until the next update.
 
@@ -2226,8 +2242,8 @@ with the system's certificates. The client ships no TLS library for it. Added la
   half sent (a ping never cuts into one); pongs are ignored. So one large message delays the answer for as long as it
   takes to send: 16 MiB over a 1 Mbit/s uplink is two minutes, longer than many servers wait for a pong. Cut a long
   upload into smaller messages. A ping is read only while there is room to read
-  (below). On Windows WinHTTP answers pings itself; whether with the payload, and how its answer fits around a
-  message being sent, is not documented and not yet checked there (docs/unknowns.md).
+  (below). On Windows WinHTTP answers pings itself. Outgoing messages use fragments of at most 8 KiB so
+  that it can send a pong between fragments. One plugin send still delivers one binary message.
 - **Holding back.** At most 4 MiB that arrived and the plugin has not read waits per connection. Then the client stops
   reading from the network until `ws_recv` makes room, so a server that sends faster than the plugin reads is held
   back by TCP itself; nothing is dropped.
@@ -2236,16 +2252,15 @@ with the system's certificates. The client ships no TLS library for it. Added la
   system's libcurl, once, unless the updater or the add-on manager already did. Closing never waits, and the
   connection ends at once, also while it connects, except during a name lookup when the system's libcurl was built
   with a blocking resolver, and on Windows: there a close while connecting takes effect when the WinHTTP call it
-  lands in times out (the handshake's bounds above), and a message still being sent gets 1 s to finish before the
-  connection is cut (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
+  lands in times out (the handshake's bounds above), and an open connection gets 1 s for the close exchange. An
+  unfinished upload can stop between fragments. After that second the worker cancels any remaining call (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
   once all the same, and the handle is free. At exit the client waits at most 1.5 s for connections still ending,
   and leaves the rest behind.
 - **Where it is unavailable.** On Linux and macOS the system's libcurl must be 8.14.0 or later and list `ws` and
   `wss` among its protocols (`curl --version`): 8.11 corrupts a large message under load, and 8.14.0 is the first
   that lets the client answer pings itself. Without it `ws_open` returns 0 and the log says why. macOS's own libcurl
-  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). That
-  back end is built with MSVC and clang-cl and its tests run under Wine, but it has not yet run on Windows itself
-  (docs/unknowns.md lists what such a run must show). A build with the CMake option
+  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). The
+  loopback tests run on Windows and under Wine (docs/unknowns.md lists the remaining checks). A build with the CMake option
   `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off; `ws_open` then returns 0 on Windows.
 - **Rules.** As for TCP: `net` reaches any address, the server's `hailstone.cfg` grants it to the player's plugins only
   when it says so, and when the plugin loses `net` its connections close and later `ws_*` calls see -1.
@@ -2589,6 +2604,8 @@ end)
 - `ui.managed_frame_revision(id)` returns the active registration's identifier (or `nil`) and the current
   UI settings revision. Keep the settings table until either value changes. Switching characters or layout
   profiles changes the settings revision. The no-argument form also returns a revision for the registry.
+  A third return value identifies the current layout generation. It changes on a character switch, layout
+  copy or profile load. Drop temporary attachments and pending edits when it changes.
 - `ui.managed_frame_unregister(id)` immediately removes a frame from the manager and returns true if it was active.
   Script reload and add-on unload also remove their registrations. Saved preferences return when the same add-on
   registers the same ID again.
@@ -2603,28 +2620,63 @@ end)
   `key` with `ui.managed_frame_settings(key)` or `ui.managed_frame_set_settings(key, values)`. Only the pack can
   store or reset managed settings. The setter replaces the flat table with primitives, or clears it with `nil`.
 
-An add-on can draw a dedicated **Add-on Settings** view for its frame. Check for `ui.managed_frame_open` before
-registering. The section ID is the same local ID given to `ui.managed_frame_register`:
+An add-on can draw controls in its frame's **Design** inspector. Register `addon.design` using the same local ID
+given to `ui.managed_frame_register`. Check for `ui.managed_frame_open` and use `pcall` to detect the new display point
+on hosts that offer the manager:
 
 ```lua
 if registered and ui.managed_frame_open then
-    settings = hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', id,
+    local ok, handle = pcall(hs.UI.extensions.RegisterSection, 'UnitFrameManager', 'addon.design', 'after', id,
         function(window, section, placement, context)
-            drawSettings()
+            drawSettings(context.element, context.tab)
         end)
+    if ok then settings = handle end
 end
 ```
 
 Only the matching frame can list or draw its section in the pack, and the callback runs with the add-on's own
-permissions. `context.frame` is the pack's opaque key. Use the space below the manager's navigation and keep the
-add-on's settings and save controls in the callback. The manager preserves its own draft while the page is open.
+permissions. `context.frame` is the pack's opaque key. Design draws the callback in the inspector's scrolling area
+after the component and tab selectors. `context.element` is `Frame` or the selected component (such as `health`).
+`context.tab` is `Layout`, `Appearance`, `Text slots`, or `Visibility`. Draw only the controls relevant to that selection.
+The manager's search lists its built-in fields and options declared in the frame descriptor. Controls drawn by the
+callback manage their own settings and save actions.
 
-With the section registered, `ui.managed_frame_open(id)` can open the manager and select the add-on's settings page
-from a command or a click. It returns false if the ID is inactive or the current UI does not offer an active
-presenter. Keep the add-on's independent settings window available when the page or request is unavailable.
+Use `addon.settings` with the same registration arguments to provide a dedicated **Add-on Settings** view, including
+on older managers without `addon.design`. If both sections are available for the selected frame, **Design** takes
+precedence. The manager preserves its layout draft while either section is open.
+
+`ui.managed_frame_open(id)` opens the manager from a command or a click and selects **Design → Frame → Layout** for
+an inline section or **Add-on Settings** for a dedicated view. It returns false if the ID is inactive or the current
+UI has no active presenter. Keep the add-on's independent settings window available when the section or request is
+unavailable.
 A request made before a character is in the world waits and opens the manager once one is. The manager takes
-focus only when a request opens it or changes the frame or page it shows, so repeating a request does not take
+focus only when a request opens it or changes what it shows, so repeating a request does not take
 focus from another window.
+
+#### Native HUD and shared drafts
+
+Feature-check `ui.managed_frame_hud` and keep an independent window for packs without a presenter.
+During a window draw, `ui.managed_frame_hud(id, "scale")` returns the effective UI and frame scale.
+Call `ui.managed_frame_hud(id, "window", body, w, h, x, y, clickThrough, ax, ay, aw, ah)` with
+screen pixels, an unanchored default position and a boolean. Pass four nils for the last four arguments
+unless retaining a temporarily hidden attachment's rectangle. The return values are visibility and the
+window name for `ui.WindowUp`. A nil first result means no presenter handled the request.
+The pack owns placement, dragging, snapping, reset, fades, opacity and locks. The add-on draws
+`body(x, y, w, h, scale, editing)` as itself. Suppress actions while editing or after
+`ui.managed_frame_hud(id, "drag")` returns true following a hit box. On a member right click,
+`ui.managed_frame_hud(id, "menu")` returns true for the frame menu and otherwise reserves the click
+for the member. Use `ui.managed_frame_open(id, "Arrange")` to request placement controls.
+
+Modern passes a draft serial and flat settings to `addon.design`. Optional `after` sections use the
+same local frame ID. The manager dispatches them only while drawing the owning frame's editor.
+
+* `addon.preview` receives the sample, saved flag, flat settings, scale and available x, y, width and
+  height. Draw a noninteractive sample and return its natural width and height in screen pixels.
+* `addon.draft` receives `action` and `serial`. For `status`, return whether preferences changed.
+  For `apply`, `discard` or `rollback`, return success and an optional error string. Stage edits in
+  memory and forget them on a new serial. Apply verifies the pack save first. If a participant fails,
+  the manager rolls back successful participants in reverse order and restores the pack settings.
+  Keep independent live commands outside the draft.
 
 #### What plugin windows may call
 
@@ -3467,6 +3519,8 @@ SHA-256, and FNV-1a64 with bit 63 cleared.
 - The client supplies acquired scene frames, terrain queries and drawn actor anchors; an add-on converts its private
   protocol to these generic coordinates.
 - Query results tell unavailable/deferred from a completed query with no surface.
+- A known spawn whose model is still loading returns `DEFERRED` from `world_anchor`. Retry in a later frame.
+  A hidden or clipped spawn with a model still supplies its pose. An anchor does not imply visibility.
 - Frame and epoch tokens expire, query/vertex/batch budgets are bounded, and a complete submission is copied before
   admission. Owners come from the host, never the add-on.
 - Resubmit every batch each frame. Unloading, deactivation and permission loss retire owned geometry.
@@ -3562,6 +3616,7 @@ bounded ceiling for choosing a floor layer).
 - Included: terrain, static and passable props, current animated scenery, doors, placed objects.
 - Excluded: invisible collision, undersides, transparent surfaces, creatures, dropped items, ghosts, missiles.
 - Masked triangles use their geometric footprint; texture alpha is not sampled.
+- EQG heightmap floors and surface patches interpolate the drawn vertex heights, truncated toward zero to eighths of a unit.
 - These surfaces do not change movement collision.
 
 #### Surface patches

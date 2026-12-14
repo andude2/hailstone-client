@@ -326,6 +326,20 @@ deep).
 
 ## EQG models
 
+#### Held item sources
+
+For a numbered EQG item, the direct mesh named in `OnDemandResources.txt` wins over copies of the mesh that
+happen to be open. Its points, emitters and texture maps prefer the same EQG archive. A missing member can
+still come from a shared archive. Existing WLD and extension model priorities remain in effect.
+
+Zone and shared caches retain the same immutable item. Dressing transforms a copy of its vertices into the
+hand's space. Changing texture packs invalidates the cache entries without changing a mesh still in use.
+
+The model viewer logs a report for each requested hand, for example `--model HUM/pri=10749/sec=11375`.
+The report separates a known source from its material and triangle counts. It counts missing diffuse
+references and auxiliary maps separately, then missing points and invalid emitter indices. The file checks
+measure availability. The renderer still reports decode and upload failures separately.
+
 #### Hero's Forge armour lookup
 
 Hero's Forge attachments use `EqgCharacterStore::armor_part_mesh`, whose layer-row alias takes precedence over a
@@ -346,7 +360,10 @@ plain part never takes an armour part's maps.
 
 #### Layered armour
 
-Layered armor applies the layer to every material of a copy of the base mesh.
+Each layered armour variant applies its own materials while sharing the base mesh's bind-space vertices,
+triangles and material indices. The temporary mesh used for an attachment also shares those arrays.
+On a zone change the EQG store drops models, parts and aliases unused in the last zone if no caller holds
+them. A held model keeps its parsed source for dressing, and a held alias keeps its base geometry available.
 
 - The layer's supplied C/N/E textures replace the corresponding base shader properties; omitted textures retain the
   base maps.
@@ -479,8 +496,11 @@ Armour records keep all five words of RoF2's ArmorProperties:
 
 The wire's record is stored unchanged (ArmorProperties, +0x8c). A new-style model's texture is
 `<code>_<material>_<variation>_<part>`, overlaid with `A_<code>_<material>_<variation>_S<elite material>` when the third
-word is set. Spawns, wear changes, character selection, item previews, appearance cache keys and saves carry the
-complete record. Checked: RefreshEquipSlot @00594e50, PlayerClient_SetActorEquipmentSlot @0042e6f0,
+word is set. Spawns, wear changes, character selection, item previews and saves carry the complete record.
+Appearance cache keys omit the record for a held item the skeleton cannot attach or the model's
+attachment switches or current race suppress. A shield can use the left
+hand if its shield point is absent. An ordinary secondary item needs the left hand.
+Checked: RefreshEquipSlot @00594e50, PlayerClient_SetActorEquipmentSlot @0042e6f0,
 UpdateNewArmorSlot.
 
 #### Hero's forge filter bits
@@ -581,6 +601,22 @@ grip space; skeletal ones are baked in their rest pose.
 - Matching is exact (`find_bone`, so `HAIR_POINT` is not `R_POINT`).
 - EQG models use `ARMR_WEAP`, `ARML_WEAP`, `ARML_SHLD` and the bone's bind matrix.
 - Items are not tinted (`itmt.ini[Primary/SecondaryTintIndex]` is not read).
+- `Resources\moddat.ini` can leave a model's points empty (`game::HeldItemSwitches`). The graphics DLL reads four
+  switches per model code when it makes a `<code>_ACTORDEF` with a three-letter code (@0x1004bc60), and its part setter
+  (`CHierarchicalActor` vf77 @0x10042c60) then hangs nothing on the points they name:
+  - `DisAtt`: no held model at all, the head point included;
+  - `DisPriAtt`: none on the primary point;
+  - `DisSecAtt`: none on the secondary point (a secondary held in the hand);
+  - `DisShlAtt`: none on the shield point (a secondary `CDisplay::IsShield` calls a shield).
+
+  A switch is on when its value reads as 1 (atoi). The DLL's own ini reader (@0x100e3d90) compares names without
+  case, takes a section's first appearance and a key's first line in it, and ignores a repeated section (the shipped
+  file has `[TAR]` twice; the first sets `DisAtt`). The shipped file sets `DisAtt` on 36 models, among them the dragons
+  (DRG, CDR, MDR, SDR, WYR, DRC) and SPT (race 485), whose own mesh holds a weapon; `DisShlAtt` on FRY, GLM, BFC and
+  GIG; `DisSecAtt` on FRY. So a dragon or a necromancer's SPT pet with a weapon from the server shows none.
+- A spawn whose race (`GetRace`, the current one, so an illusion's too) is 14, the werewolf, holds nothing on any point:
+  `PlayerClient::SetHeldModel` @0x5923f0 returns before it sets one. `game::drawn_appearance` clears
+  `Appearance::held_models`, and the dressing then hangs no held model.
 
 The client sets the held models itself after its own inventory moves, as the original does; each is a
 `SetHeldModel` that sends `OP_WearChange` (below), so the other players see the change:
@@ -723,9 +759,24 @@ positive Number), so a forged file in a server's asset folder cannot make it fil
 
 #### Building appearances off the main thread
 
+In the world, the first request for a race and gender queues its model on a worker (`ActorModelQueue`). World
+updates, rendering, picking and nameplates share the answer. Until it arrives the world retries actor creation
+without committing a Human fallback or a height change. The renderer skips the model and placeholder box. A
+visible spawn waiting on its model counts towards zone settling. Hidden and clipped spawns also request models
+so their poses remain available to geometry queries once ready. The renderer joins the worker before handing
+meshes to the next zone.
+
+Extension model hooks still run on the client thread. Callers needing an immediate answer (including mount
+linking, animation lengths and explicit previews) can resolve a model there. The performance window's **race
+models** row counts pending lookups, completed worker lookups and direct lookups, with separate cumulative
+times for the latter two since the renderer was created. A lookup can hit the library cache. Its elapsed time
+includes any wait for that library and is separate from the frame's appearance and upload times.
+
 Appearances are cached per model and appearance key in the library (geometry) and per mesh on the GPU. The
-library's cache keeps what an actor still wears: once it holds 512 looks, the meshes only it holds are dropped (and
-dressed again if asked for), and the next sweep waits until it holds twice what was left. A new one is
+zone and shared caches sweep together when either grows past 512 looks. A mesh held only by those two caches
+can be dropped from both and dressed again later. Actors, pending uploads and other users keep their meshes.
+The next sweep waits until the larger cache exceeds 512 or twice its retained count, whichever is greater.
+A new appearance is
 built on the renderer's worker thread (`core::LatestJobs`: the dress, vertices, textures decoded, Luclin layers
 composited, mips), and applied on the main thread in `prepare_spawns` within a frame budget (`set_build_budget_ms`:
 4 ms in the open, 100 ms behind the loading screen; the first of a frame is always applied).
@@ -853,6 +904,7 @@ Log lines for tracking memory (`logs/hailstone.log`; MiB):
 | `memory character WLDs:` | after zone settling | materialized/total WLDs, index and payload estimate, retained set against its budget |
 | `memory character WLD activity:` | | cumulative decodes and releases |
 | `memory character caches:` | | unique model and appearance payloads (shared objects once; item cache copies each) |
+| `memory EQG sources:` | | parsed models and parts, unique sets of shared geometry, and their vertex, triangle and material-index bytes, separate from the built models above |
 
 None of these is a full heap census: they exclude allocator overhead, capacities, cache maps and renderer copies, and
 asynchronous loading overlaps checkpoints. Compare a fresh start through a settled zone-in with a second zone load.

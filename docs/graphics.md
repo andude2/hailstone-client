@@ -26,11 +26,12 @@ separately started broker is configured; not in the release package. Design and 
 - **Frames:** Vulkan lets one instance own an external image at a time, so a frame that samples imports takes a
   machine-wide lease, acquires every live import from `VK_QUEUE_FAMILY_EXTERNAL`, submits, waits for its fence and
   releases them. Shared-texture GPU work is thus serialized across clients: memory is saved at a cost in frame overlap.
-- **Failure never stops the game.** A bad request fails alone. A client that disconnects or crashes gives back its
-  lease and references.
-- **Leaving for good:** a client that loses the broker, waits over 5 seconds for the lease, does not see its frame
-  finish within 2 seconds or gets an unusable reply stops sharing, copies its imports into its own images and plays on
-  privately (`render/gpu_share_link.h`).
+- **A slow frame keeps its lease.** If a shared frame takes more than two seconds the client logs the wait.
+  It returns the lease only after GPU completion. A device loss goes through renderer recovery.
+- **Leaving sharing.** Losing the broker, an unusable reply or a five-second wait without a lease closes the
+  connection. A frame denied a lease consumes its swapchain acquire signals without submitting the imported work.
+  With imports still live, the client rebuilds the renderer from source assets and uses private textures for the
+  rest of the session. This can briefly interrupt rendering.
 - **Idle:** the broker closes a connection idle for 5 minutes; clients ping well within that.
 
 #### Shared GPU textures: tools and trying it
@@ -68,7 +69,8 @@ missing surfaces stay missing. These are visual surfaces, separate from movement
 
 - **Included:** terrain, static props (passable parts included), animated scenery, doors, placed scenery.
 - **Excluded:** invisible collision, transparent materials, undersides, movement-only ladder slabs, NPC/player/pet
-  meshes, dropped items, missiles, placement ghosts.
+  meshes, dropped items, loose coins, missiles, placement ghosts. Moving a preview, drop or coin leaves the scene
+  revision unchanged. Moving a placed prop changes it even when the prop is passable.
 - **Visual mesh:** the renderer's (smoothed terrain, replacement objects), not movement's. Unavailable during a scene
   rebuild or failed upload.
 - **Masked surfaces** use their mesh footprint: texture alpha is not sampled.
@@ -115,6 +117,25 @@ a foreground actor and inside/outside samples for each footprint. Repeat with `4
 `1 taa-fg` for alternate render paths. Live encounter placement and timing are separate from this fixture.
 
 ## The frame
+
+Opaque world objects write depth before characters. The water copy contains the opaque world and sky.
+Glass and additive object glows blend after opaque actors and grass and before translucent actors and water.
+For ordinary alpha blending, the renderer sorts visible objects from far to near by the projected depth of each
+object's bounding centre. Its motion key breaks ties, then input order. Opaque parts, cutouts and additive glows
+keep their original order. Parts within a single mesh still draw in authored order within each pass.
+
+The zone renderer sorts visible glass and other ordinary alpha surfaces by the projected depth of each
+culling box, far to near, breaking ties by the prepared chunk order. Separate placements stay sortable even
+when they use the same material. The triangles within a chunk keep their original order, so intersecting
+surfaces can still show an approximation. Water, terrain detail and additive effects keep their own passes.
+
+The object renderer has room for 8,192 instance transforms. If the list is longer, it gives priority to visible
+placement previews and projectiles, then other visible objects, then offscreen shadow casters and finally the
+remaining objects. An unloaded model consumes no transform. Input order decides within each group and the
+previous transform follows the object's motion key when its slot changes. The performance window's Objects
+row reports prepared instances and the total over the limit, including how many of those were in view.
+A copy that lost its slot is excluded from mouse picking, nearest-door selection and attached effects.
+Physical collision and camera sweeps still use the full set.
 
 `render::VkContext` (`src/render/vk_context.h`):
 
@@ -169,7 +190,8 @@ rest to black. The UI covers the whole window; nameplates and picking are mapped
 
 A move applies at once. A new size remakes the scene targets (a device wait), so it waits until the size has held for
 4 frames, or at most 30 frames after it first changed (`render::SceneResizeDebounce`, render/swapchain_size.h); the old
-rectangle is drawn meanwhile.
+rectangle is drawn meanwhile. Picking and labels use that active rectangle in logical window units.
+The Render Scale slider waits for four unchanged ticks before rebuilding targets. Quality presets apply immediately.
 
 #### The frame: render scale and FSR 1
 
@@ -186,15 +208,71 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+### Vulkan resources and presentation
+
+The device needs dynamic and non-uniform indexing of sampled image arrays and a queue that can draw,
+dispatch compute work and present. The shader build checks the compiled indexing capabilities. Texture arrays
+are sized against the limits for the full descriptor layout and the available update-after-bind pool budget.
+Previews start with smaller buffers, grow on demand and use the same sampled-image binding after a resize.
+
+A swapchain replacement keeps the current format whenever possible. Where swapchain maintenance is supported,
+each image has a presentation fence. Otherwise the old presentation semaphores survive
+until a replacement image has been presented, acquired again and its acquire wait completed. Consecutive
+resizes carry that obligation forward. A new format or a lost surface rebuilds all consumers together.
+If an external upscaler fails, the current scene still supplies the picture. History is reset and that frame
+skips generation.
+
+The performance window distinguishes driver-reported memory budgets from allocator estimates. Shadow maps
+use the supported image limits and available budget, with smaller sizes tried on allocation failure. A working
+map stays in place until its replacement is ready. The renderer remembers the request so a reduced map does
+not trigger a new allocation each frame. Point shadows reserve a static copy only for lights that use one.
+
+Set `HAILSTONE_PIPELINE_TIMING=1` to log creation time by pipeline family. Driver timings and application
+cache hits are reported only with valid Vulkan creation feedback. These are pipeline creation costs, separate
+from the GPU pass timestamps recorded by `--gpu-timing`.
+
+### Object pipelines across zones
+
+Doors, ground objects and missiles use the same three scene pipelines and two shadow pipelines across zones.
+Between zones, `WorldObjects` waits for outstanding GPU work, releases the old models and textures, and clears
+prepared draws and motion history. Each frame's texture array keeps the white fallback at slot zero and fills
+the other slots from the new zone. A new Vulkan device gets a new renderer and all five pipelines.
+
+Collision, camera sweeps and grass cover use the mesh immediately. Mouse picking, nearest-door use and
+attached emitters start when the visual becomes drawable. Up to four ordinary jobs read textures from
+retained archives and prepare meshes, materials and mipmaps. One extra slot shares the same geometry
+budget and is reserved for visible missiles and placement previews. Smaller pools with two to four
+workers leave one available for that work. A single worker runs in order. Missiles and previews
+go first, then other visible models, then off-camera casters. Each frame collects at most two ready
+models or texture chunks. Independent jobs can finish out of order. A model using a reserved texture
+waits for its producer, which inherits the highest waiting priority every frame even after it leaves
+the scene. Removed models stop entering the worker queue. If all outstanding models are
+inactive, uploads pause until there is demand again. The waiting queue retains at most 16 MiB of vertex
+and index storage for world models. Beyond that, preparation looks up geometry again on admission.
+Large animations resume on workers after each 16 MiB chunk (a single image can exceed it). Texture keys
+distinguish providers so a missing member cannot mask another archive's file. Zone-in waits for the visible
+models to finish, subject to the existing 15-second timeout. Off-camera work can continue in play. The renderer
+joins outstanding jobs on teardown. Tools without workers keep synchronous first use.
+The renderer builds a camera-visible list separately from the shadow casters. Point-light faces reuse
+the visibility masks. The sky can reuse cloud noise and pipelines while clearing the last view's history.
+
+### UI upload failures
+
+If a Vulkan map or flush fails during an ImGui upload, the backend releases the mappings it acquired and skips
+the draw. An unfinished font texture stays pending and a failed HUD capture is invalidated so it can be repainted
+on the next frame. A mapping error alone does not trigger device recovery.
+
 ### Device loss
 
 A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update) does not end the game. The frame
 that finds it is skipped; at the top of the next frame everything holding the device's objects is torn down,
 `VkContext` is made again in place (tried for up to 10 seconds while the driver restarts), the renderers are made
 again and the zone is loaded again behind the loading screen. The connection, the game and the UI's windows carry
-on. A second loss within 30 seconds turns frame generation and the temporal and external upscalers off for the
-session; a third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md).
+on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
+switches to one sample per pixel and FSR 1, disables frame generation and limits shadow sizes and light counts
+for this session. A third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
+must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
 
@@ -224,6 +302,20 @@ particles. In both lighting modes, this gives attached particles the current fra
 shadow planning and before drawing. A loop without a drawable frame still steps the particles once, using the latest
 available transforms. Particle textures are prepared outside the Vulkan frame.
 
+First person keeps a pose for effects on the local player's two hands. The body and held geometry stay out of
+drawing, picking and shadow passes. Only the hands' effect entries keep running when the camera changes, so
+particle lights use the same emission clocks and hand positions. Market-hidden or invisible actors, corpses and
+a remote view actor do not get this pose. Reusing a spawn id starts fresh actor effects even when both spawns
+share one dressed mesh.
+
+When equipment changes, each hand keeps its matching effects. The item number, hand, attachment and effect
+definition must still agree. A different helm or offhand can move these entries in the dressed mesh, so the
+particle systems update their attachment indices before the next simulation step. EDD clocks, WLD clouds
+and extension glows stay with the unchanged hand. While first person waits for a new appearance, it keeps
+effects only on items still in the same slots. Changes to the hidden body leave the hand request alone.
+When one hand changes while the other is still loading, the worker can finish the unchanged hand first.
+Returning to third person requests the current full outfit.
+
 `game::ParticleSystem::update` distributes particle work across the workers. Attachments and emission are processed
 in emitter order, so a seed draws the same particles however the work is split.
 
@@ -248,8 +340,10 @@ inline.
 - **Other spawns' movement** (`game::WorldState::smooth`): vehicles' riders step first on the main thread, then every
   other spawn on the workers, each wholly on one thread, so the result does not depend on which. Probes only read the
   zone and its doors.
-- **Zone load** (`ClientApp::load_zone`): the collision mesh, moving parts, ladders and ambient probe build as
-  background tasks while the main thread makes the GPU objects.
+- **Zone load** (`ClientApp::load_zone`) builds the movement mesh, visual mesh, moving parts, ladders and ambient
+  probe as background tasks while the main thread makes the GPU objects. The visual mesh uses the same refined
+  terrain and replacements as the renderer. It omits the movement ground index and ambient light samples. The
+  client waits for both meshes and the upload before publishing the scene.
 
 ### Temporal upscaling
 
@@ -284,8 +378,9 @@ the groundwork for FSR 3.1 (Roadmap 6). `render/temporal.h` holds the maths, `Vk
 6. **The draws' own motion and the reactive mask.** Under a temporal upscaler (with `independentBlend`; without it the
    camera's motion is all there is) the scene has three colour attachments: colour, object motion (RGBA16F: motion in
    red and green, cleared to `kMotionUnset`; blue below) and the reactive mask (R8, cleared to 0). Every scene
-   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Item previews keep the colour
-   alone.
+   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Stages that write motion or
+   the reactive mask use the `motion_*.spv` variants in this mode. FSR 1, devices without independent blending
+   and item previews use colour alone. Their shaders omit both the extra outputs and the previous-frame varyings.
 
 #### Temporal upscaling: per-draw motion
 
@@ -316,6 +411,10 @@ characters' additive glows, the objects' blended parts, particles, fire, spell b
 and the isometric silhouette. The value is the larger of alpha and brightness, at most 0.9, max-blended; water writes a
 third of that, or its waves would keep no history. The resolve keeps that much less history. The sky and the spawns'
 stand-in boxes write neither.
+
+Heightmap terrain overlays contribute brightness in proportion to their coverage. Clear parts of a tile therefore
+leave temporal history alone. When the generated tile has no visible texels, zone preparation skips its draw and
+textures unless the active pack overrides its colour map. The underlying terrain and flora stay in the zone.
 
 Under FSR 1 the same shaders run with the colour alone; the validation layer's one-time warning that locations 1 and 2
 are not drawn into is harmless.
@@ -388,10 +487,11 @@ or ships any of them.
   `TRANSFER_DST`, for a provider that copies.
 - **Frame generation** follows the same motion as under the other temporal upscalers.
 - **Sharpening:** a provider that sharpens (`HAILSTONE_UPSCALER_SHARPENS`) gets `display.sharpness`; for any other the
-  client's RCAS runs after it.
+  client's RCAS runs after it, including at native resolution. Both Options interfaces show the active selection
+  when it differs from the saved setting (`active_upscaler`, read-only, same choices as `upscaler`).
 - **Falling back:** a provider not installed, not loading, saying no or lacking something on this GPU is dropped with a
   log line; the client runs FSR 3.1, or `taa` where the GPU cannot. One that fails a frame is dropped at the next frame
-  and `taa` runs from then on.
+  and `taa` runs from then on, including after unrelated Options edits. A provider that cannot resize also stays on TAA.
 - **The example** (`plugins/example/upscaler/example.c`, built into `build/hailstone/upscalers/example/`) stretches the
   colour with a linear blit: only the plumbing. `--upscaler example` runs it.
 
@@ -497,6 +597,13 @@ scores 4.8 .. 6; two runs of the same frame about 1.0).
 Screenshots copy the presented swapchain image, so the swapchain asks for `TRANSFER_SRC` when the surface offers it.
 If not, a screenshot is refused with a log line (and a chat line for the screenshot key).
 
+Ordinary PNG and JPEG screenshots finish encoding and saving on the file thread after GPU readback, retaining
+the capture's timestamp and comment metadata. A `request_frame` callback uses capture mode and runs synchronously
+once that real frame's pixels are ready; frame generation does not replace its pixels with a generated frame.
+
+`FrameOutcome` counts a successful real-frame submission separately from images accepted for presentation.
+A generated image can increase the accepted-image count; it does not make an unaccepted real frame presented.
+
 The readback is 4 bytes a pixel, so a screenshot is also refused unless the swapchain is 8-bit RGBA or BGRA
 (`render::screenshot_format_supported`). A surface offering no such format with sRGB colour space gets its first
 format, maybe FP16 or 10-bit HDR; one reporting no format fails the swapchain's creation.
@@ -523,8 +630,11 @@ What a frame in flight (or an upload) may still use goes to `VkContext::retire`,
 done (`render/retire_queue.h`); the UI's textures take one more frame. A `ZoneRenderer` is let go this way, so freeing
 it does not stall the frame.
 
-A recreated swapchain is made with `oldSwapchain`; the old one and its present semaphores are retired two frames on,
-as `vkDeviceWaitIdle` does not cover a present's wait.
+A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Retired chains wait for
+presentation fences or for a replacement's presented image to be acquired again and its submission completed.
+After three pending replacements the window size and presentation options must hold for four polls before another
+rebuild. If twelve chains still cannot retire after waiting for the GPU, the client restarts the renderer through
+the surface recovery path. A graphics queue wait alone cannot prove presentation has finished.
 
 The ImGui textures (`src/ui/imgui_vk_textures.h`: UI art, icon sheets, browser tabs) come from the client's own
 descriptor pools, a new one made when they fill (a full one is not asked again) and one left empty destroyed unless
@@ -697,6 +807,15 @@ Takish's red crystal torches (`TAKTORCH01`), `YKFLAME01` (black; its fireplace's
 #### Fire: merging and lights
 
 - Flames from the different forms are merged, keeping the bigger where one stands in another's flame.
+- Mesh fires on doors and ground objects use the current frame's transforms for the flame and its light.
+  Up to eight nearby fires within Lamp Light Distance can light the scene. They share lamps within 30 units
+  with the zone or each other. These lights follow Dynamic Lights and Baked Lamp Light. They use the moving
+  shadow budget and leave the zone's cached lamps alone. A removed object leaves no lamp behind.
+  Mesh fires stay lit with environment particles off. Red flames use the procedural fire's red tint.
+- Named environment fixtures keep their sprites on a server update. Their generated light moves with the fixture
+  and ends when it stops emitting. Setting environment particle density to zero leaves mesh fires and authored
+  lights. The client rebuilds the generated lamps together to preserve shared sources, updates the grid once
+  per changed frame and rebinds each frame slot after its fence. Device recovery restores the changes.
 - A flame with no zone light within 30 units gets one of its own, in its hue (EQG zones such as argath have flames and
   no lights).
 - A flame with a non-finite place or size, or over 1000 units wide or tall (a broken zone file), is dropped before the
@@ -974,9 +1093,10 @@ In the modern lighting the land round an outdoor zone (Horizon hills) grows the 
 past the zone's terrain (`render::horizon_lawn_ground`: its ground there, not rock, sand or the sea), so the lawn does
 not stop in a line at the zone's edge; the fog past it takes over.
 
-The land is built after the zone loads; when it is ready the zone's flora is set up again with it
-(`assets::add_zone_flora_ground`, some 25 ms on the frame's thread once a zone). Only for a zone whose flora
-Hailstone's rules grow, not an EQG zone's own.
+During zone load, the zone renderer supplies that extra ground before `assets::add_zone_flora` bins both
+surfaces in one pass. This keeps rules, donor archives and terrain setup off the first frame. The extra
+ground extends only a zone that already grows plants by Hailstone's rules. An EQG zone keeps its own flora.
+Changing Horizon hills or lighting regrows just the tiles touching the land on the background thread.
 
 #### Zone flora: growing tiles
 
@@ -986,7 +1106,10 @@ lets go of those well past it. A tile keeps its old plants while it grows again;
 once and not retried until the cover there changes or it leaves reach.
 
 Plants are seeded per piece, so a tile grows the same plants every time and memory scales with the reach, not the
-zone. Setting a zone up takes 10 to 30 ms at load.
+zone. Tiles grow in every direction so turning the camera can reveal them immediately. Before submitting a lawn
+patch, the renderer tests its bounds against the view. The bounds allow for the ground slope, the spread of the
+roots, the widest blades and their full bend in the wind or under a foot. Patches entirely outside the view use
+no draw instances.
 
 A damaged mesh is bounded:
 
@@ -1034,7 +1157,9 @@ effects", the missile stage): that projectile is then not drawn, lit or sparked;
 them.
 
 - A bolt spell's bolt follows the server's missile (an item type 20 missile, `game/missiles.h`) as it flies, and
-  bursts where the missile ends.
+  bursts at its last observed position. If the missile disappears before its first position update, the bolt
+  ends without a flash or a light. The spark clock starts at launch. Replacing a projectile's look also
+  removes its sparks, including those emitted during the same frame.
 - A projectile thrown for a missile look: the player's own cast is known from its start, with its target, so it
   leaves in time to arrive as the cast ends (160 units a second, 0.18 to 0.55 s; a fall takes 0.7 s), and waits at
   the target up to 0.7 s for the landing; an interrupted cast's does not leave. Another's cast names no target until
@@ -1103,9 +1228,26 @@ As the classic client, the loading screen stays until what it shows is built. Th
 are built before the zone-in ends (`load_zone`); some things only as the world is first drawn:
 
 - spawns' appearances, built on a worker thread and put up a few milliseconds' worth a frame
-  (`ActorRenderer::kBuildBudgetMs`), drawn undressed until then;
+  (`ActorRenderer::kBuildBudgetMs`). A new visible spawn can use the placeholder box until its first appearance
+  is installed. If two changes supersede the first outfit, a shared unarmed body finishes under the
+  same budget while the latest equipment loads. This fallback never runs in the hands-only view.
+  A change keeps the previous mesh while the replacement loads. Even a failed appearance's
+  default body is prepared off the frame thread and shares the same installation budget;
 - the light shadow cubes, one a frame;
 - the UI pack's in-game windows, and the zone-in's data (buffs, stats, chat).
+
+The model worker prioritizes the player and target, then spawns within the actor clip that are not hidden. An
+existing request moves up when it becomes important, even if a different spawn asked for the same model. Hidden
+and distant actors still get models for geometry queries. After eight priority jobs the oldest queued request
+gets a turn. The appearance worker and installation budget prioritize the player and target, then actors
+in the view or within reach of the sun's or point lights' shadows. The last view guides priority only.
+Spawns with the same model and effective look share one pending job and one installation, even when joining
+after preparation. An appearance change or despawn cancels only that spawn's interest. The renderer and
+character library drop unsupported hand slots from the visual key. The spawn keeps its equipment and
+the same holding animations.
+
+A replacement spawn with a reused id starts with fresh animation, appearance and motion history. A death on the
+same spawn still plays the fall even if its model changes.
 
 A look no spawn has worn for five minutes is freed, with the GPU buffers and texture slots no surviving model
 references (`render/look_eviction.h`), so a hub's comings and goings do not keep every look until the zone changes.
@@ -1145,8 +1287,8 @@ later: no undressed spawns, missing objects or empty HUD.
 The zone build logs its cost as it goes, so a heavy zone shows in the log.
 
 - **Debug level**: `memory checkpoint: zone load: <phase>: resident <N> MiB` (plus private commit on Windows, and the
-  GPU heaps) after the zone data, the flora, the zone renderer, the flora renderer, the collision, the navigation and
-  the ambient probe; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
+  GPU heaps) after the zone data, the zone renderer, the collision, the navigation, the ambient probe, the flora and
+  the flora renderer; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
 - **Info level**, once per zone: `zone renderer prepared: N textures (X MB), N vertices (X MB), N indices (X MB)`,
   and the settled zone-in's `memory checkpoint: zone-in: settled appearances` lines.
 
@@ -1154,8 +1296,10 @@ The numbers are the log's only; nothing is kept of them.
 
 ## Culling
 
-`render::ZoneRenderer` merges the zone into one vertex and index buffer, one draw per material, and at build time cuts
-each draw into chunks with a bounding box:
+`render::ZoneRenderer` merges the zone into one vertex and index buffer, one draw per material. While preparing a
+mesh part it reuses the material batch until the liquid class changes. A single part can cross dry ground, water
+and lava. Only valid triangles enter a batch, in their original order. Each draw is then cut into chunks with a
+bounding box.
 
 - **Opaque draws:** triangles sorted by the 128-unit XY cell of their centre, one chunk a cell (the depth test settles
   order).
@@ -1163,6 +1307,21 @@ each draw into chunks with a bounding box:
   neighbouring triangles, restarted when the box would pass 128 units across; a run is mostly one object.
 - **Plants:** vertices count with the room the wind can take them (`sway_reach`: at most 2.5 x the bend plus 1.5 x the
   flutter).
+- **Repeated static props** can use one mesh with a transform per placement when every placement has identical
+  baked vertex colors. The renderer builds the tangents in that model's space. It groups consecutive copies whose
+  combined box fits in 128 units along each axis. Animation, plants, translucent surfaces, changes of detail,
+  reflections of the model across an axis and uneven scaling keep their existing paths. Collision and picking
+  still read the original zone.
+
+Sharing adds draws per material. To keep small props in the merged batches, a model needs at least four copies
+and an estimated saving of at least 128 KiB overall and 8 KiB per placement and part. This estimate counts the
+vertices, triangle indices and placement transforms before any savings in the shadow indices. The zone log names
+the number of placements and models shared. `ZoneRenderOptions::instance_static_props` disables it for comparisons.
+
+Heightmap zones sometimes repeat a static prop at exactly the same transform. Both renderer paths draw one copy
+when the actor and transform match and the whole mesh is opaque and still. Per-placement colours, replacement
+models, animated objects, wind, cutouts and blended materials keep their separate copies. Collision, picking and
+effects still see every placement.
 
 Each pass draws only chunks whose box can reach its view (`render/culling.h`); a run of kept chunks is one
 `vkCmdDrawIndexed`. Draw order and push constants are unchanged.
@@ -1185,6 +1344,10 @@ Their layers keep their depths between frames, so each map is redrawn only when 
 - the map was off last frame.
 
 Plants with swaying solid parts in its box force a redraw every frame.
+Only solid parts of doors and objects count towards rain cover. Cutouts still cast shadows. Moving a
+housing preview leaves the cover map and the lights' shadow cubes unchanged. Its flame is visible but
+only placed fires contribute lamps. The cover map tracks solid models and their transforms independent
+of submission order or additions to the model catalog.
 
 #### Culling: kept sun cascades
 
@@ -1205,11 +1368,14 @@ not drawn every frame (`render::ShadowCascadeCache`, render/shadows.h):
 #### Culling: merged shadow chunks
 
 The shadow passes need a texture only for alpha-tested materials (leaves, fences). So opaque draws that are neither
-alpha-tested nor flames (`casts_untextured`, all the cover map draws) are merged again at build time, one chunk a cell
+alpha-tested nor flames and have no instances (`casts_untextured`) are merged again at build time, one chunk a cell
 whatever the material (`render/shadow_chunks.h`), their indices copied to the end of the index buffer.
 
-The cascades, the cover map and the lights' cubes draw these first, a run of neighbouring cells per call, then the
-alpha-tested draws by material. The water map is unchanged.
+The cascades, the cover map and the lights' cubes draw these first, a run of neighbouring cells per call.
+The cover map also draws the opaque parts of instanced static props with their placement transforms.
+Stationary replacement roofs use their finest level of detail so the cached weather cover stays the same as
+the camera moves. Plants, swaying replacements and cutouts stay out of that pass. The cascades
+and light cubes also draw alpha-tested materials. The water map is unchanged.
 
 - **Gain:** a cascade costs about one call per column of cells in view, not one per material and column (roughly 8x
   fewer shadow calls in a dense zone).
@@ -1221,7 +1387,12 @@ alpha-tested draws by material. The water map is unchanged.
 Other casters are culled by their bounding spheres (as boxes) with the same tests.
 
 - **Spawns** (`ActorRenderer::draw_shadow`): each cascade's clip volume, within the shadow reach; for the lights' cubes,
-  the sphere round the model's origin.
+  the sphere round the model's origin. For both scene and shadow culling, held items can extend the body's
+  radius. Dressing bounds the attached vertices and emitter points across the rig's clips, reusing the bone
+  limits for later outfits. Under bone pressure, visible bodies take priority over actors whose equipment
+  alone might reach the view, ahead of shadow-only work. The scene and shadow passes refine the radius
+  with each held part's box transformed by its posed bones. The body radius is the floor, and a missing
+  palette keeps the full animation bound. The point light inside test still uses the body alone.
 - **Doors and ground objects** (`ObjectRenderer::draw_shadow`): each cascade's clip volume, the cover map's box.
 - **Spawns in the scene pass** are drawn only when the sphere can reach the frustum. One is posed at all only when it
   can show: in the view, or within the shadow reach while the sun's or a light's shadows can take it
@@ -1460,7 +1631,8 @@ The modern lighting's `WeatherLook`:
 #### Weather: puddles
 
 Puddles fill the flat ground's low spots over 90 s of rain and dry over 4 minutes; a long storm covers up to about a
-quarter of the flat ground.
+quarter of the flat ground. With shadows enabled the cover map stays active until the last puddles dry,
+so a sheltered floor stays dry even after exposed ground loses its wet sheen.
 
 - **Flat only:** both the smoothed normal and the triangle's own normal must be within about 11 degrees of level, full
   puddles within about 6.
@@ -1514,7 +1686,9 @@ generation see the parts move.
 
 In the modern lighting the zone's lights (lights.wld) light zone geometry per pixel (`shaders/zone.frag`
 `zone_point_lights`). `render::build_light_grid` sorts them into a grid of 64-unit XY cells (at most 24 lights a cell,
-the nearest to its centre). Each light gives two terms:
+with a 4 by 4 subdivision and eight vertical slices where the list would overflow). Within a slice it favors strong
+lights reaching the cell and close to its center. A fixed extra cell budget bounds memory. At that limit the flat
+cell keeps the nearest lights. Each light gives two terms:
 
 - **MPL term:** half the MPL vertex term (`game::point_light_term`, colour x 0.5, each light saturating), added to the
   baked vertex colour in display values. Interiors keep their builders' balance (scaled with the baked colour's lamp
@@ -1528,15 +1702,32 @@ lights (torches, fires) flicker by up to 12 %.
 
 ## Light shadows
 
-Modern scene lighting gives every visible carrier its light (`game::carrier_light_value`):
+**Point Light Shadows** in both Options interfaces controls `display.light_shadows` independently of the sun
+and moon. Modern's Low, Medium, High and Ultra presets choose 0, 4, 8 and 8 slots respectively. Undo Preset
+restores the earlier value. Both Classic modes retain the saved settings and bind minimal shadow maps.
+Switching back to Modern restores the chosen budgets.
 
-- **The player's** comes from its own inventory (the brightest worn or general-slot item). Stock EQEmu sets a client's
+Classic modes also use small placeholder targets for the water colour copy, edge fog, ambient occlusion and
+bloom. Modern does the same for disabled AO or bloom. The depth copy stays full size for rings and particles.
+A zone bloom effect can grow the chain before drawing and keep it until the next target rebuild.
+
+Modern scene lighting keeps the player's light first. Other carriers must reach the lamp viewing distance. They
+take the nearest available slots after reserving space for effects and up to eight local lamps (`game::carrier_light_value`):
+
+- **The player's** comes from inventory. EQEmu ranks equipped items through the power source by light level,
+  skipping ammo. The last top-level common item with light type 9 through 13 in the general slots replaces the
+  worn winner only if brighter. Equal levels keep the first worn item. Unknown types contribute nothing.
+  The light stays on the player's body when driving an Eye. Stock EQEmu sets a client's
   spawn light only when building the spawn packet, ignores the client's own SpawnAppearance type 5, and sends type 5
   only for NPCs, corpses, bots and mercenaries.
 - **Every other carrier** uses its spawn record's light, changed by SpawnAppearance type 5. It follows the displayed
   body position and joins the nearby point-light list.
+
 - The carried-light palette sets colour and radius; dynamic lights remain switchable. The local player's carried light
   keeps its dedicated shadow slot.
+
+For viewer comparisons, `--stand` sets the camera six units above the highest visible, upward-facing ground
+below the supplied position. A ceiling between floors can otherwise put the light inside solid geometry.
 
 The zone's lights, the player's carried light and the spells cast shadows in the modern lighting
 (`render/point_shadows.h`), so a torch does not light the far side of a wall. The classic renderer has no shadows.
@@ -1553,17 +1744,32 @@ The zone's lights, the player's carried light and the spells cast shadows in the
 
 #### Light shadows: static cubes and placed objects
 
-- **Drawn once:** the zone and its lights stay put, so a slot's zone cube is drawn when the light gets the slot, and
-  kept.
+- **Cached zone shadows.** A light gets a zone cube when it gets a slot. Animated cutouts such as the gears in
+  Ak'Anon use the same texture frame for color, depth, sun and point shadows. A frame change refreshes the sun
+  cascades. Each cached cube tracks just the cutouts in its reach. After new lights have taken their turns, stale
+  cubes refresh in rotation within the usual budget. A waiting cube keeps its previous silhouette and fade.
+  Single-level RGBA8 and small BC1 animations keep their cache when every frame has the same alpha. Preparing
+  the zone decodes at most 512 × 512 texels per BC1 image for this check. Moving lights already draw every frame.
   - At most one a frame (`kPointShadowBuildsPerFrame`): a cube is six passes over the zone, the frame's longest part
     when lights come into range, so the last of a group of new lights shows its shadow a few frames late, under the
     fade-in.
-  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest.
-  - With characters in a light's reach, the cache is copied into the slot's live cube each frame and they are drawn
-    over it; otherwise the shaders read the cache.
+  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest. Each chunk's box is
+    checked once against the six projected faces, including the overlap for filtering along an edge or corner.
+  - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
+    contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
+  - With characters, placed objects or animated scenery in a light's reach, the cache is copied into the slot's
+    live cube each frame. Otherwise the shaders read the cache.
+  - For animated scenery such as Ssraeshza Temple's turning rings, the cache contains only still geometry. The
+    lamp keeps a list of moving chunks and their cube faces from the full motion bounds. They draw once over the
+    live copy at the current pose. Carried and spell lights draw both kinds together. All three paths use the same
+    motion rows as the scene and sun (`shaders/zone_motion.glsl`). Wind alone does not put plants in this list.
 - **Placed objects:** doors and ground objects swing and come and go, so they are drawn like characters: when one's
   bounding sphere (`render/caster_bounds.h`) reaches a shadowed light's sphere, the slot goes live and the opaque and
   alpha-tested parts in reach are drawn over the cache.
+- **Characters.** The client advances animations and evaluates attachment bones on demand for the particle lights
+  before choosing GPU poses. Without directional shadows an offscreen character needs a GPU pose only within the
+  shadow clip and the reach of a built zone cube or a moving light casting this frame. Both directional and light
+  shadows sample animated cutouts at the same texture coordinates as the colour pass (`shaders/actor_surface.glsl`).
 
 #### Light shadows: reading the cubes
 
@@ -1606,6 +1812,11 @@ The modern water (`shaders/zone.frag` `modern_water`) draws on every water surfa
 - **Classic, cut by a dry region:** the same material at the same height where a dry region cuts into the water (a
   zone line over the sea, as North Ro's to Oasis; the strip by a zone's edge; `render::classic_liquid_triangles`).
 - **EQG zones:** the Water effect.
+
+The renderer blends both EQG tile overlays and classic ground detail before copying the opaque scene for
+refraction. Water keeps its dedicated depth map and casts no sun, point or shelter shadow, even when a
+classic surface has an opaque source material. Lava keeps its authored shadow behavior. A custom water
+environment takes precedence over the screen sky on both sheets and falls.
 
 #### Water: the surface
 
@@ -1669,9 +1880,13 @@ ecosystem of the nearest painted tile; the original leaves a hole there.
 
 ## EQG surface maps
 
-Held EQG equipment keeps its authored normal, specular and environment maps in modern lighting, through armour's
-actor surface path. `AddAlpha` actor and object materials keep their authored unlit, unfogged state in both lighting
-modes.
+Held and dropped EQG equipment share the normal, specular and environment calculations in
+`shaders/equipment_surface.glsl`. The object renderer reads ordinary opaque, Alpha and Chroma materials from the
+model's texture source. A missing native normal falls back to the texture pack or the mesh normal. A missing
+environment map removes only the reflection. Packed maps keep their blue glow in both lighting modes and use
+alpha for gloss in modern lighting. The object renderer packs shininess and gloss as half floats and the clamped
+reflection weight as eight bits. Classic objects retain their time-of-day brightness. `AddAlpha` actor and object
+materials keep their authored unlit, unfogged state in both lighting modes.
 
 #### EQG surface maps: zone materials
 
@@ -1730,6 +1945,19 @@ cubemap is rejected, not read as a sphere map.
 In classic lighting the native surface map is read for glowing parts and the lava effects. These effects use
 the display clock, wrapped at 100 seconds.
 
+#### EQG scenery detail and water maps
+
+Zone surfaces with MPL coverage use the actor color rule on scaled base UVs, keeping diffuse alpha, normal maps
+and the depth pass independent. A missing map or full-bright inspection keeps the original diffuse. RegionTerrain
+and heightmap blends retain their own rules. Water uses the sky unless it has a dedicated noswap cube. Only that
+cube and the water normal need the zone's loose-file and WaterSwap fallback. Water and RegionLavaH sample
+their wave normals as linear data. Authored mip levels stay intact. Without a separate diffuse texture the
+normal occupies one shared slot.
+
+Heightmap tiles with identical final images share a texture slot. The renderer checks after tile borders and
+texture pack overrides, comparing dimensions, format, use and every mip byte. Color and linear blend weights
+keep separate slots. A matching tile can reuse a slot even when the descriptor array is full.
+
 #### EQG surface maps: additive zone surfaces
 
 - Modern lighting multiplies every EQG `AddAlpha` zone surface by 2.5 for bloom (Forgotten Halls' crystal beam and
@@ -1747,6 +1975,9 @@ actor renderer.
 - Native maps use the RGB or packed tangent reading their material class selects, with EQG zones' +v convention.
 - Texture-pack normals keep their BC5 RG reading and remain the fallback when a native map is absent.
 - Reflection uses the material's environment DDS (cube or sphere); an absent or invalid map supplies none.
+- Held EQG items qualify texture slots by the equipment archive, including reflection maps and the diffuse
+  frames shared with dropped items. Texture packs still match the original file name. Reversing the order
+  that archives open keeps the same authored reflection when each archive supplies its own map.
 - The base shader's known specular/reflective classes select the effect; a layer's parameters do not invent a new
   shader class.
 - Surface records go in one bounded table per frame in the actor's lighting buffer. Push constants stay 128 bytes; no
@@ -1766,7 +1997,9 @@ wide, capped at 0.05 of alpha so far minified textures leave no specks against t
   fixed-function alpha-to-coverage off, for the same reason: their shaders discard, the other half of what failed on
   the RX 9070 XT. No pipeline turns the fixed-function state on (`tests/depth_prepass_test.cpp`).
 - **Item previews** use a separate actor shader with the same mask, and store alpha 1 in the covered samples (no
-  squared coverage on resolve).
+  squared coverage on resolve). Switching or clearing a subject removes its mesh from the preview renderer
+  before the address can be reused. The GPU keeps the old buffers until submitted frames finish. Armor Dye
+  keeps the camera orbit when only the colours change.
 
 ## Modern lighting
 
@@ -1851,13 +2084,15 @@ Two sliders (Options; Hailstone's own, percent, 100 by default and as above) dar
   crowd of torch carriers lit a spot as brightly as all their torches together; by default only the brightest counts. The carried lights go first in the
   scene's list (chosen apart from the other lights) and `SceneLighting::carried` says how many; each pixel takes the
   brightest of them plus this share of what the others add (`add_scene_light`, `carried_light_total` in
-  `shaders/lighting.glsl`; characters, objects, plants and the zone). Lamps and spells still add. Particles, lit on
-  the CPU (`ParticleLight`), add them all.
-- **Lamp Light Distance** (`display.lamp_light_distance`, 100 to 1500 units, 600): which of the zone's lamps light the
-  characters, objects and plants: those whose sphere comes within it of the camera, nearest first, after the dynamic
-  lights, up to `render::kMaxSceneLights` (128; it was 32, which a lit city or dungeon filled about 130 units round
-  the player, so people further off walked under lamps unlit). The zone's surfaces take every lamp from their light
-  grid at any distance.
+  `shaders/lighting.glsl`). The same rule applies to smoke and dust lit on the CPU (`ParticleLight`). Lamps and spells
+  still add independently.
+- **Lamp Light Distance** (`display.lamp_light_distance`, 100 to 1500 units, default 600) measures the distance
+  from the camera to each lamp's sphere. Characters and objects use the zone's light grid at the shaded pixel
+  within that range, with the same shadow keys as the terrain. They take only dynamic lights from the scene list
+  when the grid is present. Lit particles use the same cells at their centres, with no shadow sampling.
+  Plants and views without a grid retain the 128-light scene list. At zero Baked Lamp Light the list skips static
+  lamps, leaving room for effects and carriers. The zone's own surfaces still use the grid at any distance to
+  separate baked lamps from the rest of the vertex colour.
 
 At 0 both, only the sun, the moon and the sky it lights, the lamps' pools, carried lights, spells and the lightning
 light the scene (infravision and ultravision have strengths of their own, below); a moonless night without a light
@@ -1908,14 +2143,24 @@ Open, from the Forgotten Halls comparison:
 
 #### Modern lighting: spell light
 
-`game::particle_lights`: glowing spell effects light what is round them, up to 8 lights of the 32.
+`game::particle_lights` picks up to eight spell lights. Projectiles can add six more. The camera's position,
+the brightness and the reach of each light decide which ones stay. Turning in place does not change that choice.
+A light outside the view can still reach the scene. Equivalent bursts keep their separate colours and share a
+single shadow cube, leaving the next cube for another target. Lamps need no shadow cubes when both their direct
+and baked strengths are zero. This leaves the zone's baked colour calculation and moving shadows in place.
 
 - **Which emitters glow:** additive ones, unless the texture is smoke, dust, rock, cloud, water or darkness;
   alpha-blended ones whose texture is fire or energy (flame, fire, flare, explosion, electric, spark, glow and the
   like).
 - **Position and weight:** one light per emitter at its particles' centre, weighted by opacity and size. Emitters
-  within 12 units merge.
-- **Colour:** their tint times the texture's average colour.
+  within 12 units merge. When 24 groups have formed, a spatial index tracks their moving centres. The first
+  group in reach still wins when several overlap.
+- **Visibility:** hidden particles, fully faded or collapsed sprites and textures that have yet to upload or
+  failed to load contribute nothing to the centre, spread or light budget. Particles outside the view can
+  still light nearby surfaces.
+- **Colour:** each particle's tint times the texture's average colour, weighted with the same opacity and size
+  as its position. WLD animations use the current bitmap of each particle. EDD flipbooks share one atlas colour.
+  A black or fully transparent bitmap gives off no light.
 - **Strength and reach:** follows how much of the effect is alive; 40 to 100 units as the particles spread.
 - **Actor effects** use the same calculation, with up to four EDD lights and four WLD cloud lights before the shared
   scene budget is selected. They follow the posed model or item and obey `/dynamiclights`.
@@ -2032,7 +2277,9 @@ z at least 0.8, either way up) give:
 - its spread from the 10th to the 90th percentile, 40 to 1200 units (the relief, which makes rugged zones' land
   taller).
 
-A zone with less than 250,000 square units of level ground gets none.
+A zone with less than 250,000 square units of level ground gets none. The renderer also needs a plain,
+non-scrolling ground material to draw the hills. When none qualifies, as in zones made entirely of heightmap
+tiles, it retains the measurements and skips the grid, erosion, cache access and distant mesh.
 
 #### Horizon hills: the grid
 
@@ -2303,8 +2550,12 @@ is not followed.
   (the zone's own triangles in the world, welded across its meshes; the instanced models in their own space), a placed
   object's (doors, ground items) in `ObjectRenderer::add_model`, a character's as it is dressed
   (`CharacterLibrary::dress`, off the render thread; a model's undressed mesh in `ActorRenderer::default_mesh`). No
-  mesh is drawn without them, so nothing changes as they arrive. M2 and glTF models come in as zone models or held
+  mesh waits for tangents after its first draw. M2 and glTF models come in as zone models or held
   items and take them there; a glTF file's own `TANGENT` attribute is not read.
+- **Zone preparation** skips tangents for geometry with no normal maps. Where only some materials name a
+  normal map, the renderer builds frames for the vertices those materials use. All matching corners still
+  contribute to the frame across material boundaries. An active texture pack with material maps keeps the
+  full calculation since its maps resolve later, while decoding the textures.
 - **Characters:** a WLD character's vertices are stored in their bones' spaces, so a triangle across two bones cannot be
   measured as stored. `assets::add_character_tangents` skins the mesh into the model's rest pose (as `dressed_bounds`
   does), works the tangents out there, and turns each back into its vertex's skin space with its handedness;
@@ -2334,6 +2585,11 @@ is not followed.
 Replacement textures, such as upscaled packs, go in a pack folder under `textures/` of the Hailstone folder
 (`docs/layout.md`): `textures/default/` when `display.texture_folder` is empty, else the pack it names, or any folder by
 absolute path (`off` for none; the viewer's `--textures DIR`). `assets/texture_overrides.h` indexes it at start.
+
+The zone renderer skips pack material maps for an empty or disabled pack and when a native normal map or
+specular highlight takes precedence. For other surfaces it reuses the diffuse lookup's content hash and row
+orientation for the normal, roughness and height lookups. The zone log counts absent files, decoding failures
+and exhausted texture slots separately. An absent optional pack map keeps the underlying surface.
 
 A file stands in for the game texture of the same name whatever the extension or case (`KBARKD.BMP` <-
 `kbarkd.png`). Which file wins:
@@ -2716,6 +2972,9 @@ original's name sprites sort by depth alone).
   nothing under `game::kPlateFadeFrom` (10 %), all of it from `game::kPlateFadeTo` (20 %), smoothstep between
   (`game/nameplate_overlap.h`). The alpha follows its goal smoothly (tau 0.3 s).
 - The target is never faded.
+- Spread-out names use a grid to find overlaps. When a tight crowd would need more than twelve grid entries
+  per name on average, the client checks covers in reverse draw order instead. It stops at the first equal or
+  greater depth, or as soon as a cover reaches the full fade. The target counts as nearer at any depth.
 - Option `plate_overlap_fade` (**Fade Overlapping Names**, `display.plate_overlap_fade`, default on).
   Off, every name is drawn at full alpha, still nearer over farther.
 
@@ -2837,7 +3096,7 @@ labels.
 | `display.carried_light` | 0 .. 300 | 100 | how bright carried lights are, the player's and every carrier's, percent (Carried Light); 0 none; modern only |
 | `display.carried_light_reach` | 25 .. 200 | 100 | how far carried lights reach, percent of their radius (Carried Light Reach); modern only |
 | `display.carried_light_stacking` | 0 .. 100 | 0 | where carried lights overlap, how much the others add to the brightest, percent (Carried Light Stacking); 0 the brightest alone, 100 they all add; modern only |
-| `display.lamp_light_distance` | 100 .. 1500 | 600 | how far from the camera (to the light's sphere) the zone's lamps are taken for characters, objects and plants, units (Lamp Light Distance); at most `render::kMaxSceneLights` (128) lights with the dynamic ones; the zone's own surfaces take every lamp; modern only |
+| `display.lamp_light_distance` | 100 .. 1500 | 600 | Lamp Light Distance in units from the camera to a light's sphere for characters, objects and plants. Modern terrain uses the grid at any distance. |
 | `display.baked_lamp_light` | 0 .. 300 | 100 | how strong the zone's lamps are, percent (Baked Lamp Light): the baked colour's lamps' part indoors and by night, and their real light on characters and in their pools; modern only |
 | `display.worker_threads` | -1, 0 .. 16 | -1 | frame's worker threads (Worker threads); -1 one fewer than hardware threads, at most 6; 0 none; start-up |
 | `display.particle_offscreen_hold` | 0, 1 | 1 | an actor out of view (or past 500 units in classic lighting) emits no particles of its own (Particles; a deliberate difference); 0 emits everywhere, as the original; start-up |
@@ -2900,8 +3159,13 @@ labels.
 4. `display.background_fps`: 0 as `display.max_fps`; -1 nothing drawn (the Options window's "0"). Below 30 the loop
    runs on at 30 a second (the game clock catches up at most 250 ms a frame) and draws only that many frames, or none
    (`app/frame_pace.h`); a frame not drawn is run as a minimised window's is. A minimised window runs at 30 a second
-   whatever this and `display.max_fps` say. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
-   box set's background windows run theirs at least 30 times a second.
+   or at a lower explicit maximum cap. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
+   box set's background windows run theirs at least 30 times a second unless a lower maximum cap applies.
+   The draw deadline is checked after the update wait. It carries partial ticks across frames, so 24 FPS on a
+   30 Hz loop alternates one and two ticks as needed. A missed acquire leaves the draw due. Weather continues
+   to age on updates. Actors advance existing animation tracks by the skipped time (up to 1.25 seconds) before
+   selecting new actions, with no pose work on skipped updates. After a gap over 250 ms the next frame starts
+   fresh temporal history, including for frame generation, even if the camera stayed still.
 5. `display.texture_folder`: indexed at start, its files read as each zone loads. Set by the Options window's
    Textures section, the login screen's Settings (Modern) or More options (Gamepad; both from the next start) and
    Hailstone Texture Studio.

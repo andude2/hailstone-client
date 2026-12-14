@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <sstream>
 
 #include <imgui.h>
@@ -20,8 +21,10 @@
 #include "app/chat_tabs.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "core/character_files.h"
 #include "core/file_writer.h"
 #include "core/ini_file.h"
+#include "core/path_utf8.h"
 #include "game/chat_windows.h"
 #include "game/combat.h"
 #include "game/item_links.h"
@@ -31,6 +34,7 @@
 #include "ui/ui_ini.h"
 #include "core/game_dir.h"
 #include "net/game_connection.h"
+#include "net/spell_packets.h"
 #include "net/zone_packets.h"
 #include "platform/local_time.h"
 #include "plugin/hooks.h"
@@ -611,6 +615,78 @@ TEST_CASE("Chat windows: each window keeps its own last 1000 lines; a busy one d
         CHECK(lua.run(first2) == "hit 2502");
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: full interleaved tabs trim only the destination, including when a slot is reused") {
+    namespace tabs = app::chat_tabs;
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("chat_tabs_full");
+        GameDir game(scratch.path());
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout({}, scratch.path() / "UI.ini", {});
+        Lua lua(api);
+        for (int slot = 2; slot <= tabs::kMaxSlots; ++slot)
+            REQUIRE(tabs::new_tab(1) == slot);
+        REQUIRE(tabs::select(1, 2));
+        lua.run(std::format("hs.ChatSetFilter(1, {}, true)", game::chat_channel_of_color(265)));
+        view.lines.clear(); // skip the filter change notice
+        for (int i = 0; i < 1000; ++i) {
+            for (int slot = 1; slot <= tabs::kMaxSlots; ++slot) {
+                view.add(ui::ChatChannel::System, "history");
+                view.lines.back().window = tabs::tab(slot).serial;
+            }
+        }
+        CHECK(lua.run("busy = hs.ChatText(1); return #select(2, hs.ChatText(1))") == "1000");
+        REQUIRE(tabs::select(1, 1));
+        CHECK(lua.run("quiet = hs.ChatText(1); return #select(2, hs.ChatText(1))") == "1000");
+        REQUIRE(view.lines.size() == 32000);
+        const auto first = view.lines.front().seq;
+        view.add(ui::ChatChannel::Combat, "hit", 0, 265);
+        CHECK(lua.run("return hs.ChatText(1) == quiet") == "true");
+        REQUIRE(view.lines.size() == 32000);
+        CHECK(view.lines.front().seq == first);
+        REQUIRE(tabs::select(1, 2));
+        CHECK(lua.run(R"(
+local v, delta, reset, count = hs.ChatText(1, busy, false, false, true)
+return not reset and #delta == 1 and count == 1000 and delta[1]:find("hit") ~= nil
+)") == "true");
+        const auto retired = tabs::tab(2).serial;
+        REQUIRE(tabs::close(2));
+        REQUIRE(tabs::new_tab(1) == 2);
+        CHECK(lua.run("return #select(2, hs.ChatText(1))") == "0");
+        view.add_chat_group("New", {"a", "b", "c"});
+        view.lines.back().window = tabs::tab(2).serial;
+        CHECK(lua.run(R"(
+local _, rows, _, count = hs.ChatText(1, nil, false, false, true)
+return #rows == 3 and count == 3
+)") == "true");
+        CHECK(view.lines.size() == 32000);
+        CHECK(view.lines.front().seq == first);
+        CHECK(view.lines.tab(retired).size() == 999);
+        CHECK(view.lines.tab(tabs::tab(2).serial).size() == 1);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: a pending burst stays bounded before a reader exists") {
+    ui::ChatView view;
+    view.max_lines = 2;
+    view.add(ui::ChatChannel::Say, "a");
+    view.add(ui::ChatChannel::Say, "b");
+    view.add(ui::ChatChannel::Say, "c");
+    REQUIRE(view.lines.size() == 2);
+    CHECK(view.lines.front().text == "b");
+    CHECK(view.lines.back().text == "c");
+    view.max_lines = 0;
+    view.add(ui::ChatChannel::Say, "d");
+    CHECK(view.lines.empty());
+    CHECK_FALSE(view.lines.pending());
 }
 
 TEST_CASE("Chat windows: hs.ChatText's version is the window's own; the incremental form sends only the new lines") {
@@ -1351,6 +1427,43 @@ TEST_CASE("Chat windows: Plugins and Scripts takes every line a plugin or script
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat windows: Spells Mine and Others separate cast announcements by caster") {
+    test::Rig rig;
+    const auto& dir = rig.dir.path();
+    std::ofstream(dir / "eqstr_us.txt", std::ios::app) << "12205 SELF\n12206 CAST %1\n";
+    rig.conn.reload_game_files();
+    rig.server.config.zones.at(2).spawns.push_back(test::make_spawn("Caster", 103, 0, 1, -285, -148, 3.5f));
+    REQUIRE(rig.to_zone());
+    rig.chat();
+
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &rig.game;
+    host.conn = &rig.conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI.ini", {});
+    Lua lua(api);
+    lua.run(kLines + std::string("_G.lines = lines"));
+    REQUIRE(lua.run("return hs.ChatNewWindow('Mine')") == "2");
+    REQUIRE(lua.run("return hs.ChatNewWindow('Others')") == "3");
+    lua.run("hs.ChatSetFilter(2, 10, true); hs.ChatClear(2)"); // Spells > Mine
+    lua.run("hs.ChatSetFilter(3, 36, true); hs.ChatClear(3)"); // Spells > Others
+
+    auto cast = [&](std::uint16_t caster) {
+        rig.conn.receive_zone_packet_for_test(net::encode(net::BeginCast{10, caster, 1500}));
+        auto line = rig.conn.poll_chat();
+        REQUIRE(line);
+        REQUIRE(line->kind == net::ChatEvent::Kind::Spell);
+        view.add(ui::ChatChannel::Spell, line->text, line->rgb, line->color, line->peer, line->from_code);
+    };
+    cast(static_cast<std::uint16_t>(rig.server.config.own_spawn_id));
+    cast(103);
+    CHECK(lua.run("return lines(2)") == "SELF");
+    CHECK(lua.run("return lines(3)") == "CAST Caster");
+}
+
 TEST_CASE("Chat windows: raid echoes from add-on commands stay in Raid") {
     plugin::Hooks hooks;
     auto options = test::quick_options();
@@ -1912,6 +2025,84 @@ return true
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat Window Manager: the full filter catalog supports atomic moves and undo across tabs") {
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    test::ScratchDir scratch("chat_manager_moves");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    const auto original = conn.chat_filters().settings;
+    REQUIRE(lua.run(R"lua(
+local c = hs.UI.chat
+local _, state = c.ManagerState()
+local main, group = state.tabs[1], state.windows[1]
+local all, elsewhere = c.ManagerFilters(main.slot, main.serial, -1, "")
+assert(#all == 88 and #elsewhere == 0) -- no joined channels
+local catalog, last = {}, 0
+for _, row in ipairs(all) do
+    assert(row.order > last and row.tab == 1 and not catalog[row.id])
+    catalog[row.id], last = row, row.order
+end
+assert(catalog[4].category == 0 and catalog[4].name == "Guild")
+assert(catalog[9].category == 2 and catalog[10].category == 3)
+assert(catalog[101].category == 7 and catalog[108].category == 12)
+assert(not catalog[12] and not catalog[48] and not catalog[82])
+local invalid, rest = c.ManagerFilters(main.slot, main.serial, -2, "")
+assert(#invalid == 0 and #rest == 0)
+
+local ok, tab, serial = c.ManagerAction("new-tab", group.slot, group.serial, "Social")
+assert(ok and c.ManagerAction("filter", tab, serial, 4, true))
+local created, log, token = c.ManagerAction("new-window", 0, 0, "Log")
+assert(created)
+local function move(batch) return c.ManagerAction("move-filters", 0, 0, batch) end
+local guild = {4, tab, serial, log, token, "Guild"}
+local heal = {101, main.slot, main.serial, log, token, catalog[101].name}
+local before = c.ManagerState()
+assert(not move({}) and not move("bad input"))
+assert(not move({guild, [3] = heal}) and not move({guild, extra = heal}))
+for _, bad in ipairs({
+    guild, false, {}, -- duplicate route, malformed rows
+    {101, tab, serial, log, token}, -- this filter belongs to Main
+    {101, 1, main.serial + 1, log, token}, {101, 1, main.serial, log, token + 1},
+    {101, 1, main.serial, 1, main.serial}, {101, 1, main.serial, 33, token},
+    {12, 1, main.serial, log, token, "Unjoined"}, {48, 1, main.serial, log, token},
+    {-1, 1, main.serial, log, token}, {109, 1, main.serial, log, token}
+}) do
+    assert(not move({guild, bad}))
+end
+assert(c.ManagerState() == before and #c.ManagerFilters(log, token, -1, "") == 0)
+assert(move({guild, heal}) and c.ManagerState() ~= before)
+local here, other = c.ManagerFilters(log, token, -1, "")
+assert(#here == 2 and #other == 86 and here[1].id == 4 and here[2].id == 101)
+assert(here[1].order == catalog[4].order and here[2].order == catalog[101].order)
+assert(not move({guild, heal})) -- replaying the move has stale sources
+local undo = {}
+for i, row in ipairs({guild, heal}) do
+    undo[i] = {row[1], row[4], row[5], row[2], row[3], row[6]}
+end
+assert(move(undo))
+local received = c.ManagerFilters(tab, serial, -1, "")
+assert(#received == 1 and received[1].id == 4)
+assert(#c.ManagerFilters(1, main.serial, -1, "") == 87)
+assert(c.ManagerAction("close-tab", log, token))
+local again, replacement, newToken = c.ManagerAction("new-window", 0, 0, "Replacement")
+assert(again and replacement == log and newToken ~= token)
+return not move({guild, heal}) and #c.ManagerFilters(replacement, newToken, -1, "") == 0
+)lua") == "true");
+    CHECK(conn.chat_filters().settings == original);
+}
+
 TEST_CASE("Chat windows: a line with a route of its own goes by it, and the chat history keeps it") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_route_test");
@@ -1998,6 +2189,112 @@ TEST_CASE("Chat windows: a routed line follows Other Messages while its own chan
     view.add(ui::ChatChannel::System, "a rat has taken 4 damage from Poison Bolt.", 0, 325, {}, false, 78);
     CHECK(lua.run("return lines(3):find('4 damage', 1, true) ~= nil") == "true");
     CHECK(lua.run("return lines(2):find('4 damage', 1, true) == nil") == "true");
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: failed entry after camp cannot overwrite the previous character's history") {
+    test::ScratchDir scratch("chat_history_camp");
+    auto options = test::quick_options();
+    options.servers_dir = scratch.path() / "servers";
+    options.profile_id = "test";
+    auto config = test::MockConfig::standard();
+    auto other = config.characters.front();
+    other.name = "Tester";
+    config.characters.push_back(other);
+    const auto files = character_files(options.profile_id, config.server_name, "Gennro", options.servers_dir);
+    fs::create_directories(files.dir);
+    const auto read_history = [&] {
+        core::file_writer().flush();
+        std::ifstream input(files.chat_history(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    struct Context {
+        ImGuiContext* value = ImGui::CreateContext();
+        ~Context() { ImGui::DestroyContext(value); }
+    } context;
+    auto rig = std::make_unique<test::Rig>(config, options);
+    REQUIRE(rig->to_zone());
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &rig->game;
+    host.conn = &rig->conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, files.ui_ini(), {});
+    view.add(ui::ChatChannel::Say, "first-character-marker");
+    SUBCASE("the view holds lines at camp") {}
+    SUBCASE("the view was cleared before camp") {
+        app::save_chat_history(false);
+        view.lines.clear();
+    }
+    rig->conn.set_fast_camp(true);
+    rig->conn.say("/camp");
+    REQUIRE(rig->until_state(net::ConnectionState::Disconnected));
+    REQUIRE(rig->conn.camped_out().has_value());
+    REQUIRE(*rig->conn.camped_out() == 0);
+
+    // ClientApp::camp_finished reuses the same host and view for the next connection.
+    host.conn = nullptr;
+    host.game = nullptr;
+    host.in_game = false;
+    rig.reset();
+    app::save_chat_history(true);
+    view.lines.clear();
+    ++view.revision;
+    const auto before = read_history();
+    REQUIRE(before.find("first-character-marker") != std::string::npos);
+    config.motd = "second-login-motd";
+    config.zone_unavailable = true;
+    rig = std::make_unique<test::Rig>(config, options);
+    host.game = &rig->game;
+    host.conn = &rig->conn;
+    REQUIRE(rig->to_character_select());
+    rig->conn.enter_world(other.name);
+    REQUIRE(rig->until_state(net::ConnectionState::CharacterSelect));
+    REQUIRE(rig->conn.error().find("not available") != std::string::npos);
+    REQUIRE(rig->server.zone_entries == 0);
+    while (auto line = rig->conn.poll_chat()) view.add(ui::ChatChannel::System, line->text);
+    REQUIRE(!view.lines.empty());
+    REQUIRE(view.lines.front().text == config.motd);
+
+    // Back to login before the second character loads a layout.
+    app::save_chat_history(true);
+    CHECK(read_history() == before);
+}
+
+TEST_CASE("Chat windows: lowering the history limit trims routed rows and can empty the log during a save") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("chat_shrinking_history");
+        GameDir game(scratch.path());
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout({}, scratch.path() / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        view.add(ui::ChatChannel::Say, "old");
+        view.add(ui::ChatChannel::Say, "new");
+        CHECK(lua.run("version, rows = hs.ChatText(1); return #rows") == "2");
+        view.max_lines = 1;
+        CHECK(lua.run(R"(
+local _, rows, reset, count = hs.ChatText(1, version, false, false, true)
+return reset and count == 1 and #rows == 1 and rows[1]:find("new") ~= nil
+)") == "true");
+        view.add(ui::ChatChannel::Say, "pending");
+        REQUIRE(view.lines.pending());
+        view.max_lines = 0;
+        app::save_chat_history(true);
+        CHECK(view.lines.empty());
+        CHECK_FALSE(view.lines.pending());
+        CHECK(lua.run("return #select(2, hs.ChatText(1))") == "0");
+    }
     ImGui::DestroyContext(ctx);
 }
 
@@ -2351,4 +2648,59 @@ TEST_CASE("Chat tab API: moving a tab preserves its identity, routing and prefer
         )") == "true");
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat visibility: a search edits the original Options row and undo respects subsequent changes") {
+    test::ScratchDir scratch("chat_visibility");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    std::ofstream(dir / "game" / "eqstr_us.txt") << "EQST0002\n6302 Bard Songs\n6306 Guild\n"
+        << "1347 Show\n1350 Mine\n1349 Group\n6135 Hide\n6136 Show\n";
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    const auto script = fs::path(__FILE__).parent_path().parent_path() / "ui/modern/lib/chat_visibility.lua";
+    REQUIRE(luaL_dofile(lua.L, path_utf8(script).c_str()) == LUA_OK);
+    lua_setglobal(lua.L, "visibility");
+    REQUIRE(lua.run(R"lua(
+        -- Supply only the drawing and input. Names, option order, selection and changes use the stock window.
+        local search, pick, undo, count, preview = "", nil, nil, 0, nil
+        ui = setmetatable({
+            WindowFlags = { NoBackground = 0 },
+            StateRevision = function() return 1 end,
+            InputTextWithHint = function(_, _, previous) return search, search ~= previous end,
+            BeginChild = function() return true end,
+            GetCursorScreenPos = function() return 0, 76 end,
+            GetContentRegionAvail = function() return 720 end,
+            BeginCombo = function(_, label)
+                count, preview = count + 1, label
+                return pick ~= nil
+            end,
+            Selectable = function(label) return label == pick end,
+        }, {__index = function() return function() end end})
+        local function draw(query, choice)
+            count, search, pick = 0, query, choice
+            visibility(0, 0, 720, 2200, 1, function(_, action) undo = action end)
+            return count
+        end
+        assert(draw("") == 33)
+        assert(draw("unmatched") == 0)
+        assert(draw("  bArD ", "Group") == 1 and undo)
+        assert(draw("Bard") == 1 and preview == "Group")
+        local w = hs.UI.windows
+        assert(w.List("OptionsWindow", "FilterList")[11][2] == "Group")
+        w.ListClick("OptionsWindow", "FilterList", 1) -- Options selected Guild in the meantime.
+        assert(undo() and draw("Bard") == 1 and preview == "Show")
+        draw("Bard", "Hide")
+        w.ListClick("OptionsWindow", "FilterList", 10)
+        w.ComboSelect("OptionsWindow", "FilterComboBox", 1) -- A newer edit in Options wins.
+        return not undo()
+    )lua") == "true");
+    CHECK(conn.chat_filters().settings[9] == 1);
 }

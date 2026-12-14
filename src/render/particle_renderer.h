@@ -46,7 +46,7 @@ glm::vec3 particle_light(const SceneLighting& l, const glm::vec3& p);
 // for drawing many particles or plants under one SceneLighting.
 class ParticleLight {
 public:
-    explicit ParticleLight(const SceneLighting& l);
+    explicit ParticleLight(const SceneLighting& l, const ParticleLampGrid* grid = nullptr);
     glm::vec3 at(const glm::vec3& p) const;
 
 private:
@@ -57,6 +57,10 @@ private:
     };
     glm::vec3 base_{0.0f};
     float floor_ = 0.0f;
+    glm::vec3 camera_{0.0f};
+    float range_ = 0.0f, stacking_ = 1.0f;
+    const ParticleLampGrid* grid_ = nullptr;
+    std::size_t carried_ = 0;
     std::vector<Light> lights_;
 };
 struct ParticleHaze {
@@ -116,10 +120,7 @@ public:
     // loader job, so a read waiting on its source (the library's lock, held by the background dresser) never holds
     // up a frame. Otherwise it runs when textures are requested, on the calling thread.
     using TextureReader = std::function<std::optional<std::vector<std::byte>>(const std::string&)>;
-    void set_texture_reader(TextureReader reader, bool any_thread = false) {
-        reader_ = std::move(reader);
-        reader_any_thread_ = any_thread;
-    }
+    void set_texture_reader(TextureReader reader, bool any_thread = false);
     // The texture's last row at the quad's top: the DLL's quad builder swaps top and bottom when its fourth argument
     // is set (0x10075614), which FUN_100759a0 passes only for the WLD clouds' list (a flame texture's tail then
     // points up). The EDD emitters (spells, actors, environment) keep the first row at the top.
@@ -138,14 +139,16 @@ public:
               const game::ParticleSystem& particles, float glow = 1.0f, std::span<const std::uint8_t> hidden = {},
               const SceneLighting* modern = nullptr);
     // A loaded texture's colour, its brightest channel 1 (what its additive particles add, on average): the hue of
-    // the light they give off (game::particle_lights). White for one not loaded.
-    glm::vec3 texture_color(const std::string& name) const;
+    // the light they give off (game::particle_lights). No colour until the sprite can draw.
+    std::optional<glm::vec3> texture_color(const std::string& name) const;
 
 private:
     // `name` lower-cased into lower_scratch_, valid until the next call: the per-frame lookups make no string.
     const std::string& lowered(std::string_view name) const;
     void create_pipelines(const std::filesystem::path& shader_dir);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    ParticleRenderer(VkContext& vk, const GameDir& game);
     VkContext& vk_;
     bool scene_ = true;
     std::uint32_t max_textures_ = 0; // kMaxTextures, within DeviceCaps::max_sampled_images

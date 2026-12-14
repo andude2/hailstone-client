@@ -24,6 +24,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "assets/character.h"
@@ -49,6 +50,26 @@ struct Piece {
     std::vector<std::int32_t> triangle_materials; // -1 = none
 };
 
+// Layers change materials only. Copies of a parsed mesh (including the temporary one used
+// when binding an attachment) can all read the same bind-space vertices and triangle lists.
+class MeshPieces {
+public:
+    void push_back(Piece piece) {
+        if (data_.use_count() != 1) data_ = std::make_shared<std::vector<Piece>>(*data_);
+        data_->push_back(std::move(piece));
+    }
+    bool empty() const { return data_->empty(); }
+    std::size_t size() const { return data_->size(); }
+    const Piece& front() const { return data_->front(); }
+    const Piece& operator[](std::size_t i) const { return (*data_)[i]; }
+    const Piece& at(std::size_t i) const { return data_->at(i); }
+    auto begin() const { return data_->cbegin(); }
+    auto end() const { return data_->cend(); }
+
+private:
+    std::shared_ptr<std::vector<Piece>> data_ = std::make_shared<std::vector<Piece>>();
+};
+
 struct MaterialInfo {
     std::string name;
     std::string shader;
@@ -67,7 +88,10 @@ struct MeshFile {
     std::uint32_t version = 0;
     std::vector<MaterialInfo> materials;
     std::vector<Bone> bones;
-    std::vector<Piece> pieces;
+    MeshPieces pieces;
+    // Layered lookups pin the source for other aliases while the variant is in use.
+    std::shared_ptr<const MeshFile> layer_base;
+    std::shared_ptr<const std::string> archive{};
 };
 
 // A Hero's Forge attachment's mesh (EqgCharacterStore::armor_part_mesh) and
@@ -173,6 +197,9 @@ class EqgCharacterStore {
 public:
     explicit EqgCharacterStore(GameDir game);
 
+    // With the libraries' mutex held. Keep the last zone's sources and any still in use.
+    void next_zone();
+
     bool has_model(std::string_view code);
     // The codes OnDemandResources.txt lists a mesh for, sorted.
     std::vector<std::string> codes() const;
@@ -181,11 +208,12 @@ public:
     // Files of the EQG archives opened so far (textures of loaded models).
     // A model texture "c_<code>_..." opens <code>.eqg first and is read from
     // it when it has one (texture_owner).
-    std::optional<std::vector<std::byte>> read_file(std::string_view name);
+    std::optional<std::vector<std::byte>> read_file(std::string_view name, std::string_view item_archive = {});
     bool has_file(std::string_view name);
     // The parsed mesh file of a loaded model, or nullptr.
     std::shared_ptr<const eqg_character::MeshFile> mesh_file(std::string_view code) const;
-    // An attached part's mesh: "<name>.mod" in an EQG archive opened so far
+    // An attached part's mesh: numbered item models try their indexed archive first.
+    // Otherwise "<name>.mod" in an EQG archive opened so far
     // (a new model's own parts, "DKM_HAIR_03"), else an OnDemandResources
     // EQGM entry ("IT14162", hero's forge pieces), else a live client's
     // layered part (layered_part). Cached; nullptr if none.
@@ -235,6 +263,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<const eqg_character::MeshFile>> mesh_files_;
     std::unordered_map<std::string, std::shared_ptr<const eqg_character::MeshFile>> parts_;
     std::unordered_map<std::string, eqg_character::ArmorPart> armor_parts_;
+    std::unordered_set<std::string> used_models_, used_parts_, used_armor_;
     void load_layers(const Source& lay);
     std::unordered_map<std::string, Source> layer_sources_;       // "C_GBN_S01_M01" -> gbn.eqg / gbn.lay
     std::unordered_map<std::string, eqg_character::Layer> layers_; // upper-case name -> layer

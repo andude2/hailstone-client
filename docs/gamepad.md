@@ -97,7 +97,8 @@ which shows again once the rule stops holding.
 
 The **cross hotbar** has 3 sets of 8 slots: D-pad left, up, right, down, then X, Y, B, A. By default they are hot
 bars 1, 2 and 3, buttons 1–8 (LT, RT, LT+RT). A slot fires `ActionsUi::hot_button(bar, button)` as a hot button key
-does, so the hot bar windows show and edit the same buttons.
+does, so the hot bar windows show and edit the same buttons. A new character's bars hold no spells: LB on a memorized
+gem in the spell book puts one on a slot (the slot picker), as X does for abilities, disciplines and AAs.
 
 A trigger counts as held past 0.5; the stick dead zone is 0.2 (radial). Every value is a setting.
 
@@ -285,6 +286,15 @@ the centre and Markers (your own markers, per zone, as Modern's: centre on one, 
 Exits (your zone's exits on the map, `hs.ZoneExits`), Route (find a zone by name on the keys and follow the fewest
 zone changes to it: a banner names the next zone), Walk (through the next zone line, `hs.ZoneExitWalk`) and World.
 
+**Edit** opens the map toolbar on your own zone when editing is available. Choose **Layer** to edit or show
+layers 0–3. Pan with a stick, zoom with LB / RB and press A on the map to select a saved label under the cross.
+X switches between picking labels and marking lines. Mark two lines to join them or pick an empty spot to clear
+the selection. **Labels** adds a label at your feet, edits its text, colour and size, moves it to you or removes
+it. **Lines** starts a line, adds points where you stand, ends it, toggles Auto Map, removes marked lines or joins
+two. **Colours** changes new or marked lines, your dot, the group and the Find path. **Clear** asks before
+clearing a layer or the whole map. **Save map** writes the layers to your server's maps folder. B or **Done**
+leaves editing. Switching map packs or zoning dismisses the tools.
+
 **World** is Modern's World view (`ui/gamepad/lib/atlas.lua`, docs/navigation.md "Zone atlas"): the atlas pages,
 opening on your zone's page. A cross in the middle picks the region or zone under it (or the nearest within a short
 reach), named at the bottom; the page's title is at the top. A stick pans, LB / RB zoom, Y goes to your zone's page
@@ -364,7 +374,9 @@ Find Items tile, the inventory's Advanced button): everything worn, carried, ban
 **Spell gems and the spell book**: A on a spell takes it (sitting or mounted), then A on a gem memorizes it there.
 X on a gem forgets its spell; X on a spell picks it up to move in the book (the stock right click,
 `hs.UI.spells.BookSwap`), X on another slot (an empty one too) swaps the two, and X on the same one puts it back.
-Y on a spell or a gem opens its Spell Info (`hs.UI.spells.Show`). LB / RB turn the pages. RT opens the spell sets
+Y on a spell or a gem opens its Spell Info (`hs.UI.spells.Show`). A on a memorized gem casts it. LB on a memorized
+gem puts it on a hot button or a cross hotbar slot through the slot picker (the gem's hotbutton, as dragging it onto a
+bar does: it casts whatever spell the gem holds then); elsewhere LB / RB turn the pages. RT opens the spell sets
 (RT again goes back); A loads one and X edits it. LT opens Find (LT again goes back).
 
 - Find lists the whole book. Filters along the top: Search (the on-screen keys; a name or category), Category (a list
@@ -511,6 +523,8 @@ raid.lua. Right-click a member, press Y on the row, or use Member actions for th
 Mark NPC delegation, Find PC, leadership and looter actions); A chooses, B closes. X searches the members by name on
 the on-screen keys (any part of the name, any case); Done on an empty search shows them all again. Group picker, tell and note
 controls sit beside the roster, raid-wide controls (Invite Expedition, Invite Task among them) above.
+Submitting a note looks up the named member again. If they left, the note changed or you lost leadership,
+the edit is discarded.
 
 ### Abilities, skills and AAs
 
@@ -631,10 +645,12 @@ hudextras.lua, hotbars.lua. None takes the pad's focus, and B leaves them up.
 
 - The air meter while short of air.
 - The aggro meter under the target.
-- The quest tracker (right side, under the buffs) while a task is tracked: each tracked task's title, objectives
-  done, time left and its first three unfinished objectives, up to four tasks (`lib/tracked_tasks.lua`; the flags
-  are the pack's `tasks.tracked.<task id>` settings, the keys the Modern pack uses). It reads `hs.UI.tasks.List`
-  only when `hs.UI.tasks.Revision` changes, and a task that leaves the list drops its flag.
+- The Objectives tracker under the buffs shows up to four tracked quests and achievements. Each shows its title,
+  progress and first three unfinished objectives. On an achievement, use the mouse or A in cursor mode to select
+  **Show all**. Finished objectives are marked **Done**. Scroll long lists with the wheel or right stick and
+  select **Show fewer** to return to the unfinished preview. Quests stay in place while achievements scroll.
+  Timed quests also show time left. The tracker reads `hs.UI.tasks.List` only when `hs.UI.tasks.Revision`
+  changes. A task that leaves the list drops its `tasks.tracked.<task id>` setting (`lib/tracked_tasks.lua`).
 - The potion belt (bottom right); the main menu's Potion Belt window puts items on it and uses them with the pad.
 - The cursor's item: at the pointer, or in menu mode a "Holding ..." card.
 - Hot bars 2..10 when opened, as rows above the cross hotbar, for the mouse or cursor mode; the main menu's Hot Bars
@@ -653,7 +669,8 @@ edit boxes on the on-screen keys, lists as W.list.
   and Sort, Invite and Dump on the page row, and the picked member's actions (promote, demote, rank, Alt flag, public
   and personal notes, guild and trophy tribute opt-outs). Information sets the guild's channel (Join) and web page
   (View) on the keys; Ranks lists each rank with its member count (A renames) and the focused rank's permissions (A
-  changes one the game lets you change).
+  changes one the game lets you change). Changing targets cancels a pending invitation on confirmation.
+  Member actions and notes check the named selection again when you submit them.
 - **The social editor**: each line shows its command's kind; Wait after picks its /pause; X / Y move the focused
   line up / down. While a line is typed, the slash commands that start with the word typed are keys under the
   keyboard (A types the rest). More has the cooldown, Copy / Paste share text, Edit as Lua and the Examples. Test
