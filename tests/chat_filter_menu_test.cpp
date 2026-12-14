@@ -159,15 +159,17 @@ TEST_CASE("Chat menu shortcuts require the manager and keep quick chat and close
     };
     const auto rows = app::chat_context_rows(1, ChatMenuStyle::Shortcuts);
     const std::vector<std::string> expected{
-        "Chat Window Manager", "", "Window", "Always Chat Here", "", "Reply to...", "Tell a friend...",
-        "Tell a raidmember...", "", "Channel", "Language", "", "Highlight New Messages", "Tab Highlight Color",
-        "Reset Tab Highlight Color", "Use Tell Windows", "", "Clear Tab Text", "Close Tab", "Close Window"};
+        "Chat Window Manager", "Use Chat Window Manager", "", "Window", "Always Chat Here", "", "Reply to...",
+        "Tell a friend...", "Tell a raidmember...", "", "Channel", "Language", "", "Highlight New Messages",
+        "Tab Highlight Color", "Reset Tab Highlight Color", "Use Tell Windows", "", "Clear Tab Text", "Close Tab",
+        "Close Window"};
     REQUIRE(rows.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         CAPTURE(i);
         if (expected[i].empty()) CHECK(rows[i].separator);
         else CHECK(rows[i].text == expected[i]);
     }
+    CHECK(row_named(rows, "Use Chat Window Manager").check);
     CHECK_FALSE(row_named(rows, "Close Tab").enabled);
     CHECK_FALSE(row_named(rows, "Close Window").enabled);
     const int window = app::chat_tabs::new_window("Other Chat");
@@ -253,4 +255,54 @@ TEST_CASE("Modern chat menus remember the full menu per character and can target
     REQUIRE(api.save_layout());
     api.load_layout({}, first, {});
     run("assert(select(2, c.ManagerState()).fullMenus == false)");
+    run("assert(not c.ManagerAction('use-manager', 0, 0, 'false'))");
+    run("assert(c.ManagerAction('use-manager', 0, 0, false))");
+    run("local _, state = c.ManagerState(); assert(state.useManager == false)");
+    run("assert(c.ManagerAction('use-manager', 0, 0, true))");
+    run("local _, state = c.ManagerState(); assert(state.useManager == true)");
+}
+
+TEST_CASE("Modern chat menus turn off the Chat Window Manager and return to the traditional menu") {
+    const test::ScratchDir scratch("chat_menu_use_manager");
+    const auto first = scratch.path() / "First.ini";
+    const auto second = scratch.path() / "Second.ini";
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, first, {});
+    host.window_presented = [](std::string_view screen) { return screen == "ChatWindowManagerWindow"; };
+
+    const auto rows = app::chat_context_rows(1, app::ChatMenuStyle::Shortcuts);
+    CHECK(rows.front().text == "Chat Window Manager");
+    CHECK(row_named(rows, "Use Chat Window Manager").check);
+    REQUIRE(row_named(rows, "Use Chat Window Manager").act);
+    row_named(rows, "Use Chat Window Manager").act();
+
+    const auto traditional = app::chat_context_rows(1, app::ChatMenuStyle::Shortcuts);
+    CHECK(traditional.front().text == "Use Chat Window Manager");
+    CHECK_FALSE(row_named(traditional, "Use Chat Window Manager").check);
+    CHECK(std::none_of(traditional.begin(), traditional.end(),
+                       [](const auto& row) { return row.text == "Chat Window Manager"; }));
+    CHECK(row_named(traditional, "Filters").submenu);
+    CHECK(row_named(traditional, "Hit Modes").submenu);
+    CHECK(row_named(traditional, "New Tab").enabled);
+    const auto full = app::chat_context_rows(1);
+    CHECK(std::none_of(full.begin(), full.end(),
+                       [](const auto& row) { return row.text == "Use Chat Window Manager"; }));
+
+    // Saved per character; another character keeps the default (on).
+    REQUIRE(api.save_layout());
+    api.load_layout({}, second, {});
+    const auto on_again = app::chat_context_rows(1, app::ChatMenuStyle::Shortcuts);
+    CHECK(on_again.front().text == "Chat Window Manager");
+    CHECK(row_named(on_again, "Use Chat Window Manager").check);
+    api.load_layout({}, first, {});
+    const auto saved_off = app::chat_context_rows(1, app::ChatMenuStyle::Shortcuts);
+    CHECK(saved_off.front().text == "Use Chat Window Manager");
+    CHECK_FALSE(row_named(saved_off, "Use Chat Window Manager").check);
+    REQUIRE(row_named(saved_off, "Use Chat Window Manager").act);
+    row_named(saved_off, "Use Chat Window Manager").act();
+    CHECK(app::chat_context_rows(1, app::ChatMenuStyle::Shortcuts).front().text == "Chat Window Manager");
 }

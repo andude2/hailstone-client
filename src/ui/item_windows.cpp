@@ -290,7 +290,10 @@ static std::vector<std::string> build_item_info_lines(const Item& it, const game
     const char* per_item = it.stackable() ? " each" : "";
     if (it.favor != 0) out.push_back(std::format("Personal Tribute: {} favor{}", it.favor, per_item));
     if (it.guild_favor != 0) out.push_back(std::format("Guild Tribute: {} favor{}", it.guild_favor, per_item));
-    if (!it.lore.empty() && it.lore != it.name && it.lore[0] != '*') out.push_back("Lore: " + it.lore);
+    if (std::string lore = it.lore; !lore.empty()) {
+        if (lore.front() == '*') lore.erase(0, 1);
+        if (!lore.empty() && lore != it.name) out.push_back("Item Lore: " + lore);
+    }
     if (description_append)
         if (auto text = description_append(it); text && !text->empty()) {
             // The fallback draws plain lines with TextUnformatted, so markup

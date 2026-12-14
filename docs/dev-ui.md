@@ -105,13 +105,15 @@ between updates. The actual chat rendering uses the standard path until a tab en
 After changing zones, routine Lua and compiled plug-in lifecycle notices appear in a gold **Client System Messages [n]** row in the window that receives those system messages. Select the row to expand it, and select it again to collapse it. The initial entry after signing in shows the notices individually. Only stops that a restart cancels go in the row: a script or plug-in the new zone stops and nothing starts again shows its stop notice as a line of its own. Server messages, add-on errors, and manual command responses still appear individually. Add-ons can post groups with their own titles through the Lua module or compiled plug-in SDK.
 
 Right-click any tab or the chat output for the shortcut menu when the interface draws the Chat Window Manager. It
-offers the manager, the **Window** layout menu, **Always Chat Here**, reply and tell shortcuts, **Channel**,
-**Language**, unread highlight and color, **Use Tell Windows**, and actions to clear or close chat. Use the manager
-to create, rename, detach, move, reorder, and combine tabs and windows or change routing, hit modes, and appearance.
-An overflow button lists all tabs when the strip fills. For the older menu with **Filters**, **Hit Modes** and
-tab management, turn on **Full right-click menus** in the manager. It starts off for each character. Both menus
-put **Chat Window Manager** in bright blue at the top. **Preview** opens the main tab's working menu. The …
-on a card opens that tab's menu without selecting it.
+offers **Chat Window Manager** in bright blue and **Use Chat Window Manager** at the top, then the **Window** layout
+menu, **Always Chat Here**, reply and tell shortcuts, **Channel**, **Language**, unread highlight and color, **Use
+Tell Windows**, and actions to clear or close chat. Use the manager to create, rename, detach, move, reorder, and
+combine tabs and windows or change routing, hit modes, and appearance. An overflow button lists all tabs when the
+strip fills. For the older menu with **Filters**, **Hit Modes** and tab management in short mode, turn on **Full
+right-click menus** in the manager. Turning **Use Chat Window Manager** off returns the traditional full menu without
+the manager's row, wherever that menu style is used. **Use Chat Window Manager** starts on for each character;
+**Full right-click menus** starts off. **Preview** opens the main tab's working menu. The … on a card opens that
+tab's menu without selecting it.
 
 Moving a tab keeps its filters, output and scroll position. Background tabs flash in their colour every half second
 for five seconds, then stay highlighted until selected. Later messages to a tab that is already highlighted do
@@ -1302,6 +1304,7 @@ ItemDisplayWindow (.. #6) over `game/item_display.h`, pieces placed where the ga
   **Options → Interface** in Gamepad. The choice is saved as `items.show_id` in the character's `hailstone.ini`.
   In Gamepad's Item Details, use the right stick or mouse wheel to scroll through long descriptions.
 - The description has CreatePlaceableString's "This item is placeable in ..." line, the collection hint and a trophy's benefit lines. `net::Item::placeable_flags`, `collectible`, `no_destroy` and `trophy_benefit` read fields EQEmu's struct calls unknown; `ItemDisplayContext::trophy_benefit` gives the benefit.
+- **Item Lore** adds the item's lore string to its description as MacroQuest's Item Display shows it (`Item Lore: ...`), its label in the item window's label colour and the lore text in its description colour (game/spell_slot_colors.h; Options > QoL). One leading `*` (the lore-item marker the `Lore` TLO reads) is left out, and the line is hidden when the lore is empty or is the item's own name. The developer item window (`ui/item_windows.cpp`) shows the same line.
 - A left click on `IconButton` (`hs.ClickChild(window, "IconButton", "left")`) links the item into the active chat input (the Always Chat Here one when set), as Link All does (`request_chat_link_all`); not while `game::benefit_flag_max` is above 0.
 
 #### `lua_ui_dialogs.cpp`

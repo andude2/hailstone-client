@@ -246,8 +246,11 @@ other files' lines; the saves made while playing (hot buttons and their sets, ch
 the account notes at character select) are handed over and a failure is logged and tried again. `/debug_hudstats`
 shows the threads' counts and any save still made on the frame's thread.
 
-Modern saves **Full right-click menus** in the character's `UI.ini` under `[ChatManager]`. With
-`FullContextMenus=1`, chat tabs and output offer the full menu. A missing key or `0` gives the short menu.
+Modern saves **Full right-click menus** and **Use Chat Window Manager** in the character's `UI.ini` under
+`[ChatManager]`. With `FullContextMenus=1`, chat tabs and output offer the full menu. A missing key or `0` gives the
+short menu. With `UseChatWindowManager=0`, chat tabs and output offer the traditional full menu without the Chat
+Window Manager link, and `FullContextMenus` is left alone for when it is turned back on. A missing key or `1` uses the
+manager.
 
 ### Shared archive memory
 

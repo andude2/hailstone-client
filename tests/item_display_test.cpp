@@ -748,6 +748,41 @@ TEST_CASE("build_item_display: a flag the game folder's eqstr_us.txt lacks falls
     CHECK(d.info[1].text == "Magic, Lore, Summoned, No Trade");
 }
 
+TEST_CASE("build_item_display: the item's lore text shows as Item Lore unless it is the item's name") {
+    auto s = strings();
+    net::Item it;
+    it.name = "Flavor Blade";
+    game::ItemDisplayContext ctx;
+    ctx.strings = &s;
+    const auto description = [&] { return game::build_item_display(it, ctx).description; };
+
+    // Empty, the item's own name, or the name with a leading lore marker: no line.
+    CHECK(description().find("Item Lore:") == std::string::npos);
+    it.lore = "Flavor Blade";
+    CHECK(description().find("Item Lore:") == std::string::npos);
+    it.lore = "*Flavor Blade";
+    CHECK(description().find("Item Lore:") == std::string::npos);
+    it.lore = "*";
+    CHECK(description().find("Item Lore:") == std::string::npos);
+
+    // One leading '*' is left out, and the server's text is escaped in the STML description. The label and lore take
+    // the item description's label and description colours (Options > QoL can change them).
+    it.lore = "*A blade <forged> & \"kept\".";
+    const auto d = game::build_item_display(it, ctx);
+    CHECK(d.description.find("<C \"#6FC8C8\">Item Lore:</C> <C \"#E8D9B5\">A blade &lt;forged&gt; &amp; &quot;kept&quot;.</C><BR>") !=
+          std::string::npos);
+    CHECK(stml_without_colors(d.description).find("Item Lore: A blade &lt;forged&gt; &amp; &quot;kept&quot;.<BR>") !=
+          std::string::npos);
+    ctx.slot_colors.label = 0xff112233;
+    ctx.slot_colors.description = 0xff445566;
+    CHECK(game::build_item_display(it, ctx).description.find(
+              "<C \"#112233\">Item Lore:</C> <C \"#445566\">A blade &lt;forged&gt; &amp; &quot;kept&quot;.</C><BR>") !=
+          std::string::npos);
+    // The developer item window shows the same line in plain text.
+    const auto lines = ui::item_info_lines(it);
+    CHECK(std::find(lines.begin(), lines.end(), "Item Lore: A blade <forged> & \"kept\".") != lines.end());
+}
+
 // Hailstone: each stat row carries the comparison's key for that stat (the UI puts the change for you beside it),
 // and every key it carries is one of the comparison's.
 TEST_CASE("build_item_display: the stat rows carry the item comparison's keys") {

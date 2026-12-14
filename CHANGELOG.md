@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Modern: a new **Use Chat Window Manager** check box at the top of chat tab and output right-click menus turns the Chat Window Manager's menus off; unchecked, the traditional menu tree with **Filters**, **Hit Modes** and tab management returns, without the **Chat Window Manager** link. It starts on and is saved per character in `UI.ini` (`[ChatManager] UseChatWindowManager`).
+- Item display: an item's lore text now shows as **Item Lore:** in both interface packs, as MacroQuest's item display shows it (one leading `*` is left out, and the line is hidden when the lore is empty or is the item's own name). The label and text use the item description's label and description colours (Options > QoL).
 - Compiled plugins built with the old headless SDK ABI 8 (and earlier) no longer load: upstream's new WebSocket calls (`ws_open` and the rest) and `add_option_in_section` take table slots ahead of the headless calls, so their host-call offsets shifted by seven. The merged SDK is ABI 9; rebuild local plugins against it (the client says so in the log instead of calling the wrong host functions).
 - Scripts (docs/plugins.md): `require('ImPlot')` now loads, as MacroQuest's plot library drawn as nothing: a script's plots are skipped instead of the script failing to load (a headless script never draws one in any case).
 - Modern's **Chat Window Manager** now lets you drag filters between tabs, click a filter to choose its destination, compare routes in a grid, or move several filters together. You can undo moves, search the visibility settings and manage text filters. Look for the bright blue **Chat Window Manager** link on chat right-click menus. Turn on **Full right-click menus** to bring back the older controls. It starts off.

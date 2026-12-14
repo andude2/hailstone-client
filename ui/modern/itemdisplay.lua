@@ -524,6 +524,9 @@ local function body(win, w, h, s)
   end
 
   -- Keep the item restrictions visible while the details scroll.
+  -- (cw declared here, before the info loop that wraps class lines in it;
+  -- the grid below redeclares it inside the child region.)
+  local cw = ui.GetContentRegionAvail()
   local info = item.info
   if #info > 0 then
     local capW = 0

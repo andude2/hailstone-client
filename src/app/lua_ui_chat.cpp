@@ -672,6 +672,7 @@ struct ChatManager {
     int default_channel = 8;    // eqclient.ini [Defaults] DefaultChannel
     bool tell_windows = false;
     bool full_context_menus = false; // Modern's right-click menu, when the pack offers the manager
+    bool use_chat_window_manager = true; // Hailstone: Modern's right-click menus use the manager; off: traditional menu
     std::uint64_t serial = 1;   // bumped by every change (every window's hs.ChatText version changes)
     std::uint64_t settings_revision = 1; // ManagerState reads the layout without caching or walking chat lines
     std::uint32_t next_serial = 1;
@@ -701,6 +702,7 @@ struct ChatManager {
         spell_hit_modes.fill(0);
         tell_windows = false;
         full_context_menus = false;
+        use_chat_window_manager = true;
         ++serial;
         ++settings_revision;
     }
@@ -792,6 +794,7 @@ void save_manager(ui::UiIni& ini) {
     ChatManager& m = manager();
     ini.put("ChatManager", "TellWindows", tell_windows_on() ? "1" : "0");
     ini.put("ChatManager", "FullContextMenus", m.full_context_menus ? "1" : "0");
+    ini.put("ChatManager", "UseChatWindowManager", m.use_chat_window_manager ? "1" : "0");
     int last = 0;
     for (int w = 1; w < m.num_windows; ++w)
         if (used(w) && !wnd(w).tell) last = w;
@@ -863,6 +866,13 @@ void changed() {
     ++manager().serial;
     save_manager();
     sync_font_faces();
+}
+
+// Hailstone: whether Modern's chat right-click menus offer the Chat Window Manager or the traditional menu tree.
+void set_use_chat_window_manager(bool on) {
+    if (manager().use_chat_window_manager == on) return;
+    manager().use_chat_window_manager = on;
+    save_manager();
 }
 
 // A face name as hs.ChatSetFontFace and the ini take it: at most 128 bytes, no control characters; else none.
@@ -1608,7 +1618,8 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
     const auto group = chat_tabs::group(host);
     const auto position = std::find(group.tabs.begin(), group.tabs.end(), tab);
     if (position == group.tabs.end()) return rows;
-    const bool show_manager = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool manager_menu = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool show_manager = manager_menu && manager().use_chat_window_manager;
     const bool shortcuts = show_manager && !manager().full_context_menus;
     const bool multiple_tabs = group.tabs.size() > 1;
     bool other_windows = false;
@@ -1641,14 +1652,20 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
         return out;
     };
 
-    if (show_manager) {
-        rows.push_back(action("Chat Window Manager", [] {
-            if (UiHost* hh = chat_host(); chat_manager_presented(hh)) {
-                hh->show_window(kChatManagerScreen);
-                core::ui_revision::bump(core::ui_revision::Source::Ui);
-            }
-        }));
-        rows.back().rgb = 0x47b6ff;
+    if (manager_menu) {
+        if (show_manager) {
+            rows.push_back(action("Chat Window Manager", [] {
+                if (UiHost* hh = chat_host(); chat_manager_presented(hh)) {
+                    hh->show_window(kChatManagerScreen);
+                    core::ui_revision::bump(core::ui_revision::Source::Ui);
+                }
+            }));
+            rows.back().rgb = 0x47b6ff;
+        }
+        // Hailstone: turn the manager's menus off to bring back the traditional menu tree.
+        rows.push_back(action("Use Chat Window Manager", [] {
+            set_use_chat_window_manager(!manager().use_chat_window_manager);
+        }, true, manager().use_chat_window_manager));
         rows.push_back(separator());
     }
     frame(filter_label(game::kStrWindow, "Window"), [](int slot) {
@@ -2064,11 +2081,12 @@ int ChatManagerState(lua_State* L) {
     const auto previous = lua_tointeger(L, 1);
     lua_pushinteger(L, static_cast<lua_Integer>(view.revision));
     if (previous == static_cast<lua_Integer>(view.revision)) return 1;
-    record::push(L, 2, 14);
+    record::push(L, 2, 15);
     manager_windows(L, h, view.in_game);
     manager_options(L, view);
     manager_boolean(L, "tells", view.tells);
     manager_boolean(L, "fullMenus", view.in_game && manager().full_context_menus);
+    manager_boolean(L, "useManager", view.in_game && manager().use_chat_window_manager);
     manager_integer(L, "melee", manager_common_mode(manager().hit_modes));
     manager_integer(L, "spells", manager_common_mode(manager().spell_hit_modes));
     manager_boolean(L, "textEnabled", view.text_filters && view.text_filters->enabled());
@@ -2420,6 +2438,11 @@ bool manager_global_action(lua_State* L, UiHost& host, std::string_view action, 
             manager().full_context_menus = on;
             save_manager();
         }
+        return true;
+    }
+    if (action == "use-manager") {
+        if (!lua_isboolean(L, 4)) return false;
+        set_use_chat_window_manager(on);
         return true;
     }
     if (action == "melee" || action == "spells") {
@@ -3964,6 +3987,8 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
     }
     m.tell_windows = num("TellWindows", 0) != 0;
     m.full_context_menus = ini.get_own("ChatManager", "FullContextMenus") == "1";
+    if (auto use_manager = ini.get_own("ChatManager", "UseChatWindowManager"))
+        m.use_chat_window_manager = *use_manager != "0";
     // CChatWindowManager_LoadLanguageSettings: the language if the character knows it, else 0.
     auto language = [&](int id) {
         if (id < 0 || id > 31) return 0;

@@ -87,6 +87,14 @@ multiplies by it; the original's TMW_ValueLabel shows the value of one copy (Set
 augments add no favor. A bag that holds anything previews 0, as in the original. The preview returns to the last
 donation receipt when the cursor is empty. That receipt uses the server's reply.
 
+## Item lore in the item display
+
+The item definition's lore string (`net::Item::lore`, the client's `LoreName`) is shown in the item description as
+MacroQuest's Item Display shows it: `Item Lore: <lore>`, after the item's own lines and before appended metadata. One
+leading `*` (the lore-item marker the `Lore` TLO reads) is left out, and the line is omitted when nothing remains or
+the lore equals the item's name. The label takes the item window's label colour and the lore text its description
+colour (game/spell_slot_colors.h; Options > QoL). The original's item display shows no such line.
+
 ## Exactness
 
 - Integer math wraps (explicit unsigned adds and multiplies).

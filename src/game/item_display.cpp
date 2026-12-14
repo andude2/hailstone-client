@@ -1010,6 +1010,18 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
     const char* per_item = item.stackable() ? " each" : "";
     if (item.favor != 0) d.description += std::format("Personal Tribute: {} favor{}<BR>", item.favor, per_item);
     if (item.guild_favor != 0) d.description += std::format("Guild Tribute: {} favor{}<BR>", item.guild_favor, per_item);
+    // Hailstone: MacroQuest's Item Display adds the item definition's lore string ("Item Lore: ..."). One leading '*'
+    // (the lore-item marker the Lore TLO reads) is left out, and the line is hidden when the text is empty or is the
+    // item's own name.
+    if (std::string lore = item.lore; !lore.empty()) {
+        if (lore.front() == '*') lore.erase(0, 1);
+        if (!lore.empty() && lore != item.name) {
+            if (!d.description.empty() && !d.description.ends_with("<BR>")) d.description += "<BR>";
+            // Coloured like the item's other description labels and text (game/spell_slot_colors.h).
+            d.description += stml_label_line("Item Lore:", description_plaintext(lore), ctx.slot_colors.description,
+                                             ctx.slot_colors.label) + "<BR>";
+        }
+    }
     if (ctx.item_description_append) if (auto text = ctx.item_description_append(item); text && !text->empty()) {
         if (!d.description.empty() && !d.description.ends_with("<BR>")) d.description += "<BR>";
         d.description += description_plaintext(*text);
