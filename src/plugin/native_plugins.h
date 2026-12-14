@@ -63,6 +63,10 @@ struct NativeEnv {
     std::function<void(const std::string& line)> run;                        // a command line (through the hooks)
     std::function<void(Stream stream, const net::AppPacket& p)> send;        // a packet to the server
     std::function<void*()> imgui_context;
+    // Headless only: runs a plugin's OnUpdateImGui inside a minimal ImGui frame when no viewer is attached,
+    // so plugins that bind their Dear ImGui context in OnUpdateImGui (e.g. HSMono) see a valid context before
+    // their hosted script's first pulse. Empty on the GUI client (which renders every frame).
+    std::function<void(std::function<void()>)> with_imgui_frame;
     // ABI 6: spell icon (A_SpellIcons index) -> live ImGui texture id and UV rect for OnUpdateImGui; empty headless.
     std::function<bool(std::uint32_t icon, std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1)>
         spell_icon;

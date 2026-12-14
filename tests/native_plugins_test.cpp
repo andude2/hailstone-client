@@ -75,6 +75,7 @@ struct Host {
     std::function<int(std::string_view, std::string_view, std::string_view, std::string&)> hosted_status;
     std::vector<std::string> hosted_reports; // "<host> <slot> <name> <0|1>"
     std::vector<std::string> unloaded;       // NativeEnv::unloaded's names
+    std::function<void(std::function<void()>)> with_imgui_frame;
 
     // own_folder: the binary in the plugin's own folder, plugins/MQ2Example/, not directly in plugins/.
     // `built`: the plugin to put in the folder (the example; tests/plugins/HostProbe.cpp ...).
@@ -154,6 +155,9 @@ struct Host {
             return name != "taken";
         };
         ne.unloaded = [this](const std::string& name) { unloaded.push_back(name); };
+        ne.with_imgui_frame = [this](std::function<void()> fn) {
+            if (with_imgui_frame) with_imgui_frame(std::move(fn));
+        };
         // The client's own filled-in description, as client_app_internal.h gives it (no character sheet here).
         ne.spell_description = [this](const game::SpellData& s) {
             if (!world.conn) return std::string();
@@ -3545,4 +3549,39 @@ TEST_CASE("native plugins: addon_version says which add-on runs, and its version
     CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
     h.run("/probeaddon " + std::string(40, 'a')); // longer than any add-on's name
     CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
+}
+
+TEST_CASE("native plugins: headless with_imgui_frame runs OnUpdateImGui once before OnPulse on load and hosted start") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands | plugin::kCapUi);
+    int frame_calls = 0;
+    std::vector<std::string> order;
+    h.with_imgui_frame = [&](std::function<void()> fn) {
+        ++frame_calls;
+        order.push_back("imgui:" + h.p("${Probe.Pulses}"));
+        fn();
+    };
+    REQUIRE(h.plugins->load("HostProbe"));
+    CHECK(frame_calls == 0);
+    // First pulse triggers one-shot OnUpdateImGui inside with_imgui_frame before OnPulse runs.
+    h.hooks.pulse();
+    CHECK(frame_calls == 1);
+    CHECK(order == std::vector<std::string>{"imgui:0"});
+    CHECK(h.p("${Probe.Pulses}") == "1");
+    // Subsequent pulses do not re-run with_imgui_frame while nothing new started.
+    h.hooks.pulse();
+    CHECK(frame_calls == 1);
+    CHECK(h.p("${Probe.Pulses}") == "2");
+    // Reporting a hosted add-on as running schedules another one-shot bind before the next pulse.
+    h.run("/probehostedrun apps e3 1");
+    h.hooks.pulse();
+    CHECK(frame_calls == 2);
+    CHECK(order == std::vector<std::string>{"imgui:0", "imgui:2"});
+    CHECK(h.p("${Probe.Pulses}") == "3");
+    // If a real ImGui pass runs before the next pulse, it clears the pending bind.
+    h.run("/probehostedrun apps e3 1");
+    h.plugins->imgui();
+    h.hooks.pulse();
+    CHECK(frame_calls == 2);
+    CHECK(h.p("${Probe.Pulses}") == "4");
 }

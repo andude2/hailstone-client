@@ -109,6 +109,9 @@ struct AutomationEnv {
     std::function<std::optional<bool>(const std::array<float, 3>&, const std::array<float, 3>&)> line_of_sight;
     bool headless = false; // true in hailstone_headless (${Hailstone.Headless})
     std::function<bool()> viewer_connected; // true while a GUI drive viewer is attached (${Hailstone.ViewerConnected})
+    // Headless only: wraps a one-shot OnUpdateImGui call in a minimal ImGui frame before a plugin's next pulse
+    // (NativeEnv::with_imgui_frame). Empty on the GUI client.
+    std::function<void(std::function<void()>)> with_imgui_frame;
     // A_SpellIcons texture lookup for plugin OnUpdateImGui (PluginHostApi::spell_icon); in hailstone_headless returns
     // a synthetic sheet ID (ui::encode_remote_spell_sheet_tex_id) resolved by the attached GUI's UiTextures.
     std::function<bool(std::uint32_t icon, std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1)>

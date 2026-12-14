@@ -1601,8 +1601,15 @@ void probe_buffer(void* user, const char* args) {
     host->release_bulk_buffer(host->host);
 }
 
+int pulse_count = 0;
+
 int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValue* out) {
     if (member && std::strcmp(member, "Throw") == 0) throw std::runtime_error("the TLO threw");
+    if (member && std::strcmp(member, "Pulses") == 0) {
+        out->kind = HAILSTONE_INT;
+        out->i = pulse_count;
+        return 1;
+    }
     out->kind = HAILSTONE_STRING;
     out->s = "probe";
     return 1;
@@ -1611,6 +1618,7 @@ int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValu
 } // namespace
 
 HAILSTONE_API void InitializePlugin(void) {
+    pulse_count = 0;
     AddCommand("/probethread", probe_thread, nullptr);
     AddCommand("/probethrow", probe_throw, nullptr);
     AddCommand("/probechatgroup", probe_chat_group, nullptr);
@@ -1761,6 +1769,7 @@ HAILSTONE_API void ShutdownPlugin(void) {
     for (const char* what : buffer_commands) RemoveCommand(own_command(what).c_str());
     RemoveTopLevelObject("Probe");
 }
+HAILSTONE_API void OnPulse(void) { ++pulse_count; }
 HAILSTONE_API void OnUpdateImGui(void) { throw std::runtime_error("OnUpdateImGui threw"); }
 HAILSTONE_API int OnPacket(int, int, HailstonePacket* packet) {
     received_item_bytes.clear();

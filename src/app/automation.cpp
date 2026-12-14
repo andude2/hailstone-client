@@ -530,6 +530,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         }
     };
     ne.imgui_context = [] { return static_cast<void*>(ImGui::GetCurrentContext()); };
+    ne.with_imgui_frame = m.env.with_imgui_frame;
     ne.spell_icon = m.env.spell_icon;
     ne.extensions = m.extensions.get();
     ne.ui = &m.plugin_ui;

@@ -332,6 +332,7 @@ struct Loaded {
     bool web_denied = false;    // ... HAILSTONE_CAP_WEB (web_*)
     std::atomic<bool> thread_warned{false}; // said once that it called the host from another thread
     bool asks_ui_refresh = false; // it called request_ui_refresh: its OnUpdateImGui may skip routine refreshes
+    bool imgui_bind_pending = false; // run one OnUpdateImGui via env.with_imgui_frame before the next OnPulse
     // write_chat / write_chat_color from one of its own threads (not a lent one): shown at the next pulse, in order,
     // as MacroQuest's WriteChatColor posts a line from another thread to its main thread. Any of its threads may add.
     struct QueuedChat {
@@ -1039,9 +1040,12 @@ int h_hosted_addon_status(void* h, const char* slot, const char* name, char* why
 }
 
 int h_hosted_addon_running(void* h, const char* slot, const char* name, int running) {
-    const Loaded& l = Loaded::of(h);
+    Loaded& l = Loaded::of(h);
     const std::string_view s = hosted_word(slot), n = hosted_word(name);
-    if (s.empty() || n.empty() || !l.host->env.hosted_running) return 0;
+    if (s.empty() || n.empty()) return 0;
+    if (running != 0 && l.update_imgui && l.can(kCapUi) && l.imgui_compatible())
+        l.imgui_bind_pending = true;
+    if (!l.host->env.hosted_running) return 0;
     return l.host->env.hosted_running(l.name, s, n, running != 0) ? 1 : 0;
 }
 
@@ -4508,7 +4512,23 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
             return guarded(*lp, "a callback", [&] { return fn(std::forward<decltype(a)>(a)...); });
         };
     };
-    if (p.pulse) hooks.on_pulse(p.owner, scoped([lp] { lp->pulse(); }));
+    if (p.update_imgui && p.can(kCapUi) && p.imgui_compatible()) p.imgui_bind_pending = true;
+    if (p.pulse) {
+        hooks.on_pulse(p.owner, [lp] {
+            if (lp->imgui_bind_pending && lp->update_imgui && lp->can(kCapUi) && lp->imgui_compatible() &&
+                lp->host->env.with_imgui_frame) {
+                lp->imgui_bind_pending = false;
+                lp->host->env.with_imgui_frame([lp] {
+                    if (!lp->imgui_section)
+                        lp->imgui_section =
+                            core::frame_sections::named(core::frame_sections::kPluginPrefix, lp->name, "imgui");
+                    core::frame_sections::Timed timed(lp->imgui_section);
+                    guarded(*lp, "OnUpdateImGui", [&] { lp->update_imgui(); });
+                });
+            }
+            guarded(*lp, "a callback", [&] { lp->pulse(); });
+        });
+    }
     if (p.game_state) hooks.on_game_state(p.owner, scoped([lp](int s) { lp->game_state(s); }));
     if (p.begin_zone || p.end_zone || p.zoned)
         hooks.on_zone(p.owner, scoped([lp](ZonePhase z) {
@@ -4911,6 +4931,7 @@ void NativePlugins::imgui() {
     for (std::size_t i = 0; i < impl_->loaded.size(); ++i) {
         Loaded& l = *impl_->loaded[i];
         if (!l.update_imgui || !l.can(kCapUi) || !l.imgui_compatible()) continue;
+        l.imgui_bind_pending = false;
         if (!l.imgui_section)
             l.imgui_section = core::frame_sections::named(core::frame_sections::kPluginPrefix, l.name, "imgui");
         core::frame_sections::Timed timed(l.imgui_section);

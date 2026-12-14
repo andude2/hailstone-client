@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <thread>
 
 #include <imgui.h>
@@ -91,7 +92,9 @@ public:
         ImGuiIO& io = ImGui::GetIO();
         const std::u8string u8 = ini_file.u8string();
         ini_path_.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
-        io.IniFilename = ini_path_.empty() ? nullptr : ini_path_.c_str();
+        // Defer loading/saving .ini until the first viewer reports its real display size so an unviewed
+        // NewFrame()/EndFrame() never loads or clamps saved layouts against the 1280x720 placeholder.
+        io.IniFilename = nullptr;
         io.IniSavingRate = 1.0f;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
         ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
@@ -152,9 +155,16 @@ public:
 
         if (input) {
             if (input->display_w >= 64.0f && input->display_h >= 64.0f) {
+                const bool first_size = !has_display_size_;
                 display_w_ = input->display_w;
                 display_h_ = input->display_h;
                 has_display_size_ = true;
+                if (first_size && !ini_path_.empty()) {
+                    io.DisplaySize = ImVec2(display_w_, display_h_);
+                    io.IniFilename = ini_path_.c_str();
+                    ImGui::LoadIniSettingsFromDisk(io.IniFilename);
+                    GImGui->SettingsDirtyTimer = 0.0f;
+                }
             }
             if (input->fb_scale_x > 0.0f && input->fb_scale_y > 0.0f) {
                 fb_scale_x_ = input->fb_scale_x;
@@ -305,6 +315,24 @@ public:
             if (!dl.cmds.empty()) frame.lists.push_back(std::move(dl));
         }
         observe.publish_imgui_frame(frame);
+    }
+
+    void with_frame(const std::function<void()>& fn) {
+        if (!ctx_ || !fn) return;
+        ImGui::SetCurrentContext(ctx_);
+        if (GImGui && GImGui->WithinFrameScope) {
+            fn();
+            return;
+        }
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(display_w_, display_h_);
+        io.DisplayFramebufferScale = ImVec2(fb_scale_x_, fb_scale_y_);
+        io.DeltaTime = 1.0f / 30.0f;
+        ImGui::NewFrame();
+        iam_update_begin_frame();
+        iam_clip_update(io.DeltaTime);
+        fn();
+        ImGui::EndFrame();
     }
 
 private:
@@ -1254,21 +1282,25 @@ int run_headless(HeadlessOptions options) {
     PlayerMovement movement;
     game::ZoneLineTrigger zone_line;
     // Create the CPU-only ImGui context before Automation so plugins can cache its pointer at init.
-    std::unique_ptr<HeadlessImGui> headless_imgui;
+    std::filesystem::path headless_imgui_ini;
     if (options.drive_observe || options.drive_control) {
         const std::string profile = !saved_profile_id.empty() ? saved_profile_id : profile_id_for_world(server_label);
         const auto char_files = character_files(profile, server_label, options.character);
-        const auto ini = !char_files.empty()
-                             ? char_files.headless_imgui_ini()
-                             : platform::cache_dir() / ("imgui-headless-" + sanitize_file_name(options.character) + ".ini");
+        headless_imgui_ini =
+            !char_files.empty()
+                ? char_files.headless_imgui_ini()
+                : platform::cache_dir() / ("imgui-headless-" + sanitize_file_name(options.character) + ".ini");
         const auto legacy_ini =
             platform::data_dir() / ("imgui-headless-" + sanitize_file_name(options.character) + ".ini");
-        seed_headless_imgui_ini(ini, platform::imgui_ini(), legacy_ini);
-        headless_imgui = std::make_unique<HeadlessImGui>(ini);
+        seed_headless_imgui_ini(headless_imgui_ini, platform::imgui_ini(), legacy_ini);
     }
+    auto headless_imgui = std::make_unique<HeadlessImGui>(headless_imgui_ini);
     std::unique_ptr<DriveObserveServer> observe;
     env.headless = true;
     env.viewer_connected = [&observe] { return observe && observe->viewer_connected(); };
+    env.with_imgui_frame = [&headless_imgui](std::function<void()> fn) {
+        if (headless_imgui) headless_imgui->with_frame(fn);
+    };
     Automation automation(env);
     std::optional<net::SlotClickKeys> forced_keys;
     auto run_with_keys = [&conn, &ability_host, &forced_keys](std::string_view line, net::SlotClickKeys keys) {
