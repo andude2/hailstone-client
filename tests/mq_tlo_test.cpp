@@ -320,6 +320,13 @@ TEST_CASE("TLO: Sentinel reads aura updates and distinguishes learned skills, di
     spells.casting.eta_ms = net::GameConnection::now_ms() + 1500;
     CHECK(f.p("${Window[CastingWindow].Open} ${Me.Casting.ID}") == "TRUE 200");
     CHECK(std::stoll(f.p("${Me.CastTimeLeft}")) > 0);
+    // A pulsing bard song keeps spells_.casting.casting() true after eta_ms passes while CastingWindow closes.
+    spells.casting.eta_ms = net::GameConnection::now_ms() - 500;
+    spells.casting.song_pulse_start_ms = spells.casting.eta_ms;
+    CHECK(f.p("${Window[CastingWindow].Open} ${Me.Casting.ID} ${Me.CastTimeLeft}") == "FALSE 200 0");
+    spells.casting.eta_ms = 0;
+    spells.casting.song_pulse_start_ms.reset();
+    CHECK(f.p("${Window[CastingWindow].Open} ${Me.Casting.ID}") == "FALSE 200");
     spells.casting = {};
 
     CHECK(f.p("${Me.PctAggro} ${Target.PctAggro}") == "0 0");

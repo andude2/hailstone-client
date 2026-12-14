@@ -1557,7 +1557,16 @@ std::optional<bool> game_window_open(const Context& c, std::string_view name) {
     if (!c.conn) return std::nullopt;
     const GameConnection& k = *c.conn;
     auto is = [&](std::string_view w) { return iequals(name, w); };
-    if (is("CastingWindow")) return k.spell_state().casting.casting();
+    if (is("CastingWindow")) {
+        // CCastingWnd::OnProcessFrame shows CastingWindow while GetCastingGaugeValue @0x761fb0 >= 0 (lua_ui_hud.cpp).
+        // A pulsing bard song keeps spells_.casting.casting() true after eta_ms passes while CastingWindow closes.
+        const auto& cast = k.spell_state().casting;
+        if (!cast.casting() || cast.eta_ms == 0) return false;
+        const auto* s = k.spell_table().get(cast.spell);
+        if (!s || cast.eta_ms < GameConnection::now_ms()) return false;
+        const std::int64_t len = s->cast_time > 0 ? s->cast_time : cast.cast_time;
+        return len >= 1;
+    }
     if (is("SpellBookWnd")) return k.spell_book_open();
     if (is("LootWnd")) return k.loot_session() && k.loot_session()->open;
     if (is("MerchantWnd")) return k.merchant() && k.merchant()->open;
