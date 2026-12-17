@@ -45,6 +45,8 @@ struct HookUi {
     std::string large_result = std::string(65537,'x');
 
     HookUi() {
+        // CreateContext restores any previously active context.
+        ImGui::SetCurrentContext(context);
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
         fs::create_directories(scratch.path()/"pack");
@@ -168,12 +170,16 @@ TEST_CASE("UI hooks: stable aliases deterministic observers and nil positions") 
       saved=hs.UI.character.Gauge
       assert(saved==hs.Gauge)
       seen={}
-      H.Register('character.Gauge','before',function(args)
+      H.Register('character.Gauge','before',function(...)
+        assert(select('#',...)==1)
+        local args=...
         assert(args.n==4 and args[2]==nil and args[4]==nil)
         args[1].value='changed';seen[#seen+1]='late'
       end,{priority=2})
       H.Register('character.Gauge','before',function(args) seen[#seen+1]='early' end,{priority=-1})
-      H.Register('character.Gauge','after',function(results,args)
+      H.Register('character.Gauge','after',function(...)
+        assert(select('#',...)==2)
+        local results,args=...
         assert(results.n==4 and results[1]==nil and results[4]==nil and args.n==4)
         results[2].value='changed';results[3].calls=-1;seen[#seen+1]='after'
       end)
@@ -186,6 +192,27 @@ TEST_CASE("UI hooks: stable aliases deterministic observers and nil positions") 
     CHECK(ui.run("return hs.UI.Describe('character','Gauge').hookable and not hs.UI.Describe('interfaces','LoadData').hookable")=="true");
     CHECK(ui.run("local h,e=hs.UI.hooks.Register('interfaces.LoadData','before',function()error('exposed')end) return h==nil and #e>0")=="true");
     CHECK(ui.run("local d=hs.UI.hooks.List('interfaces.LoadData') return not d.hookable and #d.reason>0 and #d==0")=="true");
+}
+
+TEST_CASE("UI hooks: a passive observer keeps nil holes and can remove another observer during dispatch") {
+    HookUi ui;
+    CHECK(ui.run(R"(
+      local H=hs.UI.hooks
+      assert(not pcall(H.Register,'character.Gauge','around',function()end,{passive=true}))
+      assert(not pcall(H.Register,'character.Gauge','before',function()end,{passive=1}))
+      local later, count
+      assert(H.Register('character.Gauge','before',function(...)
+        local args=...
+        assert(select('#',...)==1 and args.n==3 and args[1]==nil and args[3]==nil)
+        assert(H.Remove(later))
+        count=1
+      end,{passive=true}))
+      later=assert(H.Register('character.Gauge','before',function() count=100 end))
+      hs.Gauge(nil,'middle',nil)
+      local remaining=H.List('character.Gauge')
+      return count==1 and #remaining==1 and remaining[1].passive
+    )")=="true");
+    CHECK(ui.calls==1);
 }
 
 TEST_CASE("UI hooks: unhooked hot paths remain allocation bounded") {
@@ -244,6 +271,19 @@ TEST_CASE("UI hooks: retained continuations release completed call data") {
     )")=="true");
     CHECK(ui.run("collectgarbage('collect') return weak[1]==nil and not pcall(retained,1)")=="true");
     CHECK(ui.calls==1);
+}
+
+TEST_CASE("UI hooks: a nested fixture leaves the outer ImGui context alone") {
+    HookUi outer;
+    const auto flags = ImGui::GetIO().BackendFlags;
+    {
+        HookUi inner;
+        CHECK(ImGui::GetCurrentContext() == inner.context);
+        CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) != 0);
+    }
+    CHECK(ImGui::GetCurrentContext() == outer.context);
+    CHECK(ImGui::GetIO().BackendFlags == flags);
+    outer.frame();
 }
 
 TEST_CASE("UI hooks: callback widgets have a per-registration namespace") {

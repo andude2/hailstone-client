@@ -25,10 +25,10 @@
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
- * ABI 9 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
- * WebSocket calls and add_option_in_section last) followed by the headless loot, inventory, task and
- * spell-icon calls. Rebuild plugins built with the old headless ABI 5, 6, 7 or 8, whose offsets differ.
- * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
+ * ABI 10 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
+ * WebSocket calls, add_option_in_section, arg_node and get_spawn_page last) followed by the headless
+ * loot, inventory, task and spell-icon calls. Rebuild plugins built with the old headless ABI 5, 6, 7,
+ * 8 or 9, whose offsets differ. Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
  * during the call; strings the plugin returns are copied by the client before the call returns.
@@ -57,7 +57,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 9
+#define HAILSTONE_PLUGIN_ABI 10
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)
@@ -117,6 +117,27 @@ typedef struct HailstoneValue {
     double f;      /* HAILSTONE_FLOAT */
     const char* s; /* HAILSTONE_STRING (copied when the function returns) */
 } HailstoneValue;
+
+/* arg_node only. The older arg and arg_field still report HAILSTONE_TABLE for arrays. */
+#define HAILSTONE_ARG_ARRAY 6
+#define HAILSTONE_ARG_MAX_DEPTH 16
+typedef struct HailstoneArgNode {
+    HailstoneValue value;
+    const char* key;    /* NULL for the root and array elements, otherwise a borrowed field name */
+    size_t key_size;    /* bytes, excluding the terminator */
+    size_t string_size; /* bytes for HAILSTONE_STRING, excluding the terminator */
+    size_t count;       /* number of children, zero for a scalar */
+} HailstoneArgNode;
+
+/* A page is sorted by id. The generation tracks membership and actor identity, not movement.
+ * Position and heading are in the same units as get_spawn. */
+#define HAILSTONE_SPAWN_PAGE_MAX 1024
+typedef struct HailstoneSpawnPosition {
+    uint64_t incarnation;
+    uint32_t id;
+    int32_t npc, corpse;
+    float x, y, z, heading;
+} HailstoneSpawnPosition;
 
 /*These are used by the h_get_spawns_data_bulk method*/
 /*needs to be packed so that there is no padding*/
@@ -613,13 +634,21 @@ typedef struct HailstonePlayer {
     uint32_t xtarget_slots; /* get_xtarget's likewise */
     uint32_t casting_spell_id;  /* the spell being cast, 0 none */
     uint32_t scribing_spell_id; /* the spell being scribed into the book, 0 none */
-    uint32_t stand_state;       /* 100 standing, 110 sitting, 105 feigning, 115 ducking, 120 dead */
+    uint32_t stand_state;       /* HAILSTONE_STAND_* below. Preserve unrecognised values. */
     uint32_t pet_id;            /* the pet the pet window shows, 0 none */
     int32_t filter_pc_spells;   /* the Options window's "PC Spells" chat filter setting, as the client keeps it */
     int32_t in_zone;            /* 1 while in a zone, camping included: not while zoning or at character select */
     uint32_t zone_instance;
     uint32_t observation_flags; /* HAILSTONE_PLAYER_* flags */
 } HailstonePlayer;
+
+#define HAILSTONE_STAND_STAND 100
+#define HAILSTONE_STAND_CASTING 102
+#define HAILSTONE_STAND_BIND 105
+#define HAILSTONE_STAND_SIT 110
+#define HAILSTONE_STAND_DUCK 111
+#define HAILSTONE_STAND_FEIGN 115
+#define HAILSTONE_STAND_DEAD 120
 #define HAILSTONE_PLAYER_PROMPT_SAFE 16u
 
 typedef struct HailstoneSpawn {
@@ -999,7 +1028,7 @@ typedef struct PluginHostApi {
     /* The client's Dear ImGui context (ImGui::SetCurrentContext; the plugin must be built with the same Dear ImGui
      * version), or NULL without HAILSTONE_CAP_UI. Since ABI 4 that is Dear ImGui 1.93.0 (the font and texture rework
      * of 1.92 changed the context's layout): the client neither calls OnUpdateImGui of a plugin built for an older ABI
-     * nor gives it the context, so rebuild such a plugin against this SDK and that Dear ImGui. */
+     * nor gives it the context. Use HAILSTONE_PLUGIN_IMGUI below to check the build at load time. */
     void* (*imgui_context)(void* host);
 
     /* ---- ABI 2: server extensions (HAILSTONE_CAP_EXTEND) ---- */
@@ -1426,9 +1455,23 @@ typedef struct PluginHostApi {
      * Needs 'ui'. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, add_option_in_section) first. */
     int (*add_option_in_section)(void* host, const char* section, const char* name, const char* label, int min, int max,
                                  HailstoneOptionGetFn get, HailstoneOptionSetFn set, void* user);
+    /* Read a UI argument and its children during the callback. Argument index and child indices are
+     * zero-based. A NULL path of depth 0 reads the argument itself. Key order is unspecified but
+     * stable for this call. Returns 1 even for nil, 0 for a missing node or depth over 16. Strings
+     * and keys are borrowed until the function returns. Test HAILSTONE_HOST_HAS(host, arg_node). */
+    int (*arg_node)(void* host, const HailstoneArgs* args, size_t index, const size_t* path, size_t depth,
+                    HailstoneArgNode* out);
+    /* 'read'. Start with generation and after_id zero, then pass the returned generation and last id.
+     * On success returns a nonzero generation, writes count rows and reports the roster's total size.
+     * On change or failure returns 0 and no rows: discard previous pages. A short page ends the walk.
+     * Supply 1..HAILSTONE_SPAWN_PAGE_MAX rows with stride sizeof(HailstoneSpawnPosition) or larger.
+     * Test HAILSTONE_HOST_HAS(host, get_spawn_page). */
+    uint64_t (*get_spawn_page)(void* host, uint64_t generation, uint32_t after_id, HailstoneSpawnPosition* rows,
+                               size_t stride, size_t capacity, size_t* count, size_t* total);
     /* ---- This branch's own calls (added in ABI 6), appended after upstream's ABI 4 table
-     * (set_ui_contribution through add_option_in_section above). Nothing there moved; test
-     * HAILSTONE_HOST_HAS before using any of these. ---- */
+     * (set_ui_contribution through get_spawn_page above). Nothing there moved; test
+     * HAILSTONE_HOST_HAS before using any of these. Added after upstream's arg_node and
+     * get_spawn_page in ABI 10: plugins built for the old headless ABI 9 layout must rebuild. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);
@@ -1580,6 +1623,8 @@ typedef struct HS_BulkLootRecord {
  *                                   never get: MQ's OnWriteChatColor. MacroQuest's colour codes kept; the result is
  *                                   ignored. A plugin's own lines too, but not one it writes from inside this call)
  *   void OnUpdateImGui(void);                                (HAILSTONE_CAP_UI)
+ *   int hailstone_plugin_imgui_compatible(uint32_t, size_t, size_t, size_t, size_t, size_t);
+ *                                   (optional, exported by HAILSTONE_PLUGIN_IMGUI)
  *   int  OnPacket(int stream, int direction, HailstonePacket* p);  (HAILSTONE_CAP_PACKETS; nonzero drops it)
  *   const HailstoneHooks* hailstone_plugin_hooks(void);
  *                                   (ABI 2, HAILSTONE_CAP_EXTEND; read once after InitializePlugin)
@@ -1593,6 +1638,16 @@ typedef struct HS_BulkLootRecord {
 #ifndef HAILSTONE_HOST /* the rest is for plugins; the client defines HAILSTONE_HOST */
 
 extern const PluginHostApi* host;
+
+/* In one C++ source file after including imgui.h, alongside HAILSTONE_PLUGIN. An incompatible
+ * build keeps non-ImGui services but receives no shared context or OnUpdateImGui callbacks.
+ * Older hosts ignore this export: always build against the documented Dear ImGui revision. */
+#define HAILSTONE_PLUGIN_IMGUI                                                                                         \
+    HAILSTONE_API int hailstone_plugin_imgui_compatible(uint32_t version, size_t io, size_t style, size_t vertex,       \
+                                                       size_t index, size_t character) {                              \
+        return version == IMGUI_VERSION_NUM && io == sizeof(ImGuiIO) && style == sizeof(ImGuiStyle) &&                \
+               vertex == sizeof(ImDrawVert) && index == sizeof(ImDrawIdx) && character == sizeof(ImWchar);             \
+    }
 
 /* In one source file of the plugin: the two required exports (under both names, see above) and the `host`
  * global. */

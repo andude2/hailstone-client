@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Each zone light's constants for zone.frag's lamp loop, once a frame (ZoneRenderer::share_light_grid): its colour
+// in linear (baked_to_linear) and its flicker (lamp_flicker), with the very expressions the pixel used, so the
+// picture is the same to the bit.
+
+#include "lighting.glsl"
+
+layout(local_size_x = 64) in;
+
+// zone.frag's set 1 (VkContext::zone_scene_layout): the scene block, the lights (as light_grid.glsl declares them),
+// and what this writes.
+layout(set = 0, binding = 0) uniform Scene {
+    mat4 view_proj;
+    vec4 fog_color;
+    vec4 fog;
+    vec4 camera_pos;
+    SCENE_LIGHTING_FIELDS
+} scene;
+layout(std430, set = 0, binding = 1) readonly buffer ZoneLights {
+    vec4 grid;
+    uvec4 dims; // z: the light count
+    PointLightGpu lights[];
+} zone_lights;
+layout(std430, set = 0, binding = 6) writeonly buffer LampConstants { vec4 values[]; } lamp_constants;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= zone_lights.dims.z) return;
+    vec3 color = zone_lights.lights[index].color.rgb;
+    lamp_constants.values[index] = vec4(baked_to_linear(color), lamp_flicker(index, color, scene.time.x));
+}

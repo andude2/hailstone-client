@@ -791,6 +791,44 @@ TEST_CASE("server files: download, keep, replace, delete") {
     CHECK(fs::exists(assets / "mine.txt"));
 }
 
+TEST_CASE("server files: a failed deletion keeps the record for the next login") {
+    test::ScratchDir dir("server_delete_retry");
+    FakeServer server;
+    server.files["old.txt"] = "old";
+    REQUIRE(run(dir.path(), server) == ServerFileSync::State::Done);
+    const auto file = dir.path() / "assets" / "old.txt";
+    const auto record = dir.path() / "server_files.txt";
+    const auto before = read(record);
+    REQUIRE(before.find("old.txt") != std::string::npos);
+    server.files.clear();
+    std::string error;
+#ifdef _WIN32
+    // Wine allows removing a read-only file. An open stream denies delete sharing on Windows and Wine.
+    std::ifstream held(file, std::ios::binary);
+    REQUIRE(held.is_open());
+    const auto result = run(dir.path(), server, nullptr, {}, &error);
+    held.close();
+#else
+    const auto blocked = file.parent_path();
+    const auto original = fs::status(blocked).permissions();
+    fs::permissions(blocked, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                    fs::perm_options::remove);
+    const auto result = run(dir.path(), server, nullptr, {}, &error);
+    fs::permissions(blocked, original);
+    if (!fs::exists(file)) {
+        MESSAGE("filesystem permits deletion despite read-only permissions");
+        return;
+    }
+#endif
+    CHECK(fs::exists(file));
+    CHECK(result == ServerFileSync::State::Failed);
+    CHECK(error.find("old.txt") != std::string::npos);
+    CHECK(read(record) == before);
+    REQUIRE(run(dir.path(), server) == ServerFileSync::State::Done);
+    CHECK_FALSE(fs::exists(file));
+    CHECK(read(record).find("old.txt") == std::string::npos);
+}
+
 TEST_CASE("server files: a file over the size limit is refused; a list over the total limit writes nothing") {
     TempDir dir("limits");
     fs::path assets = dir.path / "assets";

@@ -27,7 +27,7 @@ struct PointLightGpu {
     mat4 shadow_view_proj[4];                                                                                          \
     vec4 shadow_splits;                                                                                                \
     vec4 shadow_texel;                                                                                                 \
-    vec4 shadow_params; /* x: 1 shadows drawn, y: 1 / map size */                                                      \
+    vec4 shadow_params; /* x: 1 shadows drawn, y: 1 / map size, z: soft edges */                                       \
     vec4 shadow_origin;                                                                                                \
     vec4 shadow_forward;                                                                                               \
     vec4 haze; /* x: 1 / length, y: 1 / height scale, z: 1 on, w: the sun's glow */                                    \
@@ -49,6 +49,13 @@ struct PointLightGpu {
     vec4 point_shadow_light[8]; /* render/point_shadows.h: xyz the light, w its radius */                              \
     vec4 point_shadow_slot[8];  /* x: its cube's first layer, y: strength */                                           \
     vec4 point_shadow_params;   /* x: count, y: 1 / face size, z: the face scale, w: the near distance */              \
+    vec4 ray_origin;                                                                                                   \
+    vec4 ray_samples[225];                                                                                             \
+    vec4 local_origin;                                                                                                 \
+    vec4 detail;                                                                                                       \
+    vec4 local_light[147];                                                                                             \
+    vec4 marks[8];                                                                                                     \
+    vec4 mark_axes[8];                                                                                                 \
     PointLightGpu lights[128]; /* render::kMaxSceneLights */
 
 // The isometric camera's cut through what stands between it and the player (game/iso_occlusion.h, Hailstone's own):
@@ -126,6 +133,15 @@ vec3 baked_to_linear(vec3 c) {
     float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
     vec3 kept = c * (to_linear(vec3(y)).r / max(y, 1e-4));
     return mix(to_linear(c), kept, 0.7);
+}
+
+// A torch's flicker at `seconds` (SceneLighting time.x): warm lights waver by up to 12 %, each on its own (by its
+// number); others hold steady.
+float lamp_flicker(uint index, vec3 color, float seconds) {
+    if (color.r < color.b * 1.3 || color.r < 0.2) return 1.0;
+    float t = seconds * 7.0 + float(index) * 17.31;
+    float f = sin(t) * 0.5 + sin(t * 2.37 + 1.3) * 0.3 + sin(t * 5.11 + 2.1) * 0.2;
+    return 1.0 - 0.06 * (f + 1.0);
 }
 
 // The light a character or door takes from the place it stands in (SceneLighting::probe, render/ambient_probe.h):
@@ -267,7 +283,7 @@ float shadow_pcf(sampler2DArrayShadow map, vec2 uv, float layer, float ref, floa
 // The sun's or moon's shadow at world point `p` (render/shadows.h; the SceneLighting shadow fields): 1 lit, 0 in
 // shadow. The point moves 1.5 texels along the normal `n` first, against acne; a 3 x 3 grid of hardware-filtered
 // comparisons softens the edge (shadow_pcf); the shadow fades out over the last 15 % of the shadow distance.
-float shadow_visibility(sampler2DArrayShadow map, mat4 view_proj[4], vec4 splits, vec4 texel, vec4 params,
+float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, mat4 view_proj[4], vec4 splits, vec4 texel, vec4 params,
                         vec4 origin, vec4 forward, vec3 p, vec3 n) {
     if (params.x < 0.5) return 1.0;
     float depth = dot(p - origin.xyz, forward.xyz);
@@ -276,7 +292,26 @@ float shadow_visibility(sampler2DArrayShadow map, mat4 view_proj[4], vec4 splits
     vec4 s = view_proj[c] * vec4(p + n * (texel[c] * 1.5), 1.0);
     vec3 q = s.xyz / s.w;
     vec2 uv = q.xy * 0.5 + 0.5;
-    return mix(shadow_pcf(map, uv, float(c), q.z, params.y), 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
+    float radius = 1.0;
+    if (params.z > 0.5 && c < 2) {
+        // Estimate the penumbra from the mean separation of the blockers and receiver.
+        // Convert orthographic depth to world units before scaling by the sun's angular radius.
+        vec3 z = vec3(view_proj[c][0].z, view_proj[c][1].z, view_proj[c][2].z);
+        float scale = max(length(z) * texel[c], 1e-7);
+        float separation = 0.0, count = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            vec2 tap = vec2(i & 1, i >> 1) * 2.0 - 1.0;
+            float gap = q.z - textureLod(depths, vec3(uv + tap * (2.0 * params.y), float(c)), 0.0).r;
+            if (gap > scale * 2.5) {
+                separation += gap;
+                count += 1.0;
+            }
+        }
+        float spread = separation / (scale * max(count, 1.0));
+        float fade = 1.0 - smoothstep(splits.y * 0.8, splits.y, depth);
+        radius = mix(1.0, clamp(0.72 + spread * 0.012, 0.72, 2.3), fade);
+    }
+    return mix(shadow_pcf(map, uv, float(c), q.z, params.y * radius), 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
 }
 
 // The zone lights' shadows (render/point_shadows.h). The face a direction `d` from the light falls on (0..5: +x,
@@ -303,17 +338,6 @@ vec4 point_shadow_clip(vec3 d, uint face, float scale, float radius) {
     vec2 xy = face < 2u ? d.yz : face < 4u ? d.xz : d.xy;
     const float kNear = 0.25;
     return vec4(xy * scale, (along - kNear) * radius / max(radius - kNear, 1e-3), along);
-}
-
-// A zone light's shadowed entry (the SceneLighting point shadow fields): the one whose slot.z holds its shadow key
-// (color.w, render::point_shadow_keys; 0 none), -1 for none. Two lights in one spot share a key and so a cube; a
-// moving light's entry has none.
-int point_shadow_keyed(vec4 slots[8], vec4 params, float key) {
-    if (key <= 0.0) return -1;
-    int count = int(params.x + 0.5);
-    for (int i = 0; i < count; ++i)
-        if (slots[i].z == key) return i;
-    return -1;
 }
 
 // How much of the light at `light` (its position and radius), shadowed entry `i` (-1 none: 1), reaches world point
@@ -505,13 +529,26 @@ vec3 wind_offset(vec3 p, vec4 sway, vec4 wind, float t) {
 // The modern mode's haze (render/scene_lighting.h set_haze) over a lit colour at world point `p`: transmittance
 // exp(-3.5 (d / length)^2), thinner for points above the camera, towards the haze colour with a glow around the sun.
 // Under water (haze.z 2, set_underwater) the light is also absorbed on the way, red first, then green, then blue.
-vec3 apply_haze(vec3 color, vec3 p, vec4 camera, vec4 haze, vec4 haze_color, vec4 to_light, vec4 light) {
+vec3 apply_haze(vec3 color, vec3 p, vec4 camera, vec4 haze, vec4 haze_color, vec4 to_light, vec4 light, vec4 detail, float time) {
     if (haze.z < 0.5) return color;
     vec3 d = p - camera.xyz;
     float dist = length(d);
     if (haze.z > 1.5) color *= exp(-dist * vec3(0.018, 0.006, 0.004));
     float x = dist * haze.x;
     float tau = 3.5 * x * x * exp(-max(d.z, 0.0) * haze.y);
+    // Integrate drifting pockets of mist in world space. Use the zone's
+    // extinction distance and colour so clear weather stays clear.
+    if (detail.y > 0.5 && detail.z > 0.5 && haze.z < 1.5) {
+        float density = 0.0;
+        float phase = time * (6.2831853 / 1024.0);
+        vec2 drift = 1.8 * vec2(sin(phase * 3.0), cos(phase * 2.0));
+        for (int i = 0; i < 3; ++i) {
+            vec3 q = camera.xyz + d * ((float(i) + 0.5) / 3.0);
+            float bank = caustic_noise(q.xy * 0.012 + drift);
+            density += smoothstep(0.43, 0.86, bank) * exp(-abs(q.z * 0.018 - bank));
+        }
+        tau += 0.22 * min(x, 1.0) * density;
+    }
     float t = exp(-tau);
     vec3 dir = d / max(dist, 1e-4);
     float glow = pow(max(dot(dir, to_light.xyz), 0.0), 6.0) * haze.w;

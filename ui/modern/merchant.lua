@@ -4,7 +4,7 @@
 -- one of yours picked in your bags to sell) with its price, Buy or Sell, Inspect, and your purse.
 -- The rows, the selection and the buttons are the game's (hs.ListRow / hs.ListClick / hs.ClickChild on ItemList,
 -- MW_Buy_Button, MW_Sell_Button, ...): a row click selects in the original, a right click inspects, Buy and Sell
--- open the game's quantity dialog. The Recover and Parcels pages are the window's tab pages, with its buttons.
+-- open the game's quantity dialog. Only a parcel merchant offers Parcels.
 -- Hailstone: Sell junk sells every carried item marked as junk (lib/itemtools.lua), one after the other; the
 -- Parcels page lists the parcels waiting, with Retrieve and Claim all, and sends an item or money by parcel.
 local API = hs.UI
@@ -28,6 +28,7 @@ local consideredH = nil             -- the height the strip under the table took
 -- names for rows that did not change. The rows are read again every ROW_REREAD seconds, at once when their count
 -- changes or the window opens (a ListRow a row a frame is a hundred calls into the game for a big merchant).
 local rowCache, rowList = {}, {}
+local nextKey = 0
 local rowsChanged = true -- set when a record was made or the row count changed: the filtered, sorted view is redone
 local ROW_REREAD = 0.25
 local rowsReadAt, rowsReadCount = -math.huge, -1
@@ -36,9 +37,8 @@ local function same(e, t, tex, u0, v0, u1, v1)
     and e.src7 == t[7] and e.src8 == t[8] and e.tex == tex and e.uv[1] == u0 and e.uv[2] == v0 and e.uv[3] == u1
     and e.uv[4] == v1
 end
-local function readRows()
+local function readRows(rows)
   local out = rowList
-  local rows = API.windows.ListInfo(WINDOW, LIST) or 0
   local now = ui.GetTime()
   if rows == rowsReadCount and now - rowsReadAt < ROW_REREAD and now >= rowsReadAt then return out end
   rowsReadAt, rowsReadCount = now, rows
@@ -52,6 +52,9 @@ local function readRows()
         e = { row = r, name = name, lname = name:lower(), qty = t[3] or "",
           copper = TC.Copper(t[4], t[5], t[6], t[7]), level = t[8] or "", tex = tex, uv = { u0, v0, u1, v1 },
           src2 = t[2], src3 = t[3], src4 = t[4], src5 = t[5], src6 = t[6], src7 = t[7], src8 = t[8] }
+        -- A mouse release after a refresh must not activate a different offer at the same row.
+        nextKey = nextKey + 1
+        e.key = nextKey
         e.split = TC.Split(e.copper)
         rowCache[r] = e
         rowsChanged = true
@@ -85,9 +88,20 @@ local view = {}
 -- what the view was made from last: it is filtered and sorted again only when one of these or the rows change
 local viewNeedle, viewAffordable, viewPurse, viewSortCol, viewSortAsc = nil, nil, nil, nil, nil
 
+-- A replacement or reorder can leave the row count unchanged between cache reads.
+-- ListClick resolves against the current list, so only forward a click on the offer we drew.
+local function selectOffer(e, button)
+  local t, _, _, _, tex, u0, v0, u1, v1 = API.windows.ListRow(WINDOW, LIST, e.row)
+  if not t or not same(e, t, tex, u0, v0, u1, v1) then
+    rowsReadAt = -math.huge
+    return nil
+  end
+  if API.windows.ListClick(WINDOW, LIST, e.row, button) then return e end
+end
+
 local function goods(s, h)
-  local _, _, selected = API.windows.ListInfo(WINDOW, LIST)
-  local all = readRows()
+  local rows, _, selected = API.windows.ListInfo(WINDOW, LIST)
+  local all = readRows(rows or 0)
   local purse = TC.Purse()
   local needle = search:lower()
   if rowsChanged or needle ~= viewNeedle or affordable ~= viewAffordable or (affordable and purse ~= viewPurse)
@@ -126,16 +140,20 @@ local function goods(s, h)
   if col then sortCol, sortAsc = col + 1, asc end
   local _, lh = ui.CalcTextSize("Ag")
   local icon = math.floor(lh + 6 * s)
+  local visible
   for _, e in ipairs(view) do
+    if e.row == selected then visible = e end
     ui.TableNextRow()
     ui.TableNextColumn()
-    ui.PushID(e.row)
+    ui.PushID(e.key)
     local x, y = ui.GetCursorScreenPos()
     if ui.Selectable("##row", e.row == selected, ui.SelectableFlags.SpanAllColumns, 0, icon) then
-      API.windows.ListClick(WINDOW, LIST, e.row, "left")
+      visible = selectOffer(e, "left")
+      selected = nil
     end
     if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
-      API.windows.ListClick(WINDOW, LIST, e.row, "right") -- the item's display
+      visible = selectOffer(e, "right")
+      selected = nil
       T.TakeRightClick()
     end
     if ui.IsItemHovered() and not ui.IsMouseDown(ui.Mouse.Right) then
@@ -162,20 +180,25 @@ local function goods(s, h)
     ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, "No goods match.")
   end
   ui.EndTable()
+  return visible
 end
 
 -- The item being considered, its price and the buttons that act on it.
 local COIN_WORDS = { platinum = 1, gold = 2, silver = 3, copper = 4 }
-local function considered(s, btnH)
+local function considered(s, btnH, visible)
   local name = W.Text(WINDOW, "MW_SelectedItemLabel")
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
   local size = 40 * s
-  local tex, u0, v0, u1, v1 = API.windows.ChildArt(WINDOW, "MW_SelectedItem", "decal")
+  local selling = API.windows.ChildShown(WINDOW, "MW_Sell_Button") == true
+  -- Search and affordability filter only the pack's view. The stock window can still
+  -- have a hidden offer selected, or its live label can disagree with a cached row.
+  if not selling and (not visible or visible.name ~= name) then name = "" end
+  local tex, u0, v0, u1, v1
+  if name ~= "" then tex, u0, v0, u1, v1 = API.windows.ChildArt(WINDOW, "MW_SelectedItem", "decal") end
   if tex == false then tex = nil end
   ui.DrawRectFilled(x - 4 * s, y - 4 * s, x + w + 4 * s, y + size + 4 * s, C.ink[1], C.ink[2], C.ink[3], 0.035, 7 * s)
   T.Icon(x, y, size, s, tex, u0, v0, u1, v1, nil, { radius = 6 })
-  local selling = API.windows.ChildShown(WINDOW, "MW_Sell_Button") == true
   local tx = x + size + 10 * s
   local bw = 74 * s
   local textW = w - size - 10 * s - 2 * (bw + 6 * s)
@@ -202,17 +225,19 @@ local function considered(s, btnH)
     else
       T.Text(tx + cw + 6 * s, y + 21 * s, T.Fit(price, textW - cw - 6 * s, T.font.small), C.gold, T.font.small)
     end
-  end
-  -- the buttons, at the right
-  ui.SetCursorScreenPos(x + w - 2 * bw - 6 * s, y + (size - btnH) / 2)
-  W.Button(WINDOW, "MW_Inspect_Button", "Inspect", { width = bw, height = btnH, tooltip = "Show the item's details" })
-  ui.SameLine(0, 6 * s)
-  if selling then
-    W.Button(WINDOW, "MW_Sell_Button", "Sell", { width = bw, height = btnH, primary = true,
-      tooltip = "Sell it (a stack asks how many)" })
-  else
-    W.Button(WINDOW, "MW_Buy_Button", "Buy", { width = bw, height = btnH, primary = true,
-      tooltip = "Buy it (a stackable item asks how many)" })
+    -- Keep a press on Buy with the same offer across frames.
+    ui.PushID(selling and "sell" or visible.key)
+    ui.SetCursorScreenPos(x + w - 2 * bw - 6 * s, y + (size - btnH) / 2)
+    W.Button(WINDOW, "MW_Inspect_Button", "Inspect", { width = bw, height = btnH, tooltip = "Show the item's details" })
+    ui.SameLine(0, 6 * s)
+    if selling then
+      W.Button(WINDOW, "MW_Sell_Button", "Sell", { width = bw, height = btnH, primary = true,
+        tooltip = "Sell it (a stack asks how many)" })
+    else
+      W.Button(WINDOW, "MW_Buy_Button", "Buy", { width = bw, height = btnH, primary = true,
+        tooltip = "Buy it (a stackable item asks how many)" })
+    end
+    ui.PopID()
   end
   ui.SetCursorScreenPos(x, y + size + 10 * s)
   ui.Dummy(w, 0)
@@ -231,10 +256,10 @@ local function purchasePage(s, h, btnH)
   if ch then affordable = not affordable end
   if ui.IsItemHovered() then ui.SetTooltip("Hide what costs more than you carry") end
   local _, availH = ui.GetContentRegionAvail()
-  goods(s, math.max(60 * s, availH - (consideredH or 60 * s)))
+  local visible = goods(s, math.max(60 * s, availH - (consideredH or 60 * s)))
   local _, top = ui.GetCursorScreenPos()
   ui.Dummy(0, 2 * s)
-  considered(s, btnH)
+  considered(s, btnH, visible)
   local _, bottom = ui.GetCursorScreenPos()
   consideredH = bottom - top
 end
@@ -345,7 +370,7 @@ local function sendParcel(s, btnH)
   local _, _, _, sending, picked, money = API.inventory.Parcels()
   -- a pick with the inventory's coin buttons: that coin for sending, the Money side shown
   if money and money.serial ~= moneySerial then
-    moneySerial = money.serial
+    moneySerial, sendNote = money.serial, nil
     coins[money.coin + 1] = tostring(money.amount)
     sendMoney = true
   end
@@ -365,7 +390,7 @@ local function sendParcel(s, btnH)
       ui.SetCursorScreenPos(rx + (i - 1) * (cw + 6 * s), y + 1 * s)
       ui.SetNextItemWidth(cw)
       local t, changed = ui.InputTextWithHint("##coin" .. i, COIN_NAMES[i] .. " (" .. (p[i] or 0) .. ")", coins[i], 12)
-      if changed then coins[i] = t:gsub("%D", "") end
+      if changed then coins[i], sendNote = t:gsub("%D", ""), nil end
     end
   elseif picked then
     local tex, u0, v0, u1, v1 = API.assets.ItemIcon(picked.icon)
@@ -390,7 +415,9 @@ local function sendParcel(s, btnH)
   if sendMoney then
     local n = {}
     for i = 1, 4 do n[i] = tonumber(coins[i]) or 0 end
-    local any = n[1] + n[2] + n[3] + n[4] > 0
+    local copper = n[1] * 1000 + n[2] * 100 + n[3] * 10 + n[4]
+    local any = copper > 0 and copper <= 2147483647
+    if copper > 2147483647 then sendNote = "That is too much to send at once." end
     if T.Button("##sendmoneybtn", bx, by, bx + bw, by + btnH, s, sending and "Sending..." or "Send money",
         { primary = true, enabled = any and to ~= "" and not sending, tooltip = "Send this money to " .. (to ~= "" and to or "...") }) then
       moneyAsk = { to = to, note = note, coins = n }
@@ -423,36 +450,30 @@ local function sendParcel(s, btnH)
       { width = bw, height = btnH, primary = true,
         tooltip = picked and ("Send " .. picked.name .. " to " .. (to ~= "" and to or "...")) or "Pick an item in your bags first" })
   end
-  if sendNote then
-    T.Text(bx + bw + 10 * s, by + (btnH - select(2, T.TextSize("Ag", T.font.small))) / 2, T.Fit(sendNote, w - bw - 10 * s, T.font.small),
+  local message = sendMoney and sendNote or nil
+  if not sendMoney then message = API.windows.Text(WINDOW, "MW_SendStatus") end
+  if message and message ~= "" then
+    T.Text(bx + bw + 10 * s, by + (btnH - select(2, T.TextSize("Ag", T.font.small))) / 2, T.Fit(message, w - bw - 10 * s, T.font.small),
       C.danger or C.faint, T.font.small)
+    if ui.IsMouseHoveringRect(bx + bw, by, bx + w, by + btnH) then ui.SetTooltip(message) end
   end
   ui.SetCursorScreenPos(bx, by)
   ui.Dummy(w, btnH + 4 * s)
 end
 
-local function otherPage(s, btnH, empty, buttons)
-  local _, availH = ui.GetContentRegionAvail()
-  TC.Empty(empty, math.max(40 * s, availH - btnH - 50 * s))
-  W.ButtonRow(WINDOW, buttons, btnH)
-end
-
-local PAGES = { { "Buy & Sell", 0 }, { "Recover", 1 }, { "Parcels", 2 } }
-local RECOVER = { { "MW_Recover_Button", "Recover" } }
+local PURCHASE = { { "Buy & Sell", 0 } }
+local PAGES = { PURCHASE[1], { "Parcels", 2 } }
 local SELLING_OPTS = { tooltip = "Click to stop" }
 
 local OPTS = {
   size = function() return 440, 520 end,
   resizable = { 340, 320 },
 }
--- The frame the body was last drawn: a gap means the window was closed (another merchant, or another character
--- after a camp), and what was being sent there (the parcel's note, the money asked about and typed) is dropped.
-local bodyFrame = -1
+local session
 local function opened()
-  local frame = ui.GetFrameCount()
-  local reopened = bodyFrame ~= frame - 1
-  bodyFrame = frame
-  if not reopened then return end
+  local current = API.windows.Text(WINDOW, "MW_Session")
+  if session == current then return end
+  session, pickedParcel, moneySerial = current, nil, nil
   sendNote, moneyAsk, sendMoney = nil, nil, false
   coins = { "", "", "", "" }
   rowsReadAt = -math.huge
@@ -462,12 +483,11 @@ local function body(x, y, w, h, s)
   opened()
   local _, lh = ui.CalcTextSize("Ag")
   local btnH = lh + 10 * s
-  local page = W.Tabs(WINDOW, "MW_MerchantSubwindows", PAGES)
+  local parcelsHere = API.windows.ChildShown(WINDOW, "MW_ParcelPage")
+  local page = W.Tabs(WINDOW, "MW_MerchantSubwindows", parcelsHere and PAGES or PURCHASE)
   local footer = btnH + 12 * s
   ui.BeginChild("##merchantpage", 0, -footer, false)
-  if page == 1 then
-    otherPage(s, btnH, "Nothing to buy back.", RECOVER)
-  elseif page == 2 then
+  if page == 2 and parcelsHere then
     parcels(s, btnH)
     sendParcel(s, btnH)
   else

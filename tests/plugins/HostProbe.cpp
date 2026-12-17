@@ -83,7 +83,7 @@ static_assert(offsetof(PluginHostApi, get_spells_data_bulk) ==
               offsetof(PluginHostApi, nameplate_spell_icon) + sizeof(PluginHostApi::caps));
 // ABI 4 is upstream's: the UI contribution pair through write_chat_group.
 // Upstream's ABI 4 hosted add-on calls follow them; the headless loot, inventory, task and
-// icon block (added in ABI 6, moved in ABI 9) follows those.
+// icon block (added in ABI 6, moved in ABI 9 and ABI 10) follows those.
 static_assert(offsetof(PluginHostApi, set_ui_contribution) ==
               offsetof(PluginHostApi, get_spells_data_bulk) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, remove_ui_contribution) ==
@@ -136,8 +136,12 @@ static_assert(offsetof(PluginHostApi, ws_close) == offsetof(PluginHostApi, ws_re
 static_assert(offsetof(PluginHostApi, ws_error) == offsetof(PluginHostApi, ws_close) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, add_option_in_section) ==
               offsetof(PluginHostApi, ws_error) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+static_assert(offsetof(PluginHostApi, arg_node) ==
               offsetof(PluginHostApi, add_option_in_section) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_spawn_page) == offsetof(PluginHostApi, arg_node) + sizeof(PluginHostApi::caps));
+static_assert(sizeof(void*) != 8 || offsetof(PluginHostApi, arg_node) == 1136);
+static_assert(offsetof(PluginHostApi, get_loot_data_bulk) ==
+              offsetof(PluginHostApi, get_spawn_page) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_confirmation) ==
               offsetof(PluginHostApi, get_loot_data_bulk) + 5 * sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, free_inventory_slots) ==
@@ -166,6 +170,56 @@ namespace {
 std::vector<unsigned char> received_item_bytes;
 
 void nothing(void*, const char*) {}
+
+void probe_page(void*, const char* args) {
+    if (!HAILSTONE_HOST_HAS(host, get_spawn_page)) return;
+    static std::uint64_t generation = 0;
+    static std::uint32_t after = 0;
+    struct Wide {
+        HailstoneSpawnPosition actor{};
+        std::uint64_t tail = 777;
+    } rows[2];
+    const std::string_view op = args ? args : "";
+    if (op == "start") generation = after = 0;
+    std::size_t count = 99, total = 99;
+    auto page = host->get_spawn_page(host->host, generation, after, &rows[0].actor,
+                                     op == "narrow" ? 1 : sizeof(Wide),
+                                     op == "large" ? HAILSTONE_SPAWN_PAGE_MAX + 1 : 2, &count, &total);
+    if (!page) {
+        WriteChatf("[Probe] refused %zu %zu", count, total);
+        return;
+    }
+    generation = page;
+    bool valid = count <= 2;
+    for (std::size_t i = 0; valid && i < count; ++i) {
+        const auto& actor = rows[i].actor;
+        HailstoneSpawn full{};
+        full.size = sizeof(full);
+        valid = rows[i].tail == 777 && actor.id > after && host->get_spawn(host->host, actor.id, &full) &&
+                actor.incarnation == full.incarnation && actor.npc == full.is_npc && actor.corpse == full.is_corpse &&
+                actor.x == full.x && actor.y == full.y && actor.z == full.z && actor.heading == full.heading;
+        after = actor.id;
+    }
+    WriteChatf("[Probe] page %zu/%zu last %u valid %d", count, total, after, valid ? 1 : 0);
+}
+
+void probe_record_sizes(void*, const char*) {
+    HailstoneSpell prefix{};
+    prefix.size = offsetof(HailstoneSpell, spell_icon);
+    prefix.spell_icon = -1;
+    const bool old = host->get_spell(host->host, 200, &prefix) && prefix.size == offsetof(HailstoneSpell, spell_icon) &&
+                     prefix.spell_icon == -1;
+    struct Future {
+        HailstonePlayer player{};
+        std::uint64_t extra = 123;
+    } future;
+    future.player.size = sizeof(future);
+    const bool larger = host->get_player(host->host, &future.player) && future.player.size == sizeof(future) &&
+                        future.extra == 123;
+    prefix.size = 3;
+    const bool small = !host->get_spell(host->host, 200, &prefix) && prefix.size == 3;
+    WriteChatf("[Probe] old %d larger %d short %d", old ? 1 : 0, larger ? 1 : 0, small ? 1 : 0);
+}
 
 void probe_thread(void*, const char*) {
     int added = -1;
@@ -1619,6 +1673,8 @@ int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValu
 
 HAILSTONE_API void InitializePlugin(void) {
     pulse_count = 0;
+    AddCommand("/probepage", probe_page, nullptr);
+    AddCommand("/proberecords", probe_record_sizes, nullptr);
     AddCommand("/probethread", probe_thread, nullptr);
     AddCommand("/probethrow", probe_throw, nullptr);
     AddCommand("/probechatgroup", probe_chat_group, nullptr);
@@ -1718,6 +1774,8 @@ HAILSTONE_API void InitializePlugin(void) {
 #endif
 }
 HAILSTONE_API void ShutdownPlugin(void) {
+    RemoveCommand("/probepage");
+    RemoveCommand("/proberecords");
     RemoveCommand("/probethread");
     RemoveCommand("/probethrow");
     RemoveCommand("/probechatgroup");
@@ -1770,7 +1828,11 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveTopLevelObject("Probe");
 }
 HAILSTONE_API void OnPulse(void) { ++pulse_count; }
-HAILSTONE_API void OnUpdateImGui(void) { throw std::runtime_error("OnUpdateImGui threw"); }
+HAILSTONE_API void OnUpdateImGui(void) {
+    // Let the test host open a window in its ImGui instance before this callback fails.
+    host->imgui_context(host->host);
+    throw std::runtime_error("OnUpdateImGui threw");
+}
 HAILSTONE_API int OnPacket(int, int, HailstonePacket* packet) {
     received_item_bytes.clear();
     if (packet && packet->data && packet->size && packet->size <= 262144) {

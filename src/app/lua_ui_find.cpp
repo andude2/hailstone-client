@@ -174,6 +174,7 @@ const std::vector<game::UsefulNpc>& rows(UiHost& h, FindCache& c, const FindSnap
     return c.rows;
 }
 
+// rows = hs.FindNpcs([search]) lists eligible NPCs nearest first with id and observation token.
 int FindNpcs(lua_State* L) {
     auto& host = host_up(L);
     FindSnapshot view;
@@ -230,6 +231,7 @@ int FindNpcs(lua_State* L) {
     return 1;
 }
 
+// rows = hs.FindCategories() returns ordered pairs of category key and display label.
 int FindCategories(lua_State* L) {
     lua_createtable(L, game::kNpcCategoryCount, 0);
     for (int i = 0; i < game::kNpcCategoryCount; ++i) {
@@ -245,6 +247,7 @@ int FindCategories(lua_State* L) {
     return 1;
 }
 
+// ok = hs.FindNpcTarget(id [, token]) targets the current eligible NPC. An expired observation fails.
 int FindNpcTarget(lua_State* L) {
     UiHost& h = host_up(L);
     const auto observation = observed_actor(L, h);
@@ -253,6 +256,7 @@ int FindNpcTarget(lua_State* L) {
     return 1;
 }
 
+// ok = hs.FindNpcPath(id [, token]) requests a guide or server path to the NPC.
 int FindNpcPath(lua_State* L) {
     UiHost& h = host_up(L);
     const auto observation = observed_actor(L, h);
@@ -269,6 +273,7 @@ int FindNpcPath(lua_State* L) {
     return 1;
 }
 
+// ok, reason = hs.FindNpcWalk(id [, token]) requests automatic movement to an eligible NPC.
 int FindNpcWalk(lua_State* L) {
     UiHost& h = host_up(L);
     const bool observed = !lua_isnoneornil(L, 2);

@@ -23,6 +23,9 @@
 #include <tuple>
 #include <utility>
 
+#include <imgui.h>
+#include <imgui_internal.h>
+
 #include "platform/shared_library.h"
 #include "platform/websocket.h"
 
@@ -59,6 +62,7 @@
 #include "net/game_connection.h"
 #include "net/social_packets.h"
 #include "plugin/native_nameplates.h"
+#include "plugin/lua_value.h"
 #include "plugin/plugin_tcp.h"
 #include "plugin/ui_bridge.h"
 #include "plugin/web_access.h"
@@ -77,6 +81,13 @@ static_assert(HAILSTONE_CAP_READ == kCapRead && HAILSTONE_CAP_COMMANDS == kCapCo
               HAILSTONE_CAP_EVENTS == kCapEvents && HAILSTONE_CAP_UI == kCapUi && HAILSTONE_CAP_PACKETS == kCapPackets &&
               HAILSTONE_CAP_EXTEND == kCapExtend && HAILSTONE_CAP_LOGIN == kCapLogin && HAILSTONE_CAP_NET == kCapNet &&
               HAILSTONE_CAP_WEB == kCapWeb);
+static_assert(HAILSTONE_STAND_STAND == STANDSTATE_STAND && HAILSTONE_STAND_CASTING == STANDSTATE_CASTING &&
+              HAILSTONE_STAND_BIND == STANDSTATE_BIND && HAILSTONE_STAND_SIT == STANDSTATE_SIT &&
+              HAILSTONE_STAND_DUCK == STANDSTATE_DUCK && HAILSTONE_STAND_FEIGN == STANDSTATE_FEIGN &&
+              HAILSTONE_STAND_DEAD == STANDSTATE_DEAD);
+static_assert(HAILSTONE_ARG_MAX_DEPTH == kMaxValueDepth);
+static_assert(sizeof(void*) != 8 || (sizeof(HailstoneNameplateCommand) == 120 && sizeof(HailstoneNameplateModel) == 64));
+static_assert(sizeof(void*) != 8 || (sizeof(HailstoneArgNode) == 64 && sizeof(HailstoneSpawnPosition) == 40));
 static_assert(offsetof(HailstoneMapSpawn, flags) == 76 && sizeof(HailstoneMapSpawn) == 80);
 static_assert(offsetof(HailstoneMapPolicy, revision)==72 && offsetof(HailstoneMapPolicy, context)==80 &&
               offsetof(HailstoneMapPolicy, npc_find_mode)==88 && sizeof(HailstoneMapPolicy)==96);
@@ -315,6 +326,7 @@ struct Loaded {
     bool in_plugin_script_chat = false;
     void (*update_imgui)() = nullptr;
     std::uint32_t built_abi = 0; // the ABI the plugin reported
+    bool imgui_layout_matches = true; // ABI 4 plugins without the optional export use the documented build
     int (*packet)(int, int, HailstonePacket*) = nullptr;
     const HailstoneHooks* (*hooks_fn)() = nullptr;
 
@@ -345,12 +357,9 @@ struct Loaded {
     bool chat_queue_full = false; // said once that lines were dropped
     std::vector<std::string> threw_at;       // the callbacks that let an exception out (said once each)
 
-    // next_spawn's walk: the zone's spawn ids in order, made again at a walk's start (after_id 0) and whenever the
-    // spawns are not the ones it was made from (WorldState::spawn_set_serial moved, another count, or an id gone),
-    // so a walk is n log n, not n^2.
+    // Both walks share the sorted ids. Never cache a position, name or other live spawn data here.
     std::vector<std::uint32_t> spawn_ids;
-    const void* spawn_ids_of = nullptr; // the spawn map they came from
-    std::uint64_t spawn_ids_serial = 0;
+    std::uint64_t spawn_ids_context = 0, spawn_ids_serial = 0, spawn_generation = 0;
 
     // The packet OnPacket is looking at (resize_packet's target).
     net::AppPacket* current_packet = nullptr;
@@ -392,7 +401,7 @@ struct Loaded {
     static Loaded& of(void* h) { return *static_cast<Loaded*>(h); }
     bool can(std::uint32_t cap) const { return (caps & cap) == cap; }
     // Dear ImGui's 1.92 changed the context a plugin shares with the client: ABI 4 is the first built for it.
-    bool imgui_compatible() const { return built_abi >= 4; }
+    bool imgui_compatible() const { return built_abi >= 4 && imgui_layout_matches; }
     void denied(const char* what, std::uint32_t cap) const {
         host->say(std::format("[Plugin] {}: {} needs the server's '{}' permission", name, what, caps_text(cap)));
     }
@@ -1217,12 +1226,13 @@ int h_nameplate_register(void* h, HailstoneNameplateFn fn, void* userdata) {
     auto* registry = l.host->env.nameplates;
     if (!registry || !fn || l.nameplate_owner || l.nameplate_frame || !nameplates_allowed(l)) return 0;
     l.nameplate_owner = registry->add("plugin:" + l.name,
-        [&l, registry, fn, userdata](const game::NameplateCanvasFrame& frame)
+        // One buffer per registration. Only capacity survives the callback, never borrowed strings.
+        [&l, registry, fn, userdata, storage = NativeNameplateFrame::Candidates{}](const game::NameplateCanvasFrame& frame) mutable
             -> std::optional<std::vector<game::NameplateCanvasModel>> {
             if (l.busy) return std::nullopt;
             auto result = guarded(l, "a nameplate canvas", [&]()
                 -> std::optional<std::vector<game::NameplateCanvasModel>> {
-                NativeNameplateFrame lease(*registry, frame);
+                NativeNameplateFrame lease(*registry, frame, &storage);
                 struct LeaseSlot {
                     NativeNameplateFrame*& slot;
                     ~LeaseSlot() { slot = nullptr; }
@@ -1433,6 +1443,36 @@ int h_arg_field(void*, const HailstoneArgs* a, std::size_t index, const char* ke
     if (!a || !a->values || !key || index >= a->values->size()) return 0;
     const UiValue* f = (*a->values)[index].field(key);
     return f ? value_out(*f, out) : 0;
+}
+
+int h_arg_node(void*, const HailstoneArgs* a, std::size_t index, const std::size_t* path, std::size_t depth,
+               HailstoneArgNode* out) {
+    if (!out || !a || !a->values || index >= a->values->size() || depth > kMaxValueDepth || (depth && !path))
+        return 0;
+    const auto* v = &(*a->values)[index];
+    const std::string* key = nullptr;
+    for (std::size_t i = 0; i < depth; ++i) {
+        const auto child = path[i];
+        if (v->kind == UiValue::Kind::Array && child < v->items.size()) {
+            key = nullptr;
+            v = &v->items[child];
+        } else if (v->kind == UiValue::Kind::Table && child < v->fields.size()) {
+            key = &v->fields[child].key;
+            v = &v->fields[child].value;
+        } else return 0;
+    }
+    *out = {};
+    value_out(*v, &out->value);
+    if (key) {
+        out->key = key->c_str();
+        out->key_size = key->size();
+    }
+    if (v->kind == UiValue::Kind::Array) {
+        out->value.kind = HAILSTONE_ARG_ARRAY;
+        out->count = v->items.size();
+    } else if (v->kind == UiValue::Kind::Table) out->count = v->fields.size();
+    else if (v->kind == UiValue::Kind::String) out->string_size = v->s.size();
+    return 1;
 }
 
 // Where the result's next value goes: the root, the open array's next item, or the open table's field under the
@@ -2027,29 +2067,62 @@ int h_raid_action(void* h, const char* name, std::uint32_t action, std::int32_t 
     return 1;
 }
 
+void refresh_spawn_ids(Loaded& l, const net::GameConnection& c) {
+    const auto& world = c.world();
+    const auto context = c.interaction_context();
+    if (l.spawn_generation && l.spawn_ids_context == context && l.spawn_ids_serial == world.spawn_set_serial &&
+        l.spawn_ids.size() == world.spawns.size()) return;
+    l.spawn_ids.clear();
+    l.spawn_ids.reserve(world.spawns.size());
+    for (const auto& [id, s] : world.spawns) l.spawn_ids.push_back(id);
+    std::sort(l.spawn_ids.begin(), l.spawn_ids.end());
+    l.spawn_ids_context = context;
+    l.spawn_ids_serial = world.spawn_set_serial;
+    l.spawn_generation = core::next_process_identity();
+}
+
+std::uint64_t h_get_spawn_page(void* h, std::uint64_t generation, std::uint32_t after_id, HailstoneSpawnPosition* rows,
+                               std::size_t stride, std::size_t capacity, std::size_t* count, std::size_t* total) {
+    if (!count || !total) return 0;
+    *count = *total = 0;
+    if (!rows || !capacity || capacity > HAILSTONE_SPAWN_PAGE_MAX || stride < sizeof(*rows) ||
+        stride > SIZE_MAX / capacity) return 0;
+    Loaded& l = Loaded::of(h);
+    const auto* c = readable(l, "get_spawn_page");
+    if (!c) return 0;
+    refresh_spawn_ids(l, *c);
+    if (generation && generation != l.spawn_generation) return 0;
+    const auto& spawns = c->world().spawns;
+    const auto begin = std::upper_bound(l.spawn_ids.begin(), l.spawn_ids.end(), after_id);
+    const auto n = std::min(capacity, static_cast<std::size_t>(l.spawn_ids.end() - begin));
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto it = spawns.find(begin[static_cast<std::ptrdiff_t>(i)]);
+        if (it == spawns.end()) {
+            l.spawn_generation = 0;
+            return 0;
+        }
+        const auto& s = it->second;
+        const HailstoneSpawnPosition row{s.incarnation, s.id, s.is_npc ? 1 : 0, s.is_corpse ? 1 : 0,
+                                         s.position.x, s.position.y, s.position.z, s.heading};
+        std::memcpy(reinterpret_cast<unsigned char*>(rows) + i * stride, &row, sizeof(row));
+    }
+    *count = n;
+    *total = l.spawn_ids.size() - (!l.spawn_ids.empty() && !l.spawn_ids.front() ? 1u : 0u);
+    return l.spawn_generation;
+}
+
 int h_next_spawn(void* h, std::uint32_t after_id, HailstoneSpawn* out) {
     Loaded& l = Loaded::of(h);
     const net::GameConnection* c = readable(l, "next_spawn");
     if (!c) return 0;
     const auto& spawns = c->world().spawns;
-    auto rebuild = [&] {
-        l.spawn_ids.clear();
-        l.spawn_ids.reserve(spawns.size());
-        for (const auto& [id, s] : spawns) l.spawn_ids.push_back(id);
-        std::sort(l.spawn_ids.begin(), l.spawn_ids.end());
-        l.spawn_ids_of = &spawns;
-        l.spawn_ids_serial = c->world().spawn_set_serial;
-    };
-    // A walk that starts at 0, or any spawn added or gone since (a resumed walk, from a saved id, sees them too).
-    if (after_id == 0 || l.spawn_ids_of != &spawns || l.spawn_ids.size() != spawns.size() ||
-        l.spawn_ids_serial != c->world().spawn_set_serial)
-        rebuild();
     for (int pass = 0; pass < 2; ++pass) {
+        refresh_spawn_ids(l, *c);
         auto it = std::upper_bound(l.spawn_ids.begin(), l.spawn_ids.end(), after_id);
         if (it == l.spawn_ids.end()) return 0;
         auto s = spawns.find(*it);
         if (s != spawns.end()) return give(out, spawn_struct(*c, s->second));
-        rebuild(); // one gone since: made again from the spawns there are
+        l.spawn_generation = 0; // one gone since: rebuild on the next pass
     }
     return 0;
 }
@@ -4295,20 +4368,20 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     }
     if (got == 5) {
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 6 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 10 SDK", name));
     }
     if (got == 6) {
         // The merged table puts upstream's register_class ahead of the ABI 6 calls, so every ABI 6 offset
         // after request_ui_refresh moved by one slot; an old ABI 6 plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 9 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 10 SDK", name));
     }
     if (got == 7) {
         // The merged table puts upstream's hosted_addon_status and hosted_addon_running ahead of the
         // headless calls, so every ABI 7 offset after register_class moved by two slots; an old ABI 7
         // plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 9 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 10 SDK", name));
     }
     if (got == 8) {
         // The merged table puts upstream's WebSocket calls (ws_open through ws_error) and
@@ -4316,13 +4389,27 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         // hosted_addon_running moved by seven slots; an old ABI 8 plugin would call the wrong
         // host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 8; rebuild it with the ABI 9 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 8; rebuild it with the ABI 10 SDK", name));
+    }
+    if (got == 9) {
+        // The merged table puts upstream's arg_node and get_spawn_page ahead of the headless calls,
+        // so every ABI 9 offset after add_option_in_section moved by two slots; an old ABI 9 plugin
+        // would call the wrong host functions.
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 9; rebuild it with the ABI 10 SDK", name));
     }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
         return refuse(std::format("{} was built for plugin ABI {}, this client has {}", name, got, HAILSTONE_PLUGIN_ABI));
     }
     p.built_abi = got;
+    using CheckImGui = int (*)(std::uint32_t, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t);
+    if (auto check = symbol<CheckImGui>(p.lib, "hailstone_plugin_imgui_compatible")) {
+        p.imgui_layout_matches = guarded(p, "hailstone_plugin_imgui_compatible", [&] {
+            return check(IMGUI_VERSION_NUM, sizeof(ImGuiIO), sizeof(ImGuiStyle), sizeof(ImDrawVert), sizeof(ImDrawIdx),
+                         sizeof(ImWchar)) != 0;
+        });
+    }
     p.initialize = symbol<void (*)()>(p.lib, "InitializePlugin");
     p.shutdown = symbol<void (*)()>(p.lib, "ShutdownPlugin");
     p.pulse = symbol<void (*)()>(p.lib, "OnPulse");
@@ -4337,8 +4424,8 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.plugin_script_chat = symbol<int (*)(const char*, std::uint32_t)>(p.lib, "OnIncomingPluginScriptChat");
     p.update_imgui = symbol<void (*)()>(p.lib, "OnUpdateImGui");
     if (p.update_imgui && !p.imgui_compatible())
-        log::warn("plugin {}: built for plugin ABI {}, before Dear ImGui 1.92 (ABI 4); its OnUpdateImGui is not called",
-                  name, got);
+        log::warn("plugin {}: incompatible Dear ImGui layout (plugin ABI {}, host ImGui {}), skipping OnUpdateImGui",
+                  name, got, IMGUI_VERSION);
     p.packet = symbol<int (*)(int, int, HailstonePacket*)>(p.lib, "OnPacket");
     p.hooks_fn = sdk_symbol<const HailstoneHooks* (*)()>(p.lib, "hooks");
 
@@ -4488,8 +4575,10 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.hosted_addon_status = main_only_or<h_hosted_addon_status, -1>; // off the thread "bad call", not "by hand"
     p.table.hosted_addon_running = main_only<h_hosted_addon_running>;
     p.table.add_option_in_section = main_only<h_add_option_in_section>;
+    p.table.arg_node = main_only<h_arg_node>;
+    p.table.get_spawn_page = main_only<h_get_spawn_page>;
     // This branch's own calls (added in ABI 6), appended after upstream's table so its layout never
-    // moves; upstream's WebSocket and add_option_in_section calls ahead of them moved their offsets in ABI 9.
+    // moves; upstream's arg_node and get_spawn_page ahead of them moved their offsets in ABI 10.
     p.table.get_loot_data_bulk = main_only<h_get_loot_data_bulk>;
     p.table.loot_corpse = main_only<h_loot_corpse>;
     p.table.loot_item = main_only<h_loot_item>;
@@ -4935,7 +5024,17 @@ void NativePlugins::imgui() {
         if (!l.imgui_section)
             l.imgui_section = core::frame_sections::named(core::frame_sections::kPluginPrefix, l.name, "imgui");
         core::frame_sections::Timed timed(l.imgui_section);
+        auto* context = ImGui::GetCurrentContext();
+        const bool in_frame = context && context->WithinFrameScope;
+        ImGuiErrorRecoveryState state;
+        if (in_frame) ImGui::ErrorRecoveryStoreState(&state);
         guarded(l, "OnUpdateImGui", [&] { l.update_imgui(); });
+        if (in_frame) {
+            ImGui::SetCurrentContext(context);
+            ImGui::ErrorRecoveryTryToRecoverState(&state);
+            context->NextWindowData.ClearFlags();
+            context->NextItemData.ClearFlags();
+        }
     }
 }
 

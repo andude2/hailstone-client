@@ -197,7 +197,7 @@ void ClientApp::start_box_set() {
     // an earlier run's status files and commands are not this launch's
     for (const auto& w : box_launcher_.windows()) {
         remove_box_status(box_dir_, w.entry.username);
-        (void)take_box_command(box_dir_, w.entry.username);
+        clear_box_commands(box_dir_, w.entry.username);
     }
     login_view_.box_launching = true;
     b.status = {};
@@ -284,7 +284,7 @@ void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
     }
     if (!status_dir.empty()) {
         remove_box_status(status_dir, e.username);
-        (void)take_box_command(status_dir, e.username);
+        clear_box_commands(status_dir, e.username);
     }
     box_launch_watch_.clear();
     std::string error;
@@ -764,7 +764,7 @@ void ClientApp::start_box_entries_headless(int row_index) {
                 const std::filesystem::path sdir = box_window_status_dir(*box_launcher_.mutable_window(wi), box_dir_);
                 if (!sdir.empty()) {
                     remove_box_status(sdir, e.username);
-                    (void)take_box_command(sdir, e.username);
+                    clear_box_commands(sdir, e.username);
                 }
                 break;
             }

@@ -199,14 +199,6 @@ void undo_journal(const fs::path& data_dir) {
     }
 }
 
-bool holds_a_file(const fs::path& folder) {
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator();
-         it.increment(ec))
-        if (!it->is_directory(ec)) return true;
-    return false;
-}
-
 bool journal_done(const fs::path& data_dir) {
     auto text = read_text_file(addons_dir(data_dir) / "journal.txt");
     return text && (text->ends_with("done\n") || text->ends_with("done\r\n"));
@@ -226,6 +218,21 @@ void remove_empty_dirs(const fs::path& root, bool self) {
     for (const auto& d : dirs)
         if (fs::is_empty(d, ec)) fs::remove(d, ec);
     if (self && fs::is_empty(root, ec)) fs::remove(root, ec);
+}
+
+// Older installs could leave the player's only copy here even after marking the journal done.
+// Treat an unreadable directory as occupied, and never reuse it if moving it aside failed.
+bool preserve_previous(const fs::path& dir) {
+    const fs::path previous = dir / "previous";
+    std::error_code ec;
+    remove_empty_dirs(previous, true);
+    if (!fs::exists(previous, ec)) return !ec;
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const fs::path kept = dir / ("kept-" + std::to_string(stamp));
+    fs::rename(previous, kept, ec);
+    if (ec) log::warn("Add-ons: cannot move addons/previous/ aside: {}", ec.message());
+    else log::warn("Add-ons: files left in addons/previous/ are kept in {}", path_utf8(kept));
+    return !ec;
 }
 
 // Removes `dir` while it is empty, then its parent the same way, up to `stop` (which stays).
@@ -310,6 +317,7 @@ std::string_view kind_folder(AddonKind kind) {
            : kind == AddonKind::Tool     ? "tools"
            : kind == AddonKind::Upscaler ? "upscalers"
            : kind == AddonKind::Hosted   ? "plugins" // and the host's folder: hosted_folder_text
+           : kind == AddonKind::Animation ? "animations"
                                          : "ui-addons";
 }
 
@@ -344,6 +352,7 @@ std::string_view addon_kind_word(AddonKind kind) {
            : kind == AddonKind::Tool     ? "tool"
            : kind == AddonKind::Upscaler ? "upscaler"
            : kind == AddonKind::Hosted   ? "hosted"
+           : kind == AddonKind::Animation ? "animation"
                                          : "ui";
 }
 
@@ -377,6 +386,7 @@ std::optional<AddonKind> kind_of_word(std::string_view w) {
     if (w == "upscaler") return AddonKind::Upscaler;
     if (w == "ui") return AddonKind::Ui;
     if (w == "hosted") return AddonKind::Hosted;
+    if (w == "animation") return AddonKind::Animation;
     return std::nullopt;
 }
 
@@ -439,6 +449,9 @@ ParsedRegistry parse_registry(const fs::path& file) {
         else if (what == "key") {
             a.key = hex_decode<32>(rest);
             bad = bad || !a.key;
+        } else if (what == "pack_key") {
+            a.pack_key = parse_pack_key(rest);
+            bad = bad || !a.pack_key || a.kind != AddonKind::Animation;
         } else if (what == "kept_removal") a.kept_removal = parse_sha256(rest);
         else if (what == "autoupdate") a.auto_update = rest == "1";
         else if (what == "autoload" || what == "enabled") {
@@ -549,6 +562,13 @@ std::vector<InstalledAddon> read_installed_addons(const fs::path& data_dir) {
     return read_addon_registry(data_dir).addons;
 }
 
+std::vector<std::pair<fs::path, PackKey>> installed_animation_pack_keys(const fs::path& data_dir) {
+    std::vector<std::pair<fs::path, PackKey>> out;
+    for (const auto& a : read_installed_addons(data_dir))
+        if (a.kind == AddonKind::Animation && a.pack_key) out.emplace_back(addon_folder(data_dir, a), *a.pack_key);
+    return out;
+}
+
 std::vector<mq::ManagedScript> managed_addon_scripts(const fs::path& data_dir) {
     std::vector<mq::ManagedScript> out;
     for (const auto& addon : read_installed_addons(data_dir)) {
@@ -625,6 +645,7 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
             text += std::string(d.required ? "requires " : "wants ") + addon_dependency_text(d) + "\n";
         for (const auto& h : a.hosts) text += "hosts " + addon_host_slot_text(h) + "\n";
         if (a.kind == AddonKind::Hosted) text += "host " + a.host + "\nslot " + a.slot + "\n";
+        if (a.pack_key) text += "pack_key " + pack_key_hex(*a.pack_key) + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;
@@ -783,7 +804,8 @@ std::string taken_on_disk(const fs::path& data_dir, AddonKind kind, std::string_
     }
     // Nothing but add-ons is put in tools/ or upscalers/ (but the example provider a build from source puts there):
     // any folder or file of the name is in the way.
-    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler)
+    // animations/ holds the player's own packs too: a folder of the name is one of them.
+    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Animation)
         return fs::exists(folder, ec) ? where + std::string(name) + " is there already" : std::string();
     // A plugin's folder that holds no library is only the settings a plugin left beside it (host->config_dir), as
     // after an update took out a plugin an older release shipped: the install keeps them, as an update does.
@@ -820,7 +842,9 @@ std::string addon_name_taken(const fs::path& data_dir, const std::vector<Install
     // A hosted add-on's folder is its host's: hosted_addon_problem looks there.
     if (kind == AddonKind::Hosted) return {};
     if (std::string why = taken_on_disk(data_dir, kind, name); !why.empty()) return why;
-    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui) return {};
+    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui ||
+        kind == AddonKind::Animation)
+        return {};
     // Nor a script and a compiled plugin of one name: their windows are told apart by kind
     // (plugin::UiBridge::owner_tag), but the player would not tell them apart.
     const AddonKind other = kind == AddonKind::Script ? AddonKind::Plugin : AddonKind::Script;
@@ -894,7 +918,8 @@ bool addon_owns_folder(const fs::path& data_dir, std::string_view folder) {
         if (iequal(folder_text(a), folder)) return true;
     // One whose record does not read is still taken for an add-on's: the updater leaves it alone.
     for (const auto& u : reg.unreadable)
-        for (AddonKind k : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler, AddonKind::Ui})
+        for (AddonKind k : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler, AddonKind::Ui,
+                            AddonKind::Animation})
             if ((!u.kind || *u.kind == k) && iequal(std::string(kind_folder(k)) + "/" + u.name, folder)) return true;
     return false;
 }
@@ -1180,6 +1205,41 @@ std::optional<std::vector<AddonFile>> unpack_ui(const fs::path& data_dir, const 
     return write_unpacked(data_dir, m.name, zip, files, {}, error);
 }
 
+// An animation pack's package (docs/addons.md "Animation packs"): at its top, each model's clips (<CODE>.glb, or
+// sealed <CODE>.hsglb) and manifest (<CODE>.ini), the pack's pack.ini, and its notices; nothing else, and no folders.
+// Sealed files need the manifest's pack_key, which goes in installed.txt, never in the package.
+std::optional<std::vector<AddonFile>> unpack_animation(const fs::path& data_dir, const AddonManifest& m, ZipReader& zip,
+                                                       std::string* error) {
+    auto fail = [&](std::string why) -> std::optional<std::vector<AddonFile>> {
+        if (error) *error = std::move(why);
+        return std::nullopt;
+    };
+    std::vector<const ZipEntry*> files;
+    std::map<std::string, std::string> seen;
+    std::uint64_t total = 0;
+    bool clips = false, sealed = false;
+    for (const auto& e : zip.entries()) {
+        if (e.is_directory()) continue;
+        if (files.size() >= kMaxFiles) return fail("the package holds too many files");
+        total += e.size;
+        if (total > kAddonMaxAnimationBytes) return fail("the package is too large");
+        if (!net::is_safe_file_path_shape(e.name) || e.name.find('/') != std::string::npos)
+            return fail(e.name + ": an animation pack's files go at the top of its package");
+        if (!seen.emplace(lower(e.name), e.name).second) return fail(e.name + " is in the package twice");
+        const std::string ext = extension_of(e.name);
+        const bool notice = e.name == "LICENSE" || e.name == "NOTICE" || e.name == "NOTICE.md" ||
+                            e.name == "README.md" || e.name == "LICENSE.md";
+        if (!notice && !valid_animation_filename(e.name))
+            return fail(e.name + ": expected an uppercase model code and .glb, .hsglb or .ini, pack.ini or a notice");
+        if (ext == ".glb") clips = true;
+        else if (ext == kSealedPackExtension) clips = sealed = true;
+        files.push_back(&e);
+    }
+    if (!clips) return fail("the package holds no clips (<CODE>.glb or <CODE>.hsglb)");
+    if (sealed && !m.pack_key) return fail("the package has sealed clips (.hsglb), and its manifest no pack_key");
+    return write_unpacked(data_dir, m.name, zip, files, {}, error);
+}
+
 // Why the library `name`, of header `h`, may not go in a folder that takes `managed` and/or `native` code ("" it may):
 // a hosted add-on's slot, a plugin's bundled folder. `where` names the folder ("hsmono's apps"). Native code comes only
 // in a package for one platform, and only for that platform.
@@ -1267,6 +1327,7 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     if (m.kind == AddonKind::Tool) return unpack_tool(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Upscaler) return unpack_upscaler(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Ui) return unpack_ui(data_dir, m, zip, error);
+    if (m.kind == AddonKind::Animation) return unpack_animation(data_dir, m, zip, error);
     if (m.kind == AddonKind::Hosted) return unpack_hosted(data_dir, m, zip, platform, error, staged);
     const bool script = m.kind == AddonKind::Script;
     const std::string top = std::string(script ? "scripts/" : "plugins/") + m.name + "/";
@@ -1358,32 +1419,6 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     return write_unpacked(data_dir, m.name, zip, files, runnable, error);
 }
 
-namespace {
-// Moves the player's files an install replaced out of previous/<name>/ into kept-<time>/<name>/, never removed by the
-// client. One that cannot be moved leaves all of previous/<name>/ renamed aside instead, so nothing of theirs is lost.
-bool keep_players_files(const fs::path& dir, const fs::path& prev, const std::string& name,
-                        const std::vector<std::string>& paths) {
-    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-    const fs::path kept = dir / ("kept-" + std::to_string(stamp)) / rel(name);
-    std::error_code ec;
-    for (const auto& p : paths) {
-        fs::create_directories((kept / rel(p)).parent_path(), ec);
-        if (!ec) fs::rename(prev / rel(p), kept / rel(p), ec);
-        if (ec) {
-            const fs::path all = dir / ("kept-" + std::to_string(stamp) + "-previous");
-            std::error_code ec2;
-            fs::rename(prev, all, ec2);
-            log::warn("Add-ons: {}: cannot keep {} aside ({}); previous/{} is kept as {}{}", name, p, ec.message(),
-                      name, path_utf8(all), ec2 ? " (failed: " + ec2.message() + ")" : std::string());
-            return !ec2;
-        }
-    }
-    log::warn("Add-ons: {} replaced {} file(s) it had not put there; they are kept in {}", name, paths.size(),
-              path_utf8(kept));
-    return true;
-}
-} // namespace
-
 bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::string* error) {
     const fs::path dir = addons_dir(data_dir);
     const fs::path src = dir / "new" / rel(addon.name);
@@ -1430,8 +1465,11 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
             if (error) *error = "the unpacked package is gone: download it again";
             return false;
         }
-    remove_quietly(prev);
     fs::create_directories(dir, ec);
+    if (!preserve_previous(dir)) {
+        if (error) *error = "cannot preserve a previous add-on backup";
+        return false;
+    }
     Journal journal(data_dir);
     if (!journal.ok()) {
         if (error) *error = "cannot write the add-ons' journal";
@@ -1441,7 +1479,7 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
         journal.close();
         undo_journal(data_dir);
         remove_quietly(dir / "journal.txt");
-        remove_quietly(prev);
+        preserve_previous(dir);
         log::warn("Add-ons: {} not installed: {}", addon.name, why);
         if (error) *error = why;
         return false;
@@ -1459,20 +1497,20 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     // the old files out, then the new ones in, whose places the first batch empties.
     std::vector<std::string> moved_out;
     std::vector<std::pair<fs::path, fs::path>> batch;
+    // Journal the player's files straight to their permanent backup. Undo can still restore them,
+    // and no interruption after the commit can strand them in the disposable previous/ folder.
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const fs::path kept = dir / ("kept-" + std::to_string(stamp)) / rel(addon.name);
+    std::size_t theirs = 0;
     for (const auto& p : out) {
         if (!fs::exists(target / rel(p), ec) || fs::is_directory(target / rel(p), ec)) continue;
-        batch.emplace_back(target / rel(p), prev / rel(p));
+        const bool shipped = old && std::any_of(old->files.begin(), old->files.end(),
+                                                [&](const AddonFile& f) { return f.path == p; });
+        if (!shipped) ++theirs;
+        batch.emplace_back(target / rel(p), (shipped ? prev : kept) / rel(p));
         moved_out.push_back(p);
     }
     if (!journal.moves(batch, &why)) return undo(why);
-    // A file moved out that the earlier version did not ship (a first install's, or a name only this version ships)
-    // is the player's own: a hand install's settings, say. It is kept aside once installed, not removed with prev.
-    std::vector<std::string> theirs;
-    for (const auto& p : moved_out) {
-        const bool shipped = old && std::any_of(old->files.begin(), old->files.end(),
-                                                [&](const AddonFile& f) { return f.path == p; });
-        if (!shipped) theirs.push_back(p);
-    }
     // Only the folders in a new file's way: any other empty folder (one a script made for its saves, or the
     // player's) is not this install's to take.
     for (const auto& f : addon.files)
@@ -1504,8 +1542,10 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     journal.close();
     remove_quietly(dir / "journal.txt");
     remove_quietly(dir / "installed.prev.txt");
-    // previous/ is left as it is when the player's files could not be moved out of it nor it renamed (the log says).
-    if (theirs.empty() || keep_players_files(dir, prev, addon.name, theirs)) remove_quietly(prev);
+    if (theirs != 0)
+        log::warn("Add-ons: {} replaced {} file(s) it had not put there; they are kept in {}", addon.name, theirs,
+                  path_utf8(kept));
+    remove_quietly(prev);
     remove_quietly(src);
     // The earlier version's folders its files left empty, and only those.
     for (const auto& p : moved_out) remove_empty_parents((target / rel(p)).parent_path(), target);
@@ -1539,7 +1579,10 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
         }
     const fs::path prev = dir / "previous" / rel(addon.name);
     const fs::path target = addon_folder(data_dir, addon);
-    remove_quietly(prev);
+    if (!preserve_previous(dir)) {
+        if (error) *error = "cannot preserve a previous add-on backup";
+        return false;
+    }
     Journal journal(data_dir);
     if (!journal.ok()) {
         if (error) *error = "cannot write the add-ons' journal";
@@ -1561,7 +1604,7 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
         journal.close();
         undo_journal(data_dir);
         remove_quietly(dir / "journal.txt");
-        remove_quietly(prev);
+        preserve_previous(dir);
         if (error) *error = why;
         return false;
     }
@@ -1680,32 +1723,15 @@ void addons_at_start(const fs::path& data_dir) {
                   "install left is looked at another start");
         return;
     }
-    bool keep_previous = false;
     if (fs::exists(dir / "journal.txt", ec)) {
         if (!journal_done(data_dir)) {
             log::warn("Add-ons: an install was cut off; it is undone");
             undo_journal(data_dir);
-            // Each file the undo knew of went back: one still in previous/ is a copy the journal does not name (a
-            // damaged journal, a move back that failed), maybe the only one of a replaced file. It is kept aside.
-            keep_previous = holds_a_file(dir / "previous");
         }
         remove_quietly(dir / "journal.txt");
     }
     remove_quietly(dir / "installed.prev.txt");
-    if (keep_previous) {
-        const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-        const fs::path kept = dir / ("kept-" + std::to_string(stamp));
-        fs::rename(dir / "previous", kept, ec);
-        if (ec)
-            log::warn("Add-ons: addons/previous/ still holds files the journal does not name, and cannot be moved "
-                      "aside: {}; it stays",
-                      ec.message());
-        else
-            log::warn("Add-ons: addons/previous/ still held files the journal does not name; they are kept in {}",
-                      kept.string());
-    } else {
-        remove_quietly(dir / "previous");
-    }
+    preserve_previous(dir);
     remove_quietly(dir / "new");
     const AddonRegistry reg = read_addon_registry(data_dir);
     if (reg.problem.empty()) {

@@ -28,13 +28,14 @@ std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkCon
 
 void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<const assets::PointLight> lights,
                          const glm::vec3& camera, const ActorRenderer* actors, SceneLighting& lighting,
-                         const ObjectRenderer* objects) {
+                         const ObjectRenderer* objects, std::optional<std::uint64_t> texture_ms) {
     for (std::uint32_t i = 0; i < shadows.slot_count(); ++i) {
         const PointShadows::Slot& s = shadows.slots()[i];
         bool live = false;
         if (s.built && (actors || objects)) {
             const auto& l = lights[static_cast<std::size_t>(s.light)];
-            live = (actors && actors->any_in_reach(l.position, l.radius)) ||
+            const auto occluder = texture_ms ? shadows.occluder(i, *texture_ms) : std::span<const float>{};
+            live = (actors && actors->any_in_reach(l.position, l.radius, occluder)) ||
                    (objects && objects->any_in_reach(l.position, l.radius));
         }
         shadows.set_live(i, live);
@@ -45,6 +46,10 @@ void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<c
 void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& shadows,
                         std::span<const assets::PointLight> lights, std::span<const std::uint32_t> builds,
                         ZoneRenderer& zone, ActorRenderer* actors, ObjectRenderer* objects) {
+    // The cache read back in an earlier frame, now done: its slot's occluder, unless that cache was redrawn since.
+    if (auto read = vk.take_point_shadow_read())
+        shadows.set_occluder(read->tag, point_shadow_occluder(read->texels, vk.point_shadow_size(),
+                                                              vk.shadow_format() == VK_FORMAT_D16_UNORM));
     ZoneRenderer::PointReach reach; // a light's chunks in reach, found once for its six faces
     auto build = [&](std::uint32_t slot) {
         const auto& s = shadows.slots()[slot];
@@ -62,6 +67,9 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
     };
     for (std::uint32_t slot : builds) build(slot);
     if (auto slot = shadows.cutout_refresh(zone.shadow_texture_ms(), builds.size())) build(*slot);
+    // A whole number of occluder cells a face, or the read would make none and be asked for again each frame.
+    if (vk.point_shadow_size() % kPointShadowOccluderCells == 0)
+        if (auto slot = shadows.unread_slot()) vk.read_point_shadow(frame, *slot, shadows.slots()[*slot].build);
     // The lights that move (PointShadows::set_dynamic): their whole cube each frame, the zone, the placed objects and
     // the characters but the ones they sit inside.
     for (std::uint32_t k = 0; k < shadows.dynamic_slots().size(); ++k) {
@@ -83,11 +91,13 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
         if (!s.live) continue;
         const auto& l = lights[static_cast<std::size_t>(s.light)];
         const std::uint32_t live = shadows.cube_of(slot);
+        // The cache as it is now: a slot redrawn above has none yet.
+        const auto occluder = shadows.occluder(slot, zone.shadow_texture_ms());
         vk.copy_point_shadow(frame, slot, live);
         for (std::uint32_t face = 0; face < kPointShadowFaces; ++face) {
             vk.begin_point_shadow(frame, live, face, false);
             zone.draw_point_shadow(frame, l.position, l.radius, s.moving, face);
-            if (actors) actors->draw_point_shadow(frame, l.position, l.radius, face);
+            if (actors) actors->draw_point_shadow(frame, l.position, l.radius, face, 0, false, occluder);
             if (objects) objects->draw_point_shadow(frame, l.position, l.radius, face);
             vk.end_point_shadow(frame);
         }

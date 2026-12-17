@@ -208,6 +208,16 @@ TEST_CASE("depth pre-pass: drawn when switched on, its pipelines built, in the m
     CHECK_FALSE(ZoneRenderer::prepass_draws(true, true, false));  // the classic lighting has nothing to save
 }
 
+// Over the pre-pass the zone's colour pass writes no depth, so it may follow the opaque objects and characters; not
+// where WLD details blend over the background, which write no depth either.
+TEST_CASE("depth pre-pass: the zone is coloured after the opaque objects only over the pre-pass") {
+    using render::ZoneRenderer;
+    CHECK(ZoneRenderer::colour_after_opaque(true, false));
+    CHECK_FALSE(ZoneRenderer::colour_after_opaque(false, false)); // no pre-pass: the zone writes its own depth
+    CHECK_FALSE(ZoneRenderer::colour_after_opaque(true, true));   // details over the background
+    CHECK_FALSE(ZoneRenderer::colour_after_opaque(false, true));
+}
+
 TEST_CASE("depth pre-pass: both UI packs' Options windows offer the switch") {
     for (const char* pack : {"modern", "gamepad"}) {
         std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
