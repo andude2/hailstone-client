@@ -495,6 +495,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Remote swimmers between updates.** A swimming player is stepped with the water's acceleration and friction (it ran on about 8.5 times too fast with the ground's), an NPC with the ground's, as GetEnvCoefficients does for another spawn (docs/mechanics.md "Stopping").
 - [ ] **Floating spawns (fly mode 4).** Trace what the physics manager's floor query (+0x14) answers in GetEnvCoefficients' mode-4 path, and draw another floating spawn at that height (docs/unknowns.md).
 - [ ] **Other players' carried lights after an equipment change.** Stock EQEmu sends nothing for them (docs/unknowns.md); trace how the original updates a remote player's light.
+- [x] **Hovering Drixies.** Mouse picking and culling reach the animated body, and the name sits above its standing pose.
 - [x] **Name plates: occlusion, draw order and fading.**
   - Same-frame per-pixel occlusion against the scene's depth: a hidden name is dropped, no ghost.
   - Nearer over farther with overlap fading: 10 %-20 % coverage to 10 % alpha, tau 0.3 s; the Fade Overlapping Names option.
@@ -664,6 +665,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
 - [x] **Box sets started from the world** (both packs): BoxLaunchWnd lists the server's sets, ticks for this run only, characters already online greyed out, and Start adds the ticked ones to this window's launch (`hs.BoxSets`, `BoxLauncher::add`). The window that started a set writes its own status file while it plays in it. Unit, Lua bridge and UI pack tests. Open: not built or run yet; not tried live (a solo login starting a set, a box window starting the rest, the grid in game).
+- [ ] **Headless boxes with one display** (docs/research/headless-boxes.md): box processes with no window, GPU or render assets stream their packets to one display client, which keeps a read-only copy of each box's state, attaches to any of them and sends the box commands. Design only; nothing built.
 - [ ] A lock between Hailstone windows the client did not start (two copies opened by hand): each still has its own updater and add-on manager on the same `download/` and `addons/` files.
 - [ ] A release job in CI (packages, manifest, signature, upload).
 - [x] **Crash reports of release builds name functions:** release and nightly builds keep their debug information aside (`HAILSTONE_SEPARATE_SYMBOLS`, `release-symbols/<version>/<platform>/`), Linux reports carry the build ID, and `tools/symbolize_crash.py` names their frames (docs/hardening.md "Crash reports from release builds").
@@ -679,6 +681,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **A feed that went back:** a signed manifest older than the newest one the feed showed before (`update/feed-seen.txt`) is reported, not called up to date (tests/updater_test.cpp). A feed frozen on one manifest is not detected, by choice: no re-signing schedule (docs/updater.md "A feed that went back").
 
 ### Add-ons (docs/addons.md)
+- [x] UCS messaging between players for Lua scripts and compiled add-ons, with per-add-on channel choices, quiet automatic membership, topic filtering and bounded sends. Covered by the in-process UCS peer without a server configuration file.
 - [x] The manifest and GitHub link parsers, the library header reader; `tools/make_addon.py`, and `hailstone_sign` for add-on manifests.
 - [x] **Install and uninstall from a GitHub link on the login screen**, scripts and plugins: content rules, the Lua and library checks, `addons/installed.txt`, a journaled install undone when cut off. The server's own listed and not removable. The Modern pack's card, the Gamepad pack's page and the client's own window.
 - [x] **The add-on store:** every add-on of the signed add-on index with its manifest (held to the index's name and key), Install through its card; the Modern pack's add-ons card beside the characters card.
@@ -1128,6 +1131,12 @@ The lists below name only what is still missing (checked against the registered 
 
 ## Code health
 
+- [x] **Name each client's log by character and server** (docs/layout.md "logs/"). Named
+  `<YYYYMMDD-HHMMSS>-<pid>-hailstone.log` until the character first enters the world, then
+  `<YYYYMMDD-HHMMSS>-<pid>_<character>_<server>.log` with the start copied in (`log::switch_run_log`), so a run's
+  files sit together; a second character or server in one run gets its own file, each naming the other; no locks
+  or rotation, the newest 5 of each name kept (and the last day's); names as the chat log's (`sanitize_file_name`);
+  bug and crash reports bundle every file of the run.
 - [x] **Shared asset cache** (`assets.shared_memory`, docs/layout.md "Shared archive memory"). Server-overlay archives and inflated character WLDs mapped from a content-addressed cache shared by clients; animation keys read from the mapping.
 - [ ] **Shared asset cache, open** (docs/unknowns.md "Shared archive memory").
   - Live Windows and macOS sessions.

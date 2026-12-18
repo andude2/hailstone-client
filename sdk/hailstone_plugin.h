@@ -25,11 +25,12 @@
  * the page (web_*; HAILSTONE_CAP_WEB; docs/browser.md).
  *
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
- * ABI 10 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
- * WebSocket calls, add_option_in_section, arg_node and get_spawn_page last) followed by the headless
- * loot, inventory, task, spell-icon and warp calls (teleport, zone_change, zone_safe_point,
- * zone_id_by_short_name). Rebuild plugins built with the old headless ABI 5, 6, 7,
- * 8 or 9, whose offsets differ. Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
+ * ABI 11 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
+ * WebSocket calls, add_option_in_section, arg_node, get_spawn_page and the UCS calls ucs_status,
+ * ucs_subscribe, ucs_send and ucs_channel last) followed by the headless loot, inventory, task,
+ * spell-icon and warp calls (teleport, zone_change, zone_safe_point, zone_id_by_short_name).
+ * Rebuild plugins built with the old headless ABI 5, 6, 7, 8, 9 or 10, whose offsets differ.
+ * Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
  * during the call; strings the plugin returns are copied by the client before the call returns.
@@ -58,7 +59,7 @@
 extern "C" {
 #endif
 
-#define HAILSTONE_PLUGIN_ABI 10
+#define HAILSTONE_PLUGIN_ABI 11
 
 #if defined(_WIN32)
 #define HAILSTONE_EXPORT __declspec(dllexport)
@@ -509,6 +510,8 @@ typedef struct HS_Bulk_SpellSlot {
 typedef int (*HailstoneTloFn)(void* user, const char* index, const char* member, const char* member_index,
                               HailstoneValue* out);
 typedef void (*HailstoneCommandFn)(void* user, const char* args);
+/* UCS channel data is visible to peers and untrusted. Strings are borrowed until the callback returns. */
+typedef void (*HailstoneUcsFn)(void* user, const char* sender, const char* payload, const char* topic);
 
 /* A packet in OnPacket: change data / size in place (resize_packet for a new size). */
 typedef struct HailstonePacket {
@@ -919,6 +922,9 @@ typedef struct HailstoneHooks {
     /* EXTEND. Requests an inclusive spell ID limit above the stock RoF2 range; 0 abstains. The host validates
      * the spell file before selecting a limit for the next zone stream. Added later in ABI 4. */
     uint32_t (*spell_id_limit)(void);
+    /* EXTEND. AA database text by string ID and type (1 title, 4 description). NULL defers to the
+     * next provider. An empty string is an answer. The host copies the result immediately. ABI 4 addition. */
+    const char* (*aa_string)(uint32_t id, uint32_t type);
 } HailstoneHooks;
 
 
@@ -1469,10 +1475,27 @@ typedef struct PluginHostApi {
      * Test HAILSTONE_HOST_HAS(host, get_spawn_page). */
     uint64_t (*get_spawn_page)(void* host, uint64_t generation, uint32_t after_id, HailstoneSpawnPosition* rows,
                                size_t stride, size_t capacity, size_t* count, size_t* total);
+    /* Add-on messages over regular UCS. Test HAILSTONE_HOST_HAS(host, field) for each ABI 4 addition.
+     * Topics match [a-z][a-z0-9_.-]{0,31}. Anyone on the channel can see and send data.
+     * ucs_status writes the selected channel's state (disabled, idle, offline, not joined,
+     * joining, full, unavailable or ready), NUL-terminated and cut to fit. Returns the full length.
+     * Needs no capability. */
+    int (*ucs_status)(void* host, char* out, size_t out_size);
+    /* 'events'. Register or replace a topic callback. NULL removes it. At most 16 topics per plugin.
+     * Returns 1 on success, 0 on failure. Unload and loss of 'events' remove every subscription. */
+    int (*ucs_subscribe)(void* host, const char* topic, HailstoneUcsFn fn, void* user);
+    /* 'chat'. Send 1..180 printable ASCII bytes. Returns 1 if sent to UCS, 0 on failure. An optional
+     * buffer receives the reason on failure, cut to fit. Delivery is not acknowledged. */
+    int (*ucs_send)(void* host, const char* topic, const char* payload, char* why, size_t why_size);
+    /* 'events'. Select one channel for this plugin's subscriptions, sends and status. Name is 1..24 ASCII
+     * letters or digits, starting with a letter. Nonzero joined_only uses an existing membership only.
+     * Pass "", 0 for the client's HSAddons default. Never supply a password. Returns 1 if selected, 0 on invalid
+     * input or missing permission. Check ucs_status for availability. Test HAILSTONE_HOST_HAS first. */
+    int (*ucs_channel)(void* host, const char* name, int joined_only);
     /* ---- This branch's own calls (added in ABI 6), appended after upstream's ABI 4 table
-     * (set_ui_contribution through get_spawn_page above). Nothing there moved; test
-     * HAILSTONE_HOST_HAS before using any of these. Added after upstream's arg_node and
-     * get_spawn_page in ABI 10: plugins built for the old headless ABI 9 layout must rebuild. ---- */
+     * (set_ui_contribution through ucs_channel above). Nothing there moved; test
+     * HAILSTONE_HOST_HAS before using any of these. Added after upstream's UCS calls in
+     * ABI 11: plugins built for the old headless ABI 10 layout must rebuild. ---- */
     /* READ. The open loot session (a corpse's items and coin) as records, as get_raid_data_bulk lays its list
      * out. Added in ABI 6: test HAILSTONE_HOST_HAS(host, get_loot_data_bulk) first. */
     int32_t (*get_loot_data_bulk)(void* host, unsigned char* out, int32_t out_size);
@@ -1537,21 +1560,21 @@ typedef struct PluginHostApi {
      * HailstoneSpawn x/y/z (x is MacroQuest's Y, y its X), with heading 0..512 (negative keeps the player's
      * heading). The client's own same-zone teleport (DoTeleportB) moves the movement body and the reported
      * position together, as a server summon does. Returns 1 when moved, 0 without a zone, while casting
-     * (stand 102), without MOVE or off the client's thread. Added in ABI 10 after spell_icon: test
+     * (stand 102), without MOVE or off the client's thread. Added in ABI 11 after spell_icon: test
      * HAILSTONE_HOST_HAS(host, teleport) first. */
     int (*teleport)(void* host, float x, float y, float z, float heading);
     /* MOVE. Ask the server to zone the player to zone_id (instance 0), as walking into a zone line does: an
      * OP_ClientUpdate with the current position, then OP_ZoneChange reason 0. The server decides: stock EQEmu
      * accepts only a zone reachable by a zone point from the current zone (nearest the player), and refuses the
      * current zone. Returns 1 when the request went out, 0 when refused or a zone change is already pending.
-     * Added in ABI 10 after teleport: test HAILSTONE_HOST_HAS(host, zone_change) first. */
+     * Added in ABI 11 after teleport: test HAILSTONE_HOST_HAS(host, zone_change) first. */
     int (*zone_change)(void* host, uint32_t zone_id);
     /* READ. The current zone's safe point (the NewZone safe coordinates) in the same world coordinates as
      * HailstoneSpawn x/y/z. Returns 1 when written, 0 outside a zone, without READ or off the client's
-     * thread. Added in ABI 10 after zone_change: test HAILSTONE_HOST_HAS(host, zone_safe_point) first. */
+     * thread. Added in ABI 11 after zone_change: test HAILSTONE_HOST_HAS(host, zone_safe_point) first. */
     int (*zone_safe_point)(void* host, float* x, float* y, float* z);
     /* READ. A zone's id by its short name (any case), 0 when unknown, without READ or off the client's thread.
-     * Added in ABI 10 after zone_safe_point: test HAILSTONE_HOST_HAS(host, zone_id_by_short_name) first. */
+     * Added in ABI 11 after zone_safe_point: test HAILSTONE_HOST_HAS(host, zone_id_by_short_name) first. */
     uint32_t (*zone_id_by_short_name)(void* host, const char* short_name);
 } PluginHostApi;
 /* What hosted_addon_status answers. The values are stable. */

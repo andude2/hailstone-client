@@ -17,6 +17,7 @@
 #include "app/debug_m2_spell.h"
 #include "game/effect_hooks.h"
 #include "app/device_loss.h"
+#include "app/graphics_apply.h"
 #include "app/hud_refresh.h"
 #include "platform/process.h"
 #include "core/step_clock.h"
@@ -102,6 +103,7 @@
 #include "game/nameplate_overlap.h"
 #include "game/sky_colours.h"
 #include "game/option_commands.h"
+#include "game/particle_sets.h"
 #include "ui/font_faces.h"
 #include "game/boats.h"
 #include "game/npc_collision.h"
@@ -158,6 +160,7 @@
 #include "render/point_shadow_pass.h"
 #include "render/actor_renderer.h"
 #include "render/sky_renderer.h"
+#include "render/smaa.h"
 #include "render/spawn_renderer.h"
 #include "render/vk_context.h"
 #include "render/weather_renderer.h"
@@ -342,7 +345,7 @@ public:
         // (core/config.h set_display_per_character; apply_character_window).
         config_.set_display_per_character(opts_.box_child);
         if (opts_.clip_plane != 15) clip_plane_arg_ = opts_.clip_plane;
-        if (opts_.max_fps > 0 || opts_.max_fps == kMaxFpsAuto) max_fps_arg_ = opts_.max_fps;
+        if (opts_.max_fps_given) max_fps_arg_ = opts_.max_fps; // --max-fps 0 too: no cap over display.max_fps
         // The asset folder: --game-dir or EQ_GAME_DIR, else hailstone.ini assets.path, else the picker asks.
         if (!choose_asset_folder()) {
             quit_ = true;
@@ -842,6 +845,29 @@ public:
             crew_command(args);
         });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/screenshot", [this](std::string_view) { take_screenshot(); });
+        // /debug_weather_show <kind> [1-10] | off: a weather forced on this client alone, through the same path as
+        // OP_Weather (game::Weather::force); `off` or `clear` plays the server's last weather again. A zone change
+        // ends it.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_weather_show", [this](std::string_view args) {
+            if (!conn_) return;
+            const auto w = game::parse_debug_weather(args);
+            if (!w)
+                return conn_->ui_message(
+                    "Usage: /debug_weather_show rain | storm | snow | blizzard [1-10] | none | off");
+            if (w->server) {
+                if (!weather_.forced())
+                    return conn_->ui_message("[debug_weather_show] The server's weather is already shown.");
+                weather_.release();
+                return conn_->ui_message("[debug_weather_show] Back to the server's weather.");
+            }
+            weather_.force(w->kind, w->intensity);
+            const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
+            const std::string where = outdoor ? "" : " (an indoor zone: no fades, sounds or lightning)";
+            if (w->kind == 0xff)
+                return conn_->ui_message("[debug_weather_show] No weather until /debug_weather_show off" + where + ".");
+            conn_->ui_message(std::format("[debug_weather_show] {} at intensity {} until /debug_weather_show off{}.",
+                                          w->kind == 1 ? "Snow" : "Rain", w->intensity, where));
+        });
         // /debug_animinfo: the target's (or your own) model, the clips its bone groups play and the bones left at rest
         // (render::describe_pose; a debugging aid of Hailstone's).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_animinfo", [this](std::string_view) {
@@ -854,6 +880,40 @@ public:
             if (lines.empty()) return conn_->ui_message("[debug_animinfo] " + who + " is not drawn as a character model");
             conn_->ui_message("[debug_animinfo] " + who + ":");
             for (const auto& line : lines) conn_->ui_message("  " + line);
+        });
+        // /debug_animtrace [seconds]: the target's (or your own) animation logged every frame, for a jerk a snapshot
+        // (/debug_animinfo) cannot catch; 5 seconds unless given (1 to 30), `off` stops it, and so does leaving the
+        // zone (poll_debug_animtrace).
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_animtrace", [this](std::string_view args) {
+            if (!conn_ || !actor_renderer_) return;
+            if (screen_ != Screen::InGame) return conn_->ui_message("[debug_animtrace] Only in a zone.");
+            // One word: "1 0" is not 10.
+            const auto first = args.find_first_not_of(" \t");
+            if (first != std::string_view::npos) args.remove_prefix(first);
+            const std::string_view word = args.substr(0, args.find_first_of(" \t"));
+            if (args.substr(word.size()).find_first_not_of(" \t") != std::string_view::npos)
+                return conn_->ui_message("Usage: /debug_animtrace [seconds | off]");
+            if (word == "off" || word == "stop") {
+                debug_animtrace_.reset();
+                return conn_->ui_message("[debug_animtrace] Stopped.");
+            }
+            int seconds = 5;
+            if (!word.empty()) {
+                seconds = 0;
+                for (char ch : word) {
+                    if (ch < '0' || ch > '9' || seconds > 30) return conn_->ui_message("Usage: /debug_animtrace [seconds | off]");
+                    seconds = seconds * 10 + (ch - '0');
+                }
+                if (seconds < 1 || seconds > 30) return conn_->ui_message("Usage: /debug_animtrace [seconds | off] (1 to 30)");
+            }
+            const auto& w = conn_->world();
+            const std::uint32_t id = w.target_id ? w.target_id : w.player_id;
+            auto it = w.spawns.find(id);
+            const auto now = std::chrono::steady_clock::now();
+            debug_animtrace_ = DebugAnimTrace{id, it != w.spawns.end() ? it->second.name : std::to_string(id),
+                                              now + std::chrono::seconds(seconds), now, 0};
+            conn_->ui_message(std::format("[debug_animtrace] Logging {}'s animation every frame for {} s.",
+                                          debug_animtrace_->who, seconds));
         });
         // /debug_anipack [enable|disable]: the animation packs' clips switched off and on again at run time
         // (assets::set_animation_packs_enabled), to compare a pack's clip with the game's own; no word flips them.
@@ -911,10 +971,12 @@ public:
                 debug_anipack_read_.reset();
                 actor_renderer_->set_debug_clip(w.player_id, std::make_shared<const assets::AnimationClip>(clip),
                                                 model.get());
+                const char* whose = clip.pack_game   ? "its own, at a pack's settings"
+                                    : clip.from_pack ? "a pack's"
+                                                     : "its own";
                 return conn_->ui_message(std::format("[debug_anipack_play] {} plays {} ({}, {:.2f} s), looping; "
                                                      "/debug_anipack_play off ends it.",
-                                                     model->code, n, clip.from_pack ? "a pack's" : "its own",
-                                                     clip.duration_seconds()));
+                                                     model->code, n, whose, clip.duration_seconds()));
             }
             debug_anipack_read_ = DebugAnipackRead{
                 w.player_id, model.get(),
@@ -1610,7 +1672,8 @@ private:
     void retry_required_addons();
     void addon_policy_window();
     void show_addon_requirement(const std::vector<AddonRequirementProblem>& problems, std::string message);
-    // The upscaler loaded at startup must be allowed, and a required provider must be selected and loaded.
+    // Validate the proposed provider before loading it, and the actual copy after a rebuild.
+    std::string proposed_upscaler_problem(std::string_view provider) const;
     std::string upscaler_addon_problem(const plugin::Rules& rules) const;
     // Starts the installed tool add-on `name` (tools/<name>/, docs/addons.md), told the data folder; false with
     // *error why not (not installed, its program gone, or the system would not start it).
@@ -2038,11 +2101,19 @@ private:
         return camera_type_ != game::kCameraFirstPerson || ui_host_.customization_zoom >= 0 ? 0u
             : conn_->world().view_spawn_id();
     }
-    // display.msaa (samples, read at start-up), display.tonemap (auto | none | agx | aces; auto is AgX with the modern
+    // display.smaa as hailstone.ini (or --smaa) has it; anything unknown is off.
+    render::SmaaPreset saved_smaa_preset() const {
+        return render::parse_smaa_preset(config_.get_string("display.smaa", "off")).value_or(render::SmaaPreset::Off);
+    }
+    // display.msaa (samples, read at start-up), display.smaa (off | low | medium | high | ultra: SMAA 1x of the final
+    // picture, render/smaa.h; read every call, so a change applies at once; the renderer skips it on more than one
+    // sample or under a temporal upscaler), display.tonemap (auto | none | agx | aces; auto is AgX with the modern
     // lighting and none with the classic), display.exposure (EV), display.shadows (the shadow map's size per cascade,
     // 0 off; the modern lighting only), display.ao (screen-space ambient occlusion, the modern lighting only),
     // display.ao_half (that AO worked out at half size; on by default), display.distance_blur,
     // display.depth_prepass (the zone's depth pre-pass, the modern lighting only; switched from the next frame),
+    // display.zone_light (off | 1x1 | 2x1 | 2x2: the zone's light in a pass of its own, render/zone_light_pass.h),
+    // display.actor_lamps (exact | fast: Character Lamp Light, render/actor_lamps.h),
     // display.shadow_keep (the far sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
     // tonemap), display.render_scale (percent, 33..100: below 100 the upscaler upscales), display.sharpness (0..1) and
@@ -2050,26 +2121,17 @@ private:
     // (display_option / set_display_option).
     void apply_scene_options() {
         render::SceneOptions scene;
-        // The sample count stays the one of the first call: the renderers' pipelines are built for it, and scene
-        // targets of another count under them lose the device on some drivers (Intel on Windows). A change in the
-        // Options window is saved and shows at the next start, as the window says.
-        if (msaa_at_start_ == 0)
-            msaa_at_start_ = static_cast<std::uint32_t>(std::clamp(config_.get_int("display.msaa", 4), 1, static_cast<int>(render::kMaxMsaa)));
-        scene.msaa = msaa_at_start_;
-        if (!quality_at_start_) {
-            std::array<int, render::quality_keys.size()> values{};
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                const auto key = render::quality_keys[i];
-                values[i] = std::clamp(config_.get_int("display." + std::string(key), 0), 0, render::quality_limit(key));
-            }
-            quality_at_start_ = render::quality_from_environment(render::render_quality(values));
-        }
-        scene.quality = *quality_at_start_;
+        // The sample count stays the one of the first call after the renderer is made: its pipelines are built for
+        // it, and scene targets of another count under them lose the device on some drivers (Intel on Windows). The
+        // quality set and the upscaler are taken then too (the temporal upscaler draws with one sample, so it changes
+        // the pipelines' count). A change in the Options window is saved and shows at the next start, or at once
+        // with the window's Apply, which makes the renderer again (app/graphics_apply.h, request_graphics_apply).
+        if (!graphics_at_start_) reset_graphics_at_start();
+        scene.msaa = graphics_at_start_->msaa;
+        scene.smaa = saved_smaa_preset();
+        scene.quality = graphics_at_start_->quality;
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
-        // Taken at start-up too: the temporal upscaler draws with one sample, so it changes the pipelines' count.
-        if (!upscaler_at_start_)
-            upscaler_at_start_ = render::upscaler_from_setting(config_.get_string("display.upscaler", "off"));
-        scene.upscaler = *upscaler_at_start_;
+        scene.upscaler = graphics_at_start_->upscaler;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
         // upscaler, which VkContext checks.
         scene.frame_gen = config_.get_bool("display.frame_gen", false);
@@ -2085,6 +2147,10 @@ private:
         scene.ao_half = config_.get_bool("display.ao_half", true);
         scene.distance_blur = config_.get_bool("display.distance_blur", true);
         scene.depth_prepass = config_.get_bool("display.depth_prepass", false);
+        scene.zone_light = render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
+                               .value_or(render::ZoneLightRate::Off);
+        scene.actor_lamps = render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
+                                .value_or(render::ActorLampLight::Fast);
         scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
         scene.color_grade = config_.get_bool("display.color_grade", true);
         scene.bloom = std::clamp(config_float("display.bloom", 0.5f), 0.0f, 1.0f);
@@ -2112,12 +2178,23 @@ private:
     }
     ConfigSaveDebounce config_save_;
     render::RenderScaleEdit scale_edit_;
-    std::optional<render::RenderQuality> quality_at_start_;
-    std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
+    // apply_scene_options: what the renderer was made with (the client's start, or the last Apply), and those keys as
+    // saved then: what a lost device soon after an Apply goes back to (graphics_apply_).
+    std::optional<RestartGraphics> graphics_at_start_;
+    GraphicsSnapshot graphics_keys_at_start_;
+    GraphicsApplyGuard graphics_apply_;
+    bool graphics_apply_requested_ = false; // recover_device: the renderer restart is an Apply, counted as no loss
+    bool graphics_reverted_ = false;        // the last Apply was undone after a lost device (Options' note)
+    int graphics_applies_ = 0; // Applies made or undone (Option "graphics_applied"): the window reads anew
+    // Options > Graphics' Apply (set_display_option "apply_graphics"): drains the device and has the next frame make
+    // the renderer again, uncounted (recover_device). False when nothing can be applied now (graphics_apply_now).
+    bool request_graphics_apply();
+    GraphicsApply graphics_apply_now() const;
+    void reset_graphics_at_start();
+    void revert_recent_graphics_apply();
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
-    std::optional<render::Upscaler> upscaler_at_start_; // and display.upscaler
     // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
     // asks every frame it is open, so the folder is listed once and again only after the add-on manager changed
     // something (update_addons).
@@ -2611,6 +2688,16 @@ private:
     // The installed animation add-ons as last seen (name and version a line): a change reads the packs again.
     std::string anipack_addons_;
     void poll_debug_anipack();
+    // /debug_animtrace: the spawn whose animation goes to the log every frame until `until`
+    // (render::ActorRenderer::trace_animation), with the time since the line before.
+    struct DebugAnimTrace {
+        std::uint32_t id = 0;
+        std::string who;
+        std::chrono::steady_clock::time_point until, last;
+        std::size_t lines = 0;
+    };
+    std::optional<DebugAnimTrace> debug_animtrace_;
+    void poll_debug_animtrace();
     std::unique_ptr<render::WorldGeometryRenderer> world_geometry_renderer_;
     std::unique_ptr<render::WorldDecalRenderer> world_decal_renderer_;
     std::vector<std::size_t> world_decals_recorded_;
@@ -2831,12 +2918,22 @@ private:
     // The name plates' font (plate_style_) to the UI's atlas (ui::ImGuiLayer::set_plate_font): its face looked up in
     // font_faces() like the UI's; empty or not found, the UI's font.
     void apply_plate_font();
-    // The particle densities by kind ("spell", "environment", "actor"): the setting, applied to its emitters (and saved
-    // as display.<kind>_particle_density, 0..1).
-    float particle_density(std::string_view kind) const;
+    // A particle density by kind ("spell", "environment", "actor"; /particledensity) into the particle set in force:
+    // solo's display.<kind>_particle_density (0..1), or the group or raid set's entry (game/particle_sets.h).
     void set_particle_density(std::string_view kind, float density);
-    // At the start: the hailstone.ini densities over the ones eqclient.ini gave.
+    // At the start and when the settings change hands (a character's): the solo values (hailstone.ini's over
+    // eqclient.ini's), then the set in force applied.
     void apply_particle_densities();
+    // Hailstone: particle sets (game/particle_sets.h, docs/graphics.md "Particle sets"). The set in force follows the
+    // player's grouping (update_particle_set, each frame); particle_solo_ holds the normal settings' values, in
+    // game::kParticleSetOptions' order. A group or raid set's entries are read from config_ when applied.
+    game::ParticleSet particle_set_ = game::ParticleSet::Solo;
+    game::ParticleSetValues particle_solo_{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    game::ParticleSetChoices particle_set_choices(game::ParticleSet set) const;
+    void apply_particle_set();                            // the values in force to the emitters
+    void apply_particle_value(std::size_t option, float value); // one setting's value to its emitters, not saved
+    void set_solo_particle_value(std::size_t option, float value); // particle_solo_ and its hailstone.ini key
+    void update_particle_set(bool in_world);
     // ActorClipPlane (display.actor_clip_plane, default 50): how far spawns are drawn (game::actor_clip_distance).
     int actor_clip_plane_ = game::kDefaultActorClipPlane;
     std::optional<std::string> pending_ui_pack_; // /loadskin: the UI pack loaded before the next frame

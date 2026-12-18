@@ -125,6 +125,7 @@ void PointShadows::mark_built(std::uint32_t slot, std::uint64_t texture_ms, std:
     s.moving.assign(moving.begin(), moving.end());
     s.build = ++builds_;
     s.occluder.clear(); // the cache it described is gone
+    s.touched = PointShadowTouched{}; // the live cube is copied whole from the new cache
 }
 
 std::span<const float> PointShadows::occluder(std::uint32_t slot, std::uint64_t texture_ms) const {
@@ -162,15 +163,15 @@ float face_uv(float ndc) {
 constexpr float kFaceUvLowest = -1.0f;
 constexpr float kFaceUvHighest = 2.0f;
 
-// The cells of face `face` that a point in the box `lo`..`hi` (from the light) can be drawn on, padded by
-// kPointShadowOccluderCellPad: the first and last column, then row. A box reaching the face's own plane (nearer than
-// the clip) takes the whole face.
+// The cells of face `face`, cut into `cells` x `cells`, that a point in the box `lo`..`hi` (from the light) can be
+// drawn on, padded by `pad` cells: the first and last column, then row. A box reaching the face's own plane (nearer
+// than the clip) takes the whole face.
 struct OccluderCells {
     int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
 };
-OccluderCells occluder_cells(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi) {
-    constexpr int kLast = static_cast<int>(kPointShadowOccluderCells) - 1;
-    OccluderCells out{0, kLast, 0, kLast};
+OccluderCells face_cells(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi, std::uint32_t cells, int pad) {
+    const int last = static_cast<int>(cells) - 1;
+    OccluderCells out{0, last, 0, last};
     const int axis = static_cast<int>(face / 2);
     const bool positive = face % 2 == 0;
     const float closest = positive ? lo[axis] : -hi[axis];
@@ -179,21 +180,64 @@ OccluderCells occluder_cells(std::uint32_t face, const glm::vec3& lo, const glm:
     // point_shadow_face: the x faces take y and z, the y faces x and z, the z faces x and y.
     const int u = axis == 0 ? 1 : 0, v = axis == 2 ? 1 : 2;
     // The column or row range of the transverse extent t0..t1 over the distance along the face (closest..farthest).
-    auto range = [&](float t0, float t1, int& first, int& last) {
+    auto range = [&](float t0, float t1, int& first_cell, int& last_cell) {
         const float least = std::min(t0 / closest, t0 / farthest), most = std::max(t1 / closest, t1 / farthest);
-        auto cell = [](float ratio) {
+        auto cell = [cells](float ratio) {
             const float uv = std::clamp(face_uv(ratio * kPointShadowFaceScale), kFaceUvLowest, kFaceUvHighest);
-            return static_cast<int>(std::floor(uv * static_cast<float>(kPointShadowOccluderCells)));
+            return static_cast<int>(std::floor(uv * static_cast<float>(cells)));
         };
-        first = std::clamp(cell(least) - kPointShadowOccluderCellPad, 0, kLast);
-        last = std::clamp(cell(most) + kPointShadowOccluderCellPad, 0, kLast);
+        first_cell = std::clamp(cell(least) - pad, 0, last);
+        last_cell = std::clamp(cell(most) + pad, 0, last);
     };
     range(lo[u], hi[u], out.x0, out.x1);
     range(lo[v], hi[v], out.y0, out.y1);
     return out;
 }
 
+OccluderCells occluder_cells(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi) {
+    return face_cells(face, lo, hi, kPointShadowOccluderCells, kPointShadowOccluderCellPad);
+}
+
 } // namespace
+
+void PointShadowRect::merge(const PointShadowRect& other) {
+    if (other.empty()) return;
+    if (empty()) {
+        *this = other;
+        return;
+    }
+    x0 = std::min(x0, other.x0);
+    y0 = std::min(y0, other.y0);
+    x1 = std::max(x1, other.x1);
+    y1 = std::max(y1, other.y1);
+}
+
+PointShadowRect point_shadow_face_rect(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi,
+                                       std::uint32_t size) {
+    if (size == 0) return {};
+    // A box with no number in it could be anywhere: the whole face.
+    if (!std::isfinite(lo.x + lo.y + lo.z + hi.x + hi.y + hi.z)) return {0, 0, size, size};
+    // The texels as cells of one texel each: the same projection the occluder's cells take.
+    const OccluderCells cells = face_cells(face, lo, hi, size, kPointShadowTouchPad);
+    return {static_cast<std::uint32_t>(cells.x0), static_cast<std::uint32_t>(cells.y0),
+            static_cast<std::uint32_t>(cells.x1) + 1, static_cast<std::uint32_t>(cells.y1) + 1};
+}
+
+PointShadowTouched PointShadowTouched::none(std::uint32_t size) {
+    PointShadowTouched out;
+    out.size = size;
+    out.whole = false;
+    return out;
+}
+
+void PointShadowTouched::add(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi) {
+    if (whole) return;
+    if (face >= kPointShadowFaces) {
+        whole = true; // not a face: what was touched is not known
+        return;
+    }
+    faces[face].merge(point_shadow_face_rect(face, lo, hi, size));
+}
 
 std::vector<float> point_shadow_occluder(std::span<const std::byte> texels, std::uint32_t size, bool d16) {
     const std::size_t texel_bytes = d16 ? sizeof(std::uint16_t) : sizeof(float);

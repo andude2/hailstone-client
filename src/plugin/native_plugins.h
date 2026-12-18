@@ -67,7 +67,7 @@ struct NativeEnv {
     // so plugins that bind their Dear ImGui context in OnUpdateImGui (e.g. HSMono) see a valid context before
     // their hosted script's first pulse. Empty on the GUI client (which renders every frame).
     std::function<void(std::function<void()>)> with_imgui_frame;
-    // ABI 10: move the local player within the zone at once (teleport): world x/y/z as HailstoneSpawn,
+    // ABI 11: move the local player within the zone at once (teleport): world x/y/z as HailstoneSpawn,
     // heading 0..512 (negative keeps the current heading). Empty or false: refused.
     std::function<bool(float x, float y, float z, float heading)> teleport;
     // ABI 6: spell icon (A_SpellIcons index) -> live ImGui texture id and UV rect for OnUpdateImGui; empty headless.

@@ -130,7 +130,7 @@ In modern lighting this switch also changes grass, ground and character shading.
 
 - Grass blades vary in height, width, lean and colour. Their roots stay inside the same ground patch.
   The current and previous animation frames use the same placement. Light through the tips is warmer
-  in the sun and fades in shadow. The number of blades still follows Grass Density.
+  in the sun and fades in shadow. The number of tufts follows Grass Density.
 - World-space noise changes the proportions of adjacent terrain layers only where both are present.
   Single-texture natural ground gets a subtle colour variation on upward-facing surfaces.
 - Named cloth, leather, metal, skin and fur materials scatter sunlight differently. Classic bear and
@@ -162,7 +162,7 @@ All six original fixed views matched the baseline pixel for pixel when both new 
 
 **Ray-traced indirect lighting** starts off in every preset, including Cinematic. To try it, open
 **Options → Graphics & Display → Advanced rendering** in Modern or **Options → Display** in Gamepad. Enable the switch
-and restart the client. To turn it off, clear the switch and restart. Changing presets leaves the
+and press **Apply** (or restart the client). To turn it off, clear the switch and Apply or restart. Changing presets leaves the
 switch alone. The choice is shared across characters in `hailstone.ini` as `display.ray_light`
 (0 off, 1 on). Modern's **Restore Default Graphics** clears it.
 
@@ -421,7 +421,8 @@ Physical collision and camera sweeps still use the full set.
    - the bloom (`draw_bloom`): six half-size RGBA16F levels, 13-tap `shaders/bloom_down.frag` down (Karis-weighted on
      the first), `shaders/bloom_up.frag`'s 3 x 3 tent back up;
    - `shaders/post.frag` over the swapchain image: AO, bloom (at `display.bloom` x 8 %), exposure, tonemap, sRGB
-     encode, grade, dither.
+     encode, grade, dither; with SMAA into a picture of its own first, which SMAA's passes then smooth into the
+     swapchain (SMAA, below).
 
    Rendering stays open on the swapchain image for the UI (`ui::ImGuiLayer::render`).
 3. `end_frame` presents (and calls `begin_overlay` if nothing did).
@@ -443,6 +444,7 @@ a weaker GPU would run. Its words, separated by commas or spaces:
 | `no-mip-blit` | `DeviceCaps::srgb_mip_blit` off: colour mip chains are built on the CPU. | |
 | `no-update-after-bind` | `DeviceCaps::update_after_bind` off: the texture arrays' plain sets and their lower limits. | |
 | `no-independent-blend` | `DeviceCaps::independent_blend` off: no scene motion or reactive mask beside the colour. | |
+| `no-shading-rate` | `DeviceCaps::shading_rate` off: `VK_KHR_fragment_shading_rate` is not enabled, so the zone's light stays in its colour pass. | |
 | `all` | Every word above but `depth-d24`. | |
 
 The log names what is forced (`GPU fallbacks forced: ...`) and the depth format taken. Draw them under the validation
@@ -481,6 +483,46 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+#### SMAA
+
+`display.smaa` (the Options window's Anti-aliasing choice SMAA; `--smaa [preset]`) smooths edges in the finished
+picture with SMAA 1x (`third_party/smaa`, the reference of Jimenez et al., MIT; `render/smaa.h`). It works on any
+shading rate, as it needs nothing but the picture. It runs only with one sample and no temporal upscaler
+(`render::smaa_running`): MSAA, TAA, FSR 3.1 and upscaler providers anti-alias themselves, and a request beside them
+draws as if SMAA were off. Switching it applies at the next frame, without a restart (the sample count still needs
+one, or Apply). In `begin_overlay`:
+
+1. `post.frag` draws into an 8-bit picture at the scene's size (`smaa_color_`, RGBA8 with a UNORM and an sRGB view),
+   display-encoded as for a UNORM swapchain, with the dither unless FSR 1 follows.
+2. `shaders/smaa_edges.frag`: luma edges, read through the UNORM view (gamma space, as the reference asks), into an
+   RG8 target cleared each frame (the pass discards pixels without an edge).
+3. `shaders/smaa_weights.frag`: the blending weights from the edges and the reference's area (160 x 560) and search
+   (64 x 16) textures, uploaded once as RGBA8.
+4. `shaders/smaa_blend.frag`: each pixel mixed with the neighbour its weights name, reading the sRGB view (so the mix
+   is in linear light) into the swapchain under the UI; below a render scale of 100 into FSR 1's source instead, so
+   SMAA runs at the render size before EASU and RCAS dithers at the end.
+
+The three passes share `shaders/smaa_common.glsl`, which works out the reference's vertex-shader offsets per pixel
+from `gl_FragCoord` (the swapchain pass's viewport is flipped). The targets exist only while SMAA runs. The edge and
+weight shaders are compiled once per preset (`smaa_<pass>_<preset>.frag.spv`): `low`, `medium`, `high` (the default,
+also `on`) and `ultra` are the reference's SMAA_PRESET_* (edge threshold 0.15, 0.1, 0.1, 0.05; line searches of 4,
+8, 16, 32 steps; diagonals and corners from `high` on). The GPU timing row and capture label are `smaa`.
+
+Measured at 3840 x 2053 on an RX 7900 GRE (viewer, modern lighting, depth pre-pass; the Bazaar with 120 characters, 40
+carrying lights, and Misty Thicket at noon): `high` costs 0.19 to 0.22 ms, `low` 0.16 to 0.17, `ultra` 0.24 to 0.31,
+against 1.7 to 1.9 ms more for 4x MSAA and about 0.8 ms for TAA at 100 %. Board power at a 144 fps cap rose by 6,
+26 and 9 W with `high` (report camera, stall lane, forest; from 218, 179 and 113 W), by 1, 12 and 4 W with `low`,
+against 52 to 92 W with 4x MSAA and 36 to 51 W with TAA; near a clock step of the GPU's governor a little work can
+cost many watts, as in the lane. `high` is the default: `low` and `medium` save 0.02 to
+0.06 ms and leave diagonals stair-stepped, while `ultra`'s lower threshold changes nearly twice as many pixels
+(texture detail inside surfaces, not only edges) for little visible gain. As the presets differ so little in time the
+Options window offers SMAA alone; `display.smaa` and `--smaa` take the preset (`low` where every watt counts).
+
+What it cannot do: it sees only the final picture, so a line thinner than a pixel that breaks into dashes stays
+broken (only MSAA or a temporal upscaler fills it in), it does not steady edges that crawl in motion, and alpha-tested
+leaves, whose edges are already soft where their texture is magnified, change little. Its 8-bit picture is the
+swapchain's depth; a 10-bit swapchain would lose its extra precision while SMAA runs.
+
 ### Vulkan resources and presentation
 
 The device needs dynamic and non-uniform indexing of sampled image arrays and a queue that can draw,
@@ -503,6 +545,27 @@ not trigger a new allocation each frame. Point shadows reserve a static copy onl
 Set `HAILSTONE_PIPELINE_TIMING=1` to log creation time by pipeline family. Driver timings and application
 cache hits are reported only with valid Vulkan creation feedback. These are pipeline creation costs, separate
 from the GPU pass timestamps recorded by `--gpu-timing`.
+
+### GPU captures
+
+A frame captured with RenderDoc, or traced for the Radeon GPU Profiler, carries `VK_EXT_debug_utils` labels and names
+(`render/debug_labels.h`). The client enables the instance extension wherever the Vulkan loader offers it; without it,
+every label and name call does nothing.
+
+- Each pass the GPU timer measures (`--gpu-timing`, the performance window's "GPU passes") is a label of the same
+  name, so a capture's groups match the `bench-gpu` rows: `VkContext::gpu_pass` opens it where the pass begins, its
+  `gpu_mark` closes it.
+- Inside them: one label per sun cascade and for the cover and water maps, one per light cube (cached, moving or
+  live) round its six faces, and `scene copies` for the opaque scene's copies.
+- With `display.parallel_record`, the scene's draws are in secondary command buffers. A label cannot span them, so
+  each job's buffer carries the label of its pass (`SceneRecorder::label`), and the primary buffer has none inside the
+  scene's rendering.
+- Names: each pipeline by its family (as `HAILSTONE_PIPELINE_TIMING` logs it), each shader module by its file, the
+  scene's render targets, the shadow maps and the zone's vertex, index, instance and light grid buffers.
+
+The labels are on whenever the extension is. They are constant strings, so recording them formats and allocates
+nothing; a frame records a few dozen, or one per job when recorded on the workers. They change neither the picture
+nor what the validation layer reports.
 
 ### Zone viewer: a crowd
 
@@ -578,7 +641,23 @@ again and the zone is loaded again behind the loading screen. The connection, th
 on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
 switches to one sample per pixel and FSR 1, disables frame generation and limits shadow sizes and light counts
 for this session. A third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+must do to take part: [Device loss recovery](research/device-loss.md).
+
+### Applying restart-only settings
+
+The settings the renderer takes only when it is made (the MSAA sample count, the upscaler, the Advanced rendering
+quality set and ray-traced indirect lighting) are saved at once when changed. They show at the next start, or at
+once with **Apply** (Modern's Options footer, Gamepad's **Apply graphics changes** row), which makes the renderer
+again as after a lost device, behind the loading screen, with every such change made since the start or the last
+Apply (`app/graphics_apply.h`). An Apply on a healthy device is not a loss: it counts toward neither give-up limit.
+A loss during its rebuild, or within 20 seconds after, puts the settings back as they were before it (in
+`hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
+An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
+can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
+If creating the device exhausts its retries, the client retries with the previous settings. A driver reset on its
+own uses the last applied provider, even if the player has selected another one for later. The safe settings after
+a second lost device still wait for a restart. The texture pack, UI scale and shared memory are not the renderer's and
+always need a restart. On devices supporting `VK_EXT_device_fault`,
 look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
@@ -743,7 +822,8 @@ held items and other attachments drawn as characters without a motion key.
 
 `display.upscaler = fsr3` (the viewer's `--upscaler fsr3`) runs AMD FidelityFX FSR 3.1's upscaler in the resolve's
 place, on the same groundwork: one sample, the jitter, `temporal_prep.frag`'s colour (with AO) and motion, the same
-history drops. The post pass reads its output at view size. `display.sharpness` drives FSR's own RCAS (0 skips it).
+history drops. The post pass reads its output at view size. FSR's own sharpening stays off: with `display.sharpness`
+above 0 the client's RCAS sharpens after the post pass, as under `taa` (`render::temporal_sharpening`).
 
 - **Vendored:** only the upscaler's GLSL (`third_party/fidelityfx`, FidelityFX SDK tag v1.1.4, upscaler 3.1.4, MIT;
   its README lists the source paths and two local changes). SDK 2.x ships the Vulkan upscaler only as signed prebuilt
@@ -754,7 +834,11 @@ history drops. The post pass reads its output at view size. `display.sharpness` 
 - **Shaders:** `cmake/Shaders.cmake` (`hailstone_add_fsr3_shaders`) compiles each pass as compute with glslc or
   glslangValidator: HDR colour, reverse depth, motion vectors at render size without jitter, 32-bit maths, FSR's
   Lanczos table (the reference Lanczos computes a sin() per tap, doubling the accumulate pass on an Intel Iris Xe).
-  Accumulate is built with and without sharpening (`fsr3_*.spv`).
+  Accumulate is built with and without sharpening (`fsr3_*.spv`); the client dispatches it without.
+- **Sharpening:** FSR's RCAS works on two RGBA16F images at view size (about 0.20 ms at 4K on an RX 7900 GRE at any
+  render scale); the client's RCAS on its 10-bit images does the same job for about 0.08 ms. So `VkContext` passes
+  FSR a sharpness of 0 and sharpens the tonemapped picture instead: about 0.07 ms less at 4K. `Fsr3Upscaler` keeps
+  its own path (`Params::sharpness`) for any caller that wants it.
 - **Inputs:** our jitter is FSR's `jitterOffset` as is; its cycle length is FSR's count rounded up. Motion goes in with
   a scale of 1; near, far and field of view come from the plain projection; exposure is FSR's automatic one.
 - **Device:** storage images in R8, R16F, RG16F (`shaderStorageImageExtendedFormats`) and quad subgroup operations in
@@ -970,6 +1054,14 @@ parts, the blended and additive passes, the poses and the shadows keep their ord
 opaque pass writes depth without blending, and only two characters' surfaces at exactly the same depth in one sample
 could tell the orders apart.
 
+That pass is swept once per rasteriser state, each sweep nearest character first (`ActorRenderer::opaque_state_group`):
+the one-sided parts of EQ-wound meshes, the one-sided parts of EQG (mirrored) meshes, then all two-sided parts. So
+the cull mode and front face change at most a few times a pass instead of part by part; on AMD each change rolls the
+GPU context, and in a Bazaar crowd 390 rolls a frame stalled half the pass. A two-sided part keeps whatever front face
+is set, in every pass: without culling nothing reads it (the actor shaders read no `gl_FrontFacing`, the pipelines
+have no stencil or depth bias). Here too only surfaces at exactly the same depth in one sample, one part of each
+group, could tell the orders apart.
+
 A character draw pushes 32 bytes (`render::ActorPush`: texture slots, bone offset, tint, alpha reference, opacity,
 surface token, whether the part takes the fog), which AMD keeps in registers. What a whole view shares (its
 view-projection, fog colour and range, camera; a light's place and radius; the mirror's daylight) is a record
@@ -995,6 +1087,115 @@ pixel is shaded once.
   greater-or-equal; it now goes to the zone, whose equal test passes there too, and to a blended overlay on it.
 - A zone builds both pipelines either way, so the switch needs no reload. Without the optional shader the zone draws
   the single pass, with a log warning.
+
+#### The zone's light pass
+
+`display.zone_light` is `off` by default. Over the depth pre-pass, the zone's own light (its lamps, torches, carried
+and spell lights, sky, ambient and baked light: all but the sun's or moon's direct light) can be worked out in a pass
+of its own, at a coarser shading rate: once per 2 x 1 (`2x1`) or 2 x 2 (`2x2`) pixels. The Options window's Coarse
+Lamp Light (either UI pack) switches it at once (the scene targets are made again); the viewer and client have
+`--zone-light RATE`. `1x1`, the split at full rate, is for comparing and not in the Options window.
+
+- The light pass (`ZoneRenderer::draw_light`, `VkContext::zone_light_pass`) draws into a float target (RGBA16F at
+  the scene's size, about 63 MB at 4K) at the pipeline's own fragment shading rate (`VK_KHR_fragment_shading_rate`,
+  set as dynamic state). The zone's colour pass then reads that light at its pixel (`texelFetch`) and adds the sun's
+  direct light with its shadow and the textures at full rate. Depth is tested per pixel, so light never leaks across
+  an edge.
+- One `zone.frag`, two specialisation constants: `kLightOnly` for the light pass (no discards, the sun's direct term
+  left out) and `kLightFetched` for the colour pass. The light pass's pipeline is built from `zone_light.frag`,
+  `zone.frag` compiled with `HAILSTONE_ZONE_LIGHT`, which leaves out the `gl_SampleMask` write: on RADV a shader that
+  writes a sample mask anywhere, even after its early return, is shaded at 1 x 1 whatever the rate. The colour pass
+  reads the target through its own descriptor set (set 3 binding 1 in `light_shade_sets_`; every other draw has a
+  stand-in there), so no image is bound as target and sampler at once. The zone builds both pipelines where the
+  device can run the pass; an install without `zone_light.frag.spv` draws one pass, with a log warning.
+- It runs only where it can (`render/zone_light_pass.h`): the device has `VK_KHR_fragment_shading_rate` with
+  `pipelineFragmentShadingRate` (`DeviceCaps::shading_rate`; as a rule AMD RX 6000 and later, NVIDIA GTX 16 and RTX,
+  Intel Xe), one sample (MSAA off), the depth pre-pass on, the modern lighting, and enough lamp light in view to pay
+  for the pass. Otherwise the colour pass works the light out as before, in one pass.
+  `HAILSTONE_GPU_FALLBACKS=no-shading-rate` forces it off. The target is made with the scene targets only when the
+  pass can run.
+- Enough lamp light (`zone_light_pays`, weighed once a frame in `ZoneRenderer::light_pass_ready`): each zone lamp and
+  dynamic light whose sphere reaches the view counts with the share of the screen its sphere can cover
+  (`sphere_screen_share`, the rectangle its points can project to), a dynamic light at 0.15 of a lamp
+  (`zone_light_work`): in the single pass a lamp costs the zone row 0.05 to 0.08 ms for each screen it covers (the
+  light grid's loop and its shadow look-ups), a carried or spell light 0.005 to 0.01 ms. The sum is about the lamps an
+  average pixel loops over. The pass starts at 2 and stops below 1.5; between them it keeps the last frame's choice, so
+  a view on the edge does not switch back and forth, and a choice holds for at least a second (the sum can jump by a
+  whole lamp when a lamp's sphere reaches the camera's plane). Where it is skipped the light is exactly the single
+  pass's; the frame it switches, the picture steps by what the coarse rate changes (below). The log says when it
+  switches, with the sum, and the viewer's `--frames` run ends with how many timed frames ran it. Coarse Lamp Light is
+  the switch for the whole of it: there is no setting of its own.
+- The thresholds come from these viewer scenes (4K, `2x2`, the zone light and zone rows with the pass against without
+  it, RX 7900 GRE): Umbral Plains' forest weighs 0.56 (1.16 with 4 carried lights) and the pass costs 0.51 to 0.55 ms
+  more than it saves; West Commonlands 5.6, 0.03 ms more; the Bazaar without its crowd 3.5, 0.20 ms less, with 40
+  carried lights 9.5, 0.43 ms less; East Freeport at night 10, 0.37 ms less (with a crowd of 60, 0.19 ms); the Plane
+  of Knowledge at night 17.6, 0.05 ms less; Greater Faydark at night 25.9, 0.21 ms less. The sum does not say how much
+  the pass costs, which grows with the zone's triangles (0.09 ms in the Bazaar, 0.55 ms in the forest).
+- The upscaler does not matter. Under FSR 1, TAA, FSR 3.1 or an add-on upscaler the pass runs at the render size
+  (the target is made again with the scene targets when the render scale or the window changes), with the frame's
+  jittered projection, so the colour pass reads light shaded under its own jitter. The motion vectors and the reactive
+  mask stay the colour pass's: its light-reading pipeline is the equal one's, with the same attachments, and the
+  light pass's `zone_light.frag` (built without `HAILSTONE_SCENE_MOTION`) writes only the light target and leaves the
+  motion vertex shader's outputs unread. Upscaler add-ons and frame generation read only the scene's colour, depth,
+  motion and masks, never the light target.
+- The GPU timer and captures have a "zone light" row and label, before "zone".
+- At `1x1` the picture differs from the single pass only by the target's half floats: 1.5 % of the pixels by 1/255 in
+  the Bazaar crowd scene, none by more. A 32-bit target gives the single pass's picture exactly, but costs 0.165 ms
+  more in the colour pass at 4K, so the target stays RGBA16F.
+- Measured in the viewer (4K, MSAA 1, RX 7900 GRE, RADV) at `2x2`: the Bazaar's night crowd scene 4.13 -> 3.26 ms of
+  GPU time (the zone 1.38 -> 0.32 + 0.19 ms), without carried lights 2.91 -> 2.47 ms, by day 5.23 -> 4.36 ms; 9 to
+  48 W less at a 144 fps cap. 0.01 to 0.29 % of the pixels differ by more than 2/255, at most 0.01 % by more than
+  8/255 (thin poles and beams, the soft edges of lamp shadows); a turning camera the same. Where a lamp is in view but
+  far off, as in West Commonlands, the pass costs about 0.05 ms more than it saves.
+- Under the temporal upscalers, same viewer and scenes at `2x2`: TAA 100 % 0.20 to 0.78 ms less, TAA 67 % and
+  FSR 3.1 67 % 0.08 to 0.38 ms, FSR 3.1 50 % 0.05 to 0.20 ms; 37 to 47 W less at the 144 fps cap with TAA 100 %, 10
+  to 27 W with FSR 3.1 67 % (at the smaller sizes the card already sits at its lowest clock). A still camera is as
+  steady as without the pass; turning, 0.01 to 0.1 % of the pixels flicker by more than 2/255 against the 1 x 1
+  picture, at most 0.002 % by more than 8/255. FSR 3.1's own pass takes 0.02 to 0.06 ms longer with `2x2`, for a
+  reason not known.
+
+#### Character lamp light
+
+`display.actor_lamps` is `fast` by default: a lamp far from a character, which lights it almost evenly, is worked
+out once per character and frame on the CPU (`render/actor_lamps.h`). With `exact` every zone lamp a character's
+pixel can reach is worked out at that pixel (`light_grid.glsl` `local_lamps`), as before. The viewer keeps `exact`
+unless `--actor-lamps fast` is given. The Options window's
+Character Lamp Light (either UI pack) switches it at once; the viewer and client have `--actor-lamps exact|fast`.
+Modern lighting only.
+
+- Per character and frame (`ActorRenderer::write_lamp_records`, `ActorLampSum::build`) the CPU takes the zone's lamps
+  that reach the character and are within `local_lamps`' reach of the camera. Distances are measured in the
+  character's radius (its posed draw radius: every pixel of it, wings and weapons included, lies within it of the
+  root). A lamp without a shadow cube at least 4 radii from the root goes into a sum: order-2 spherical harmonics, nine
+  values a colour, of the light it gives each direction at the root with `local_lamps`' colour, falloff and wrapped
+  facing. The pixel reads the sum by its normal (never below 0). For one lamp the harmonics are within 3 % of its
+  light on average and 8.5 % at worst of what the pixel would work out; a six-direction ambient cube was off by 10 %
+  on average and 27 % at the 99th percentile, and changed 1.3 % of the character pixels by more than 2/255.
+- A lamp nearer than 3 radii stays on a short per-pixel list (at most 16, the nearest first; one past that goes into
+  the sum whole). Between 3 and 4 radii its share moves linearly from the list to the sum, so nothing pops as a
+  character walks. A lamp with a shadow cube this frame always stays on the list, ahead of the rest. The carried and
+  other dynamic lights (the scene's light list) never enter the sum: they stay per pixel.
+- Texture capacity reserves three storage descriptors per actor set for bones, lighting and lamp records.
+  The world and up to three previews share a quarter of the global update-after-bind descriptor budget.
+- The records go in a per-frame buffer (actor set binding 2, `shaders/actor_lamps.glsl`): a table by bone offset,
+  then the records; the actors' textures moved to binding 3. The scene's actor renderer draws with pipelines
+  specialised with `actor.frag`'s `kLampSum` (`actor_lamps_summed`), built next to the usual ones, so the switch needs
+  no reload. A record names the bone offset it was made for; a draw whose offset has none this frame takes
+  `local_lamps`. The listed lamps go through `actor_listed_lamp`, a copy rather than a function shared with
+  `local_lamps`, which cost the Exact pipelines 14 instructions.
+- No records are written, and the frame draws with the Exact pipelines, with `exact`, in the classic lighting, in a
+  zone without a lamp grid, or when the lamps are off (`vision.w` 0). A character gets no record, and every lamp per
+  pixel, when its shadowed lamps do not fit the list, its radius is not a positive finite number, or past 2048
+  characters in a frame. `exact` is the old path, the same picture to the bit.
+- The viewer logs the records' CPU time (`crowd cpu: ... lamp records X`) and, with `fast`, the lamps per character
+  (`crowd lamps:` summed, fading, near, shadowed, and the characters left to every lamp per pixel).
+- Measured (viewer, 3840 x 2053, MSAA 1, depth pre-pass, RX 7900 GRE): in the Bazaar with 120 NPCs, 40 of them
+  carrying a light, each character summed 10.2 lamps and kept 0.4 near and 5.0 shadowed ones per pixel; the actors
+  row went from 1.60 to 1.16 ms and the GPU's frame from 4.34 to 3.91 ms (with Coarse Lamp Light at 2 x 2 3.48 to
+  3.07 ms); at the 144 fps cap 195 to 168 W, with 2 x 2 135 to 114 W. East Freeport at night: actors 1.16 to 0.87 ms;
+  a lane with only shadowed lamps 1.91 to 1.83 ms. The records cost 0.05 ms of CPU for 120 characters. Picture: 0.10 %
+  of the Bazaar's character pixels changed by more than 2/255, none by more than 8 (East Freeport 0.001 %); a crowd
+  moved past the lamps in ten steps showed no jump.
 
 The scene target holds linear colour. The classic lighting computes in display (sRGB) values as the classic renderer
 does, converting at the end of each shader; the modern lighting computes in linear HDR.
@@ -1256,6 +1457,30 @@ unset).
 Yours are those you cast or that land on you; others go by the caster's kind (pets and mercenaries included), or the
 struck spawn's when the caster is unknown.
 
+#### Particles: particle sets
+
+Hailstone's own (the original has one value for each setting): the six particle settings (spell, environment and actor
+density, and the three spell densities by caster) can differ by the player's grouping, so a raid can run with fewer
+particles than a group (`game/particle_sets.h`).
+
+- **The sets.** Solo is the normal settings (`display.spell_particle_density` and the rest). The Group and Raid sets
+  hold an entry per setting, `display.group.<setting>` and `display.raid.<setting>`, a choice 0..3 (Off, Low, Medium,
+  High). A setting with no entry ("Same as solo") follows the solo value, so a player who sets no entries sees no
+  change.
+- **Which set is in use.** In a raid, the Raid set; else in a group (a mercenary counts), the Group set; else Solo. The
+  client checks each frame in the world and applies a set only when it changes (logged as `particles: the raid set`);
+  out of the world it is Solo. Densities scale what is emitted from then on, so a group that disbands just before
+  joining a raid passes through Solo harmlessly.
+- **Editing.** Modern's Options window (Graphics, Advanced rendering, Particles) shows a Solo, Group and Raid choice
+  per setting, with the set in use marked. The Gamepad pack's Display page has a "Particle set to edit" row, opening on
+  the set in use, above the six rows it governs. A change to the set in use applies at once.
+- **`/particledensity`** changes the environment density of the set in use, so in a raid it leaves the solo value.
+- **For UI packs** (`hs.Option` / `hs.SetOption`): the plain names (`spell_particle_density`, ...) are the solo
+  choices 0..3; `group.<setting>` and `raid.<setting>` are 0 for "Same as solo" (the key removed) and 1..4 for Off ..
+  High; `particle_set` (read only) is the set in use, 0 Solo, 1 Group, 2 Raid.
+- Like the other `display.*` keys, the sets are the character's own once it enters the world
+  ([layout.md](layout.md#a-characters-settings)).
+
 ## Radial flora
 
 The EQG heightmap zones' grass, flowers and ferns (`assets/flora.h`, placed at load as docs/formats/eqg.md says) are
@@ -1280,7 +1505,7 @@ Both are Hailstone's, on the Options window's sliders and the gamepad pack's Gra
 - **Flora Distance** (`display.flora_distance`), the reach: 400 to 1,200 units, 400 by default. Past 400 units a
   share of plants is kept by the square of the distance (`render::flora_keep`: a quarter at 800, a ninth at 1,200),
   the same ones each frame, so the far ring costs about what the near circle does.
-- **Grass Density** (`display.grass_density`): 25 to 300 %, 100 by default. It scales the blades each of the lawn's
+- **Grass Density** (`display.grass_density`): 25 to 300 %, 100 by default. It scales the tufts each of the lawn's
   three draws gives a patch (`render::lawn_lod_blades`: 49, 16 and 9 at 100 %, 147, 48 and 27 at 300 %; at least
   one). Blades keep their width: less is sparser and cheaper, more thicker and dearer. Other plants are not thinned.
 
@@ -1361,22 +1586,26 @@ there.
 
 #### Zone flora: the lawn's blades
 
-Blades are built in `shaders/lawn.vert`, untextured (`render::FloraRenderer`'s second pipeline). A patch's square holds
-a grid of blades, one jittered in each cell, so cover is even.
+The vertex shader (`shaders/lawn.vert`) builds each nearby tuft from five triangles. Three form a curved,
+slightly twisted central blade. The other two form shorter shoots that fan out at different angles from roots
+just beside it. This keeps the tufts visible even at 25% density. They sway with the scene's wind
+(`SceneLighting::wind`) and bend away from spawns. Their roots follow the patch's slope.
 
-A blade is a tapered, curving strip, combed along a slowly turning field over the zone (leaning 0.4 to 0.65 of its
-height), swaying with the scene's wind (`SceneLighting::wind`) and bending away from spawns. `shaders/lawn.frag` gives
-it the ground's hue within a brightness band; in the modern lighting it is lit like the ground under it, with some
-light through it against the sun. It casts no shadow.
+`shaders/lawn.frag` gives the blades the ground's hue within a brightness band. Modern lighting picks out a central
+rib and lights the two sides of the fold differently. The rib and fold fade as the blade narrows on screen.
+Light comes through the blade against the sun. Blades cast no shadow.
 
 #### Zone flora: the lawn's distance levels
 
 No lawn change happens at a line as the camera moves (`render::kLawnLods`, `lawn_blades`).
 
-- A patch's blades come in a fixed low-discrepancy order, so any first few cover its square evenly. All 49 stand within
-  40 units; past that the last ones shrink away to 16 at 90 units and 9 at 250, the rest widening to keep the cover.
-- The three draws (49 blades of three pieces within 90 units, 16 of three to 250, 9 single triangles past that) each
-  take the first blades of the one before, so a switch removes only blades already gone.
+- A patch's tufts come in a fixed low-discrepancy order, so any first few cover its square evenly. At 100% density
+  all 49 stand within 40 units, thinning to 16 at 90 units and 9 at 250. The survivors widen to keep the cover.
+- The draw and the shader use the same distance to the patch centre. Only the last tuft shrinks as the count
+  falls between whole numbers. At each switch the surviving tufts stand at full height, subject to the usual
+  thinning at a path or the edge of the view.
+- From 90 to 250 units the shorter shoots shrink away. The central blade straightens, untwists and widens at the
+  base until it matches the single triangle used beyond 250 units. Colour and light contrast soften with distance.
 - Past 400 units every second patch each way fades out over 120 units, the kept patches widening to take their
   squares; past 800, every fourth (`lawn_patch_fade`, `lawn_patch_side`).
 - It shrinks into the ground over the reach's last fifth, with the other plants.
@@ -1698,11 +1927,12 @@ not drawn every frame (`render::ShadowCascadeCache`, render/shadows.h):
 - Cascades 0 and 1 are drawn every frame, cascade 2 every second frame and cascade 3 every fourth, never both in one
   frame. In between, a far cascade keeps its map and the view it was drawn with, and the shaders read it with that
   view.
-- A kept cascade is drawn early when a corner of the slice the camera now sees falls outside its map (less a margin of
-  4 texels for the filter), the light has turned more than about a quarter of a degree, or the zone, the shadow map or
-  its size changed. A frame without shadows draws them all next time.
-- The far cascades' views are 8 % wider than their slices (`kShadowCascadePadding`), so walking or turning slowly does
-  not draw them early. Their texels are that much larger.
+- A kept cascade is drawn early when what the camera now reads of it falls outside the scissor its map was drawn in
+  (less the read margin, "Modern lighting: shadows"), the light has turned more than about a quarter of a degree, or
+  the zone, the shadow map or its size changed. A frame without shadows draws them all next time.
+- The far cascades' views are 8 % wider than their slices (`kShadowCascadePadding`), and their scissors as much wider
+  than what the view reads, so walking or turning slowly does not draw them early (a full turn a second draws them
+  sooner than the whole map would need). Their texels are that much larger.
 - Moving casters (characters, swinging doors) in the far cascades move in steps: at 144 frames a second, the farthest
   cascade's shadows change 36 times a second.
 
@@ -1762,6 +1992,9 @@ Where the stack is drawn:
   blended parts), so later opaque draws do not yet save sky shading.
 - **Classic lighting** and **zones with WLD detail layers:** background first (the zone draws opaque and blended parts
   together; detail layers blend in the opaque group).
+- **Zones with WLD detail layers over the depth pre-pass** (`ZoneRenderer::background_after_prepass`), client and
+  viewer: right after the pre-pass, before the zone's colour. The pre-pass depth holds the opaque zone but not the
+  detail layers, so the sky is shaded only where the zone leaves samples open and still lies under the details.
 - Painted skies keep their internal layer order. The model viewer has no sky.
 
 #### Sky: atmosphere
@@ -1877,6 +2110,9 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
 
 Each strike plays thunder1 or thunder2 (sounds 0x8f, 0x90) at random with the flash, a second strike the other one.
 The fades count game updates and continue when the window skips drawing.
+
+`/debug_weather_show` (docs/commands.md) feeds a weather of its own through the same path (`game::Weather::force`),
+holding the server's messages back until `off` plays the latest one again.
 
 The fog band (classic lighting; `game::SceneFog::set_weather_fog`), as `ApplyWeatherState` @0x5a9700 moves it:
 
@@ -2048,7 +2284,14 @@ lights (torches, fires) flicker by up to 12 %.
 
 What depends only on the light and the frame is worked out once a frame per light on the GPU, with the same shader
 expressions so the picture stays the same to the bit: `shaders/zone_lamps.comp` writes each light's linear colour
-(`baked_to_linear`) and flicker (`lamp_flicker`) before the zone passes (`ZoneRenderer::share_light_grid`).
+(`baked_to_linear`) and flicker (`lamp_flicker`), its linear colour at the pools' strength and its radius squared for
+characters and objects (`light_grid.glsl` `local_lamps`), and each of the scene's lights its linear colour for the
+dynamic light loops (`modern_light_linear`; characters and objects take it where the zone's grid is bound), before the
+zone passes (`ZoneRenderer::share_light_grid`).
+The scene's light list (the dynamic lights, and for characters and objects without a grid the nearest lamps) is
+tested first against each light's radius squared, filled in on the CPU (`SceneLighting::light_reach`; a float product
+rounds the same there), so a light out of reach costs a distance and one compare; its shadow is looked up only where
+the surface faces it (`shaders/lighting.glsl` `add_modern_scene_light`).
 
 ## Light shadows
 
@@ -2107,8 +2350,13 @@ The zone's lights, the player's carried light and the spells cast shadows in the
     checked once against the six projected faces, including the overlap for filtering along an edge or corner.
   - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
     contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
-  - With characters, placed objects or animated scenery in a light's reach, the cache is copied into the slot's
-    live cube each frame. Otherwise the shaders read the cache.
+  - With characters, placed objects or animated scenery in a light's reach, they are drawn over the cache in the
+    slot's live cube each frame. Otherwise the shaders read the cache.
+  - **Copying back only what changed.** Each caster drawn into the live cube marks the texels its bounds can
+    reach on that face, one texel more each way (`render::point_shadow_face_rect`, a rectangle a face). Outside
+    those the live cube still holds the cache, so the next frame copies back only those rectangles before drawing
+    (`PointShadowTouched`), and nothing when they are empty. The whole cube is copied when the cache was just drawn,
+    when the slot is new, and after a frame was recorded but never run (`VkContext::abandoned_frames`).
   - **The cache as an occluder.** Once a cache is drawn it is read back to the host, one cube a frame, and cut
     into 32 x 32 cells a face, each keeping its farthest depth (`render::point_shadow_occluder`). A character
     whose padded bounding sphere lies behind that depth in every cell its box can reach, one cell more each way,
@@ -2536,6 +2784,17 @@ Sampled with a 1.5-texel normal offset and a 3 x 3 filtered comparison (taken as
 `shaders/shadow_filter.glsl`, after Castaño 2013), fading over the last 15 %, it multiplies the sun term. The light
 cubes use the same filter.
 
+Each cascade's casters are drawn only inside a scissor (`ShadowCascades::scissor`, `VkContext::set_shadow_scissors`):
+the rectangle of the cascade's map that the view can read. It is the rectangle round the slice's eight corners (the
+view's edges widened by the temporal upscaler's jitter; the first cascade also from the camera on, for the air's
+light in `zone.frag` and the isometric camera's view short of the player), grown by the read margin
+`kShadowReadMargin`: the 1.5-texel normal offset, the filter's lookups up to one soft-edge step (at most 2.3 texels)
+away, and the 1.5 texels a bilinear lookup reaches. The map round the slice's bounding sphere is square and the slice
+is not, so the scissor holds about half of the texels (in a forest the casters' shader runs fall to 48 %); the rest
+keep the clear value, and no shader reads them: only the zone, characters, objects, plants and lawn look the sun's
+shadow up, each at a point of the view (the water's mirror reads no shadow). The fit, the texel snapping and the
+views are unchanged, so the texels read hold the same depths. The cover and water maps take their whole layers.
+
 #### Modern lighting: ambient occlusion
 
 `shaders/ao.frag`, `shaders/ao_kernel.glsl`, `render/vk_context.h` AoView: after McGuire et al.'s scalable AO, on the
@@ -2565,27 +2824,43 @@ Horizon AO uses the same packed output and half-size filter as spiral AO. Its ho
 2012): at high resolutions the samples of neighbouring pixels land far apart in the full-size depth and nearly every
 fetch misses the texture cache, so a far sample reads a smaller copy of the depth instead.
 
-- Two levels below the full size (1/2 and 1/4; at the default bias the kernel's reach, a tenth of the height, needs
-  level 2 from 2560 lines and no more up to 4320), side by side in one R16F image as wide as the levels together and
-  as tall as level 1. One pass (`shaders/ao_depth_mips.frag`, `VkContext::begin_overlay`) writes every level straight
-  from the resolved depth, one fetch per texel, in frames that draw the AO, right before it.
+- Two levels below the full size (1/2 and 1/4; at the default bias every sample from 64 pixels out reads level 2, and
+  the kernel's reach, a tenth of the height, passes that from 640 lines), side by side in one R16F image as wide as
+  the levels together and as tall as level 1. One pass (`shaders/ao_depth_mips.frag`, `VkContext::begin_overlay`)
+  writes every level straight from the resolved depth, one fetch per texel, in frames that draw the AO, right before
+  it.
 - A texel holds the view depth (the distance along the view axis, as `ao.frag`'s `view_pos` works it out) of one
   full-size pixel, never an average: McGuire's rotated grid, texel (x, y) of level L taking texel (2x + ((y & 1) ^ 1),
   2y + ((x & 1) ^ 1)) of level L - 1, down to the full size, kept inside the image. No surface (the sky) is stored as
   0.
 - The mips hold half floats: off by at most 2^-11 of the depth, a quarter of what the kernel's bias (0.002 x the
   depth) allows. Only samples read them; a normal from half floats one pixel apart would be mostly rounding, so the
-  pixel and its neighbours stay on the full-size depth. At bias 7 the AO pass takes 0.76 to 0.80 ms with them and 0.87
-  to 0.91 with 32-bit mips, looking the same; at bias 6 their rounding shows (block means up to 1.6 times the old
-  error, 1.3 with 32-bit), so a lower bias needs both formats measured. A depth past 65504 (a half float's largest) is
-  stored as 65504, never as infinity; the modern view reaches no further than 12000 units (`render::kMaxViewDistance`)
-  unless the zone's own far plane is further.
+  pixel and its neighbours stay on the full-size depth. At bias 7 the AO pass took 0.76 to 0.80 ms with them and 0.87
+  to 0.91 with 32-bit mips, looking the same; at bias 6 their rounding showed (block means up to 1.6 times the old
+  error, 1.3 with 32-bit). The default bias 5 was judged on the finished picture with the 16-bit mips only. A depth
+  past 65504 (a half float's largest) is stored as 65504, never as infinity; the modern view reaches no further than
+  12000 units (`render::kMaxViewDistance`) unless the zone's own far plane is further.
 - The pixel and its four neighbours for the normal read the full-size depth. A sample `r` pixels out (`r_px x a` on
-  the spiral) reads level 0 below 2^bias pixels and one level up each time `r` doubles, up to the last level (bias 7:
-  level 1 from 128 pixels, level 2 from 256). From a mip it takes the texel over the pixel the spiral asked for and is
+  the spiral) reads level 0 below 2^bias pixels and one level up each time `r` doubles, up to the last level (bias 5:
+  level 1 from 32 pixels, level 2 from 64). From a mip it takes the texel over the pixel the spiral asked for and is
   placed at the pixel that texel holds, at its stored depth: a real point of the surface a few pixels aside, never a
   made-up one. A sample off the screen (the pixel asked for) or on the sky is skipped, as before.
-- **Why bias 7** (3840 x 2053, Radeon RX 7900 GRE, zone viewer, indoors with walls near, 16-bit mips): the AO pass
+- **Why bias 5** (3840 x 2053, Radeon RX 7900 GRE, zone viewer, 16-bit mips, Dec 2026). The AO pass in ms at bias 7 /
+  6 / 5, half size: open forest (Umbral Plains) 0.32 / 0.29 / 0.20, the Bazaar 0.31 / - / 0.12, indoors (Befallen)
+  0.38 / 0.22 / 0.16; full size: forest 0.65 / 0.63 / 0.58, Bazaar 0.65 / - / 0.43, indoors 0.77 / 0.61 / 0.63. The
+  finished picture (`--no-dither`) changed in at most 0.01 % of the pixels by more than 2/255 and in at most 0.004 %
+  by more than 8/255 in still views (single pixels and short streaks on leaf and stone edges, probably where SMAA's
+  edge test tips), and in 0.005 % per frame while turning (`--pan 30`), where the AO term's change from frame to frame
+  grew by 0.5 %: no added shimmer. Against the converged kernel the AO term's RMSE grew by 1 to 9 % at half size and
+  by up to 22 % at full size, its 8 to 32 pixel block means up to 5 times at full size, all under half an 8-bit step.
+  Bias 4 saved another 0.03 to 0.04 ms for four times the changed pixels.
+- **Dense grass up close** changes more than the views above. In Dawnshroud (`--pos 10 20 500 --stand --look 30 -3
+  --time 14 --lighting modern --depth-prepass --msaa 1 --no-dither --frame-dt 0.0166667 --frames 240`, half-size AO),
+  2.62 % of pixels at 1920 x 1080 and 5.11 % at 3840 x 2160 changed by more than 2/255 in at least one RGB channel
+  between biases 7 and 5. Against `--ao-reference`, the finished picture's RGB RMSE in 8-bit steps rose from 1.82
+  to 1.84 at 1080p and from 1.59 to 1.62 at 4K. The 4K AO pass fell from 0.59 to 0.31 ms on a Radeon RX 9060 XT.
+  Match the final plant counts before comparing frames because the grass loads asynchronously.
+- **The earlier choice, bias 7** (same card, indoors with walls near, full-size AO): the AO pass
   took 1.13 to 1.18 ms without mips, 0.76 to 0.80 at bias 7, 0.57 at 6, 0.62 at 5, 0.68 at 4 and 0.75 at 3; the mip
   pass adds 0.03 to 0.04. Below 6 the mip path's own work per sample outweighs what the cache gains. Against the
   converged kernel (`--ao-reference`) bias 7 keeps the error as it was (RMSE within 0.2 %, 8 to 32 pixel block means
@@ -2626,7 +2901,7 @@ sharper full-size one. A `display.ao_half = 0` already in hailstone.ini keeps it
 
 **The zone viewer's AO test switches** (`render::AoTestOptions`; not display settings, the client never sets them):
 
-- `--ao-mip-bias N`: the bias above (default 7). 16 or more: no mips, every sample at full size, the AO as it was
+- `--ao-mip-bias N`: the bias above (default 5). 16 or more: no mips, every sample at full size, the AO as it was
   before them.
 - `--ao-mip-levels N`: the highest level a sample may read (default all, 2; 0 none, as no mips), so a lower bias
   can be measured with the first level alone.
@@ -3334,6 +3609,10 @@ the game's mesh, so where a player can walk does not change.
     the camera's position of the frame before. A banded draw is not merged into the untextured shadow casters.
   - `display.tree_detail` (Options, Tree Detail Distance, 50 to 200 %) scales every band's distances.
 
+In classic West Karana, three TREE72 willows stop above the terrain. The renderer extends their bottom rings
+below the ground on the original mesh and on generated trees at every detail level. These three share a separate
+generated model so the other willows keep their shape. Collision and picking still use the original placements.
+
 ### Generated trees
 
 Hailstone Texture Studio's "Generated trees" regrows a classic zone's trees (`texpack/trees.h`) as model overrides
@@ -3466,10 +3745,17 @@ rendering rule.
 
 #### Name plates: position
 
-Every name stays at its projected head position: the plate's bottom edge 1.5 units above its model's top, so a
-larger name or more lines grow upward. A rider's head is its model's top in its mount's seat bone frame
+The plate's bottom edge sits 1.5 units above the model's top. A larger name or more lines grow upward.
+The top normally comes from the rest pose. For classic models whose entire body stands above that pose,
+such as Drixies, the client uses the top of the first standing frame (`P01`, falling back to `O01`).
+The name stays steady as the wings move. A rider's head is its model's rest top in its mount's seat bone frame
 (`ActorRenderer::rider_top`). There is no stacking, distance fade, height timer or runtime tuning command in this
 version.
+
+`CharacterModel::measure_wld_bounds` measures this once when loading the model. For these hovering bodies it
+also bounds the vertices across the skeleton's native clips, using the same bone limits as held items. The view,
+shadow and mouse tests use this reach before posing the actor. Neither the spawn position nor the target
+ring moves.
 
 #### Name plates: text style
 
@@ -3586,10 +3872,11 @@ options by name are in `app/client_app_options.cpp`, the graphics ones in `displ
 - **Viewer flags** (`--zone`, `--model`): `--msaa`, `--tonemap`, `--exposure`, `--render-scale`, `--sharpness`,
   `--upscaler`, `--frame-gen`, `--screenshot-generated`.
 - **Client flags:** `--lighting` (`classic`, `smooth`, `modern`; `none` is the viewer's alone), `--msaa`, `--tonemap`,
-  `--exposure`, `--shadows`, `--light-shadows`, `--no-ao`, `--ao-half`, `--no-ao-half`, `--depth-prepass`, `--bloom`,
-  `--render-scale`, `--sharpness`, `--upscaler`, `--frame-gen`, `--view-distance`. Each sets its `display.*` key (`app/display_flags.h`)
-  for that run only, over hailstone.ini's and the character's values, never saved (`Config::set_run_override`). A
-  change in the Options window takes over and is saved as usual.
+  `--exposure`, `--shadows`, `--light-shadows`, `--no-ao`, `--ao-half`, `--no-ao-half`, `--depth-prepass`,
+  `--zone-light`, `--actor-lamps`, `--bloom`, `--render-scale`, `--sharpness`, `--upscaler`, `--frame-gen`,
+  `--view-distance`. Each sets its `display.*` key (`app/display_flags.h`) for that run only, over hailstone.ini's and
+  the character's values, never saved (`Config::set_run_override`). A change in the Options window takes over and is
+  saved as usual.
 
 "Start-up": read at start-up; "zone load": read as each zone loads. Bracketed names are doc sections or Options
 labels.
@@ -3600,7 +3887,7 @@ labels.
 | `display.render_scale` | 33 .. 100 | 100 | % of the 3D view's size the scene is drawn at (note 1) |
 | `display.upscaler` | off, fsr1, taa, fsr3 | off | note 2; start-up |
 | `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with `display.upscaler` taa or fsr3; forces vertical sync, holds the game to half the refresh; applied at once |
-| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, the temporal upscaler's or FSR 3.1's own at every scale; 0 none |
+| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, after the temporal upscaler or FSR 3.1 at every scale; 0 none |
 | `display.tonemap` | auto, none, agx, aces, soft | auto | auto: AgX (a little extra saturation) for modern, soft for smooth classic (Smooth classic lighting), none for classic |
 | `display.exposure` | EV | 0 | scene scaled by 2^EV before the tonemap |
 | `display.shadows` | 0, 256 .. 8192 | 2048 | texels per side of each shadow cascade; 0 off; modern only |
@@ -3615,6 +3902,8 @@ labels.
 | `display.ao` | 0, 1 | 1 | screen-space ambient occlusion; modern only; viewer `--no-ao` |
 | `display.ao_half` | 0, 1 | 1 | that AO worked out for one pixel of every 2 x 2 block and brought up to the scene's size by depth (Half-Size Ambient Occlusion): faster at high resolutions, a little softer; 0 the sharper full-size AO; with `display.ao` on; modern only; viewer `--no-ao-half` (`--ao-half` sets it on) |
 | `display.depth_prepass` | 0, 1 | 0 | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
+| `display.zone_light` | off, 1x1, 2x1, 2x2 | off | zone's own light in a pass of its own at this shading rate, the sun and textures at full rate (Coarse Lamp Light; 1x1 for comparing, not offered); applied at once; needs the depth pre-pass, MSAA off and a GPU with fragment shading rate; any upscaler; modern only; viewer `--zone-light` |
+| `display.actor_lamps` | exact, fast | fast | zone lamps on characters: every lamp at every pixel, or the far lamps without a shadow summed once per character and frame, the near and shadowed ones per pixel (Character Lamp Light); applied at once; modern only; viewer `--actor-lamps` |
 | `display.shadow_keep` | 0, 1 | 1 | the far sun cascades kept between frames, drawn every second and fourth frame ("Culling: kept sun cascades"; Keep Far Shadows); from the next frame; viewer `--no-shadow-keep` |
 | `display.distance_blur` | 0, 1 | 1 | far distance's slight blur; modern only |
 | `display.horizon_hills` | 0, 1 | 1 | land round an outdoor zone past its edges (Horizon hills); modern only; viewer `--no-horizon` |
@@ -3677,7 +3966,7 @@ labels.
 3. `display.max_fps`:
    - On the login, server select, character select/creation and loading screens (the end of a zone-in too), an
      unlimited cap, or Auto with no refresh rate, counts as 240. A set cap is followed exactly.
-   - `--max-fps` takes precedence (`--max-fps auto` for -1).
+   - `--max-fps` takes precedence (`--max-fps auto` for -1, `--max-fps 0` for no cap).
    - -1 (Hailstone's own, the Options window's Auto) caps just under the refresh rate of the window's current display
      (read each frame): refresh - refresh² / 3600, rounded down (`app::auto_frame_cap`: 59 at 60 Hz, 116 at 120, 138
      at 144, 224 at 240). This keeps a variable-refresh display's frames inside its range, so vsync's queue never

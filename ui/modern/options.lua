@@ -733,20 +733,72 @@ local function displayTab()
   end)
   -- The original's Particles tabs (Spell, Environment, Actor): each kind's density (COptionsWnd's density combos;
   -- /particledensity sets the environment's).
+  -- Hailstone: particle sets (docs/graphics.md "Particle sets"): each row has a Solo, a Group and a Raid choice; the
+  -- client uses the set that matches the player's grouping (a raid over a group), and a Group or Raid choice left at
+  -- "Same as solo" follows the Solo one.
   section("Particles", function()
     local DENSITIES = { "Off", "Low", "Medium", "High" }
-    combo("spell_particle_density", "Spell Particle Density", DENSITIES, "How many particles spells give off.")
+    local SET_CHOICES = { "Same as solo", "Off", "Low", "Medium", "High" }
+    local SETS = { { key = nil, label = "Solo" }, { key = "group", label = "Group" }, { key = "raid", label = "Raid" } }
+    local inForce = API.settings.Option("particle_set") -- 0 solo, 1 group, 2 raid; nil: no sets
+    local gap = 6 * U
+    local function columnWidth() return (ui.GetContentRegionAvail() - 2 * gap) / 3 end
+    local function pick(id, choices, v, w)
+      ui.SetNextItemWidth(w)
+      if ui.BeginCombo("##" .. id, choices[v + 1] or tostring(v)) then
+        for i, c in ipairs(choices) do
+          if ui.Selectable(c .. "##" .. i, i - 1 == v) then setOption(id, i - 1) end
+        end
+        ui.EndCombo()
+      end
+    end
+    local function sets(name, label, tooltip)
+      if inForce == nil then return combo(name, label, DENSITIES, tooltip) end
+      local solo = API.settings.Option(name)
+      if solo == nil then
+        lastRowShown = false
+        return
+      end
+      row(label, tooltip, function()
+        local w = columnWidth()
+        pick(name, DENSITIES, solo, w)
+        for s = 2, 3 do
+          local id = SETS[s].key .. "." .. name
+          ui.SameLine(0, gap)
+          pick(id, SET_CHOICES, API.settings.Option(id) or 0, w)
+        end
+      end, name)
+    end
+    if inForce ~= nil and search == "" then
+      row("Particle Set", "Solo, in a group, in a raid: the client switches as you join or leave a group or raid, a "
+        .. "raid first. A Group or Raid choice left at \"Same as solo\" follows the Solo one.", function()
+        local w = columnWidth()
+        for s, set in ipairs(SETS) do
+          if s > 1 then ui.SameLine(0, gap) end
+          local text = s == inForce + 1 and (set.label .. " (now)") or set.label
+          if s == inForce + 1 then
+            local a = C.accent
+            ui.TextColored(a[1], a[2], a[3], a[4], text)
+          else
+            ui.TextDisabled(text)
+          end
+          ui.SameLine(0, 0)
+          ui.Dummy(math.max(0, w - ui.CalcTextSize(text)), 0)
+        end
+      end)
+    end
+    sets("spell_particle_density", "Spell Particle Density", "How many particles spells give off.")
     -- Hailstone: whose spells, each on top of the spell density (the original's "On For" filter is not offered).
-    combo("spell_particles_self", "Your Spell Particles", DENSITIES,
+    sets("spell_particles_self", "Your Spell Particles",
       "Spells you cast and spells that land on you, on top of the spell particle density.")
-    combo("spell_particles_players", "Other Players' Spell Particles", DENSITIES,
+    sets("spell_particles_players", "Other Players' Spell Particles",
       "Spells other players cast, on top of the spell particle density.")
-    combo("spell_particles_npcs", "NPC Spell Particles", DENSITIES,
+    sets("spell_particles_npcs", "NPC Spell Particles",
       "Spells NPCs cast, pets and mercenaries included, on top of the spell particle density.")
-    combo("environment_particle_density", "Environment Particle Density", DENSITIES,
-      "How many particles the zone's clouds give off: torches, braziers, smoke and mist (/particledensity).")
-    combo("actor_particle_density", "Actor Particle Density", DENSITIES,
-      "How many particles creatures and glowing weapons give off.")
+    sets("environment_particle_density", "Environment Particle Density",
+      "How many particles the zone's clouds give off: torches, braziers, smoke and mist (/particledensity, which "
+        .. "changes the set in use).")
+    sets("actor_particle_density", "Actor Particle Density", "How many particles creatures and glowing weapons give off.")
   end)
   section("Picture", function()
     ticks("brightness", "Brightness", function(t) return string.format("%+d %%", (t - 10) * 10) end,
@@ -817,17 +869,42 @@ local function currentPreset()
   end
 end
 
-local msaaAtStart -- anti-aliasing changes at the next start: the setting the client started with
+local msaaAtStart -- the MSAA sample count changes at the next start or Apply: the setting the renderer was made with
 local upscalerAtStart -- so does the upscaler
-local rayLightAtStart -- ray query support is enabled when creating the device
+local graphicsMade -- Option "graphics_applied": the renderer made again (Apply, or its undoing) since these were read
 local packAtStart -- so does the texture pack
 local undoPreset
 local presetHelp = "Sets shadows, anti-aliasing, ambient occlusion, distance blur and view distance together."
 
+-- The Anti-aliasing choices: 0 Off, 1 2x MSAA, 2 4x MSAA, 3 SMAA (app/anti_aliasing_option.h). Off and SMAA both
+-- draw with one sample, so only a change of the sample count waits for Apply or a restart; SMAA applies at once.
+local SMAA_CHOICE = 3
+local function aaSamplesChoice(choice)
+  return choice == SMAA_CHOICE and 0 or choice
+end
+local function aaNeedsRestart(choice)
+  return choice ~= nil and msaaAtStart ~= nil and aaSamplesChoice(choice) ~= aaSamplesChoice(msaaAtStart)
+end
+
 local function rememberGraphicsStart()
+  local made = API.settings.Option("graphics_applied") or 0
+  if made ~= graphicsMade then
+    graphicsMade = made
+    msaaAtStart, upscalerAtStart = nil, nil
+  end
   msaaAtStart = msaaAtStart or API.settings.Option("msaa")
   upscalerAtStart = upscalerAtStart or API.settings.Option("upscaler")
-  rayLightAtStart = rayLightAtStart or API.settings.Option("ray_light")
+end
+
+-- A note for a setting the renderer takes when it is made (app/graphics_apply.h): Apply makes it again, upscaler
+-- add-ons included, unless the settings kept down after a lost graphics device wait for a restart
+-- (Option "apply_graphics").
+local function applyNote(what)
+  if API.settings.Option("apply_graphics") == 1 then
+    note("Press Apply below to change " .. what .. ". The zone loads again.")
+  else
+    note("Restart the game to change " .. what .. ".")
+  end
 end
 
 local function choosePreset(preset)
@@ -917,26 +994,29 @@ local function graphicsTab()
     slider("shadow_clip_plane", "Shadow Clip Plane", 0, 100,
       function(v) return string.format("%d (%d units)", v, v * 5 + 10) end,
       "How far from the camera characters cast shadows (the original's advanced display setting; /shadows on <n>).")
-    combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA" },
-      "Multisample anti-aliasing (MSAA) smooths edges. Takes effect the next time the game starts.")
-    local msaa = API.settings.Option("msaa")
-    if msaa ~= nil and msaaAtStart ~= nil and msaa ~= msaaAtStart then
-      note("Restart the game to change anti-aliasing.")
+    combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA", "SMAA" },
+      "MSAA smooths edges by drawing extra samples of every pixel; it takes effect with Apply or the next time the game starts. "
+        .. "SMAA smooths the edges it finds in the finished picture: much cheaper, but it can miss very thin lines "
+        .. "and texture detail. Switching between Off and SMAA applies at once.")
+    if aaNeedsRestart(API.settings.Option("msaa")) then
+      applyNote("anti-aliasing")
     end
     -- 0 Off, 1 FSR 1, 2 Temporal, 3 FSR 3.1, then 4 on the upscaler add-ons installed (render/temporal.h
     -- upscaler_choice); every one from 2 on is temporal.
-    if (upscalerAtStart or 0) >= 2 then note("The temporal upscalers smooth edges themselves: MSAA is off while one is on.") end
+    if (upscalerAtStart or 0) >= 2 then
+      note("The temporal upscalers smooth edges themselves: MSAA and SMAA are off while one is on.")
+    end
     local upscalers = { "Off", "AMD FSR 1", "Temporal (TAA)", "AMD FSR 3.1" }
     for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do upscalers[#upscalers + 1] = name end
     combo("upscaler", "Upscaler", upscalers,
-      "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect the next time the game starts.")
+      "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect with Apply or the next time the game starts.")
     local upscaler = API.settings.Option("upscaler")
     local active = API.settings.Option("active_upscaler")
     if active and active ~= upscaler then note("Currently running " .. (upscalers[active + 1] or "an add-on")) end
     -- Off and FSR 1 draw the same way, so a change between them needs no restart.
     if upscaler ~= nil and upscalerAtStart ~= nil and upscaler ~= upscalerAtStart
         and (upscaler >= 2 or upscalerAtStart >= 2) then
-      note("Restart the game to change the upscaler.")
+      applyNote("the upscaler")
     end
     -- A Low computer (render/graphics_tier.h): FSR 3.1 and frame generation cost more than they give back there.
     if tier == 0 and (upscaler == 3 or API.settings.Option("frame_gen") == 1) then
@@ -956,7 +1036,7 @@ local function graphicsTab()
         check("frame_gen", "Frame Generation",
           "Shows a frame made between each two the game draws, from their motion: smoother movement on a high refresh rate screen. The game then draws at most half the refresh rate, keeps vertical sync on and reacts a little later. Needs Temporal or AMD FSR 3.1.")
         if not temporal and API.settings.Option("frame_gen") == 1 then
-          note("Frame Generation starts after a restart, when the new upscaler does.")
+          note("Frame Generation starts when the new upscaler does, after Apply or a restart.")
         end
       end
       slider("render_scale", "Render Scale", 33, 100, pct,
@@ -976,21 +1056,30 @@ local function graphicsTab()
     check("ao_half", "Half-Size Ambient Occlusion",
       "Works out the contact shadows at half size: faster at high resolutions, and a little softer (modern lighting).")
     check("distance_blur", "Distance Blur", "Softens the far distance a little (modern lighting).")
-    combo("render_preset", "Rendering preset", { "Original", "Economy", "Balanced", "Cinematic" }, "Requires restart. Individual choices override the preset.")
-    combo("gpu_culling", "GPU culling", { "Preset", "CPU", "Adaptive", "GPU" }, "Requires restart. GPU culling needs modern lighting, the depth pre-pass and single-sample depth.")
-    combo("actor_stream", "Character streaming", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    combo("animation_lod", "Distant animation LOD", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    combo("horizon_ao", "Horizon AO", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    combo("indirect_light", "Indirect light", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    check("ray_light", "Ray-traced indirect lighting (restart)",
-      "Experimental. Requires modern lighting and Vulkan ray queries. Off by default for every preset. Restart the client to apply.")
-    combo("planar_water", "Water reflections", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    combo("light_shafts", "Cloud shadows and shafts", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
-    combo("world_light", "Local lighting and soft shadows", { "Preset", "Off", "On" }, "Requires restart. Includes local character light, materials, exposure and terrain.")
-    combo("world_fx", "Mist and world interactions", { "Preset", "Off", "On" }, "Requires restart. Includes footprints, ripples and weather detail.")
-    combo("surface_detail", "Material and foliage detail", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("render_preset", "Rendering preset", { "Original", "Economy", "Balanced", "Cinematic" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("gpu_culling", "GPU culling", { "Preset", "CPU", "Adaptive", "GPU" }, "Applies with Apply or at the next start. GPU culling needs modern lighting, the depth pre-pass and single-sample depth.")
+    combo("actor_stream", "Character streaming", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("animation_lod", "Distant animation LOD", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("horizon_ao", "Horizon AO", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("indirect_light", "Indirect light", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    check("ray_light", "Ray-traced indirect lighting",
+      "Experimental. Requires modern lighting and Vulkan ray queries. Off by default for every preset. Applies with Apply or at the next start.")
+    combo("planar_water", "Water reflections", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("light_shafts", "Cloud shadows and shafts", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
+    combo("world_light", "Local lighting and soft shadows", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Includes local character light, materials, exposure and terrain.")
+    combo("world_fx", "Mist and world interactions", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Includes footprints, ripples and weather detail.")
+    combo("surface_detail", "Material and foliage detail", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
     check("depth_prepass", "Depth Pre-pass",
       "Draws the zone's shapes once without lighting first, then lights only what is in front, so surfaces hidden behind others are not lit (modern lighting). Applies at once, so you can compare.")
+    combo("zone_light", "Coarse Lamp Light", { "Off", "2 x 1", "2 x 2" },
+      "Works out the light of lamps, torches and spells on the zone once per 2 or 4 pixels; sunlight and " ..
+      "textures stay sharp. Saves GPU time and power in lit cities, with a difference that is hard to see. " ..
+      "Needs modern lighting, the depth pre-pass, MSAA off and a GPU with variable-rate shading; " ..
+      "works with SMAA and every upscaler. Applies at once.")
+    combo("actor_lamps", "Character Lamp Light", { "Exact", "Fast" },
+      "Exact: every zone lamp lit at every pixel of a character. Fast: lamps far from a character and without " ..
+      "a shadow are worked out once per character; slightly faster, a small change to the picture " ..
+      "(modern lighting). Applies at once.")
     check("relief", "Ground Relief",
       "Texture packs built with photo ground and maps give the ground depth up close: stones and grass clumps hide one another and cast small shadows (modern lighting). Applies at once.")
     check("horizon_hills", "Horizon Hills",
@@ -1936,16 +2025,26 @@ local function pages()
   end
   ui.EndChild()
   ui.Separator()
-  local msaa = msaaAtStart ~= nil and API.settings.Option("msaa")
-  local upscaler = upscalerAtStart ~= nil and API.settings.Option("upscaler")
+  -- The settings the renderer takes when it is made (app/graphics_apply.h): 1 Apply makes it again with the saved
+  -- ones, 2 they wait for a restart. The texture pack always does.
+  local applyState = API.settings.Option("apply_graphics") or 0
   local pack = packAtStart ~= nil and API.settings.Option("texture_pack")
-  local restart = (msaa and msaa ~= msaaAtStart) or (pack and pack ~= packAtStart)
-    or (rayLightAtStart ~= nil and API.settings.Option("ray_light") ~= rayLightAtStart)
-    or (upscaler and upscaler ~= upscalerAtStart and (upscaler >= 2 or upscalerAtStart >= 2))
-  ui.TextDisabled(restart and "Restart to apply graphics changes" or "Changes save automatically")
+  local restart = applyState == 2 or (pack and pack ~= packAtStart)
+  local canApply = applyState == 1
+  ui.TextDisabled(restart and "Restart to apply graphics changes"
+    or canApply and "Apply makes the graphics changes now; the zone loads again"
+    or API.settings.Option("graphics_reverted") == 1 and "The graphics device was lost after Apply: the settings before it are back"
+    or "Changes save automatically")
   local doneWidth = 72 * U
   local hasUndo = canUndoPreset()
-  ui.SameLine(width - doneWidth - (hasUndo and 103 * U or 0))
+  ui.SameLine(width - doneWidth - (hasUndo and 103 * U or 0) - (canApply and 79 * U or 0))
+  if canApply then
+    if ui.Button("Apply", 72 * U, 28 * U) then API.settings.SetOption("apply_graphics", 1) end
+    if ui.IsItemHovered(ui.HoveredFlags.DelayShort) then
+      ui.SetTooltip("Makes the renderer again with the anti-aliasing, upscaler and Advanced rendering settings changed since the game started, all at once, behind a loading screen.")
+    end
+    ui.SameLine()
+  end
   if hasUndo then
     if ui.Button("Undo Preset", 96 * U, 28 * U) then
       for key, value in pairs(undoPreset.previous) do setOption(key, value) end

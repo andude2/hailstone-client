@@ -615,8 +615,8 @@ documented where users see them (`docs/plugins.md`, `docs/scripting-reference.md
   state and activation (`ability_state`, `use_ability`, `get_ability_data_bulk`, `get_raid_data_bulk`),
   same-zone/cross-zone warp and zone lookup calls (`teleport`, `zone_change`, `zone_safe_point`,
   `zone_id_by_short_name`), `with_imgui_frame` for headless ImGui init, `${Hailstone.Headless}` /
-  `${Hailstone.ViewerConnected}` TLOs, and ABI offset assertions. ABI 10 is the current merged table (upstream
-  ABI 4 plus the headless loot/inventory/task, spell-icon, and warp calls).
+  `${Hailstone.ViewerConnected}` TLOs, and ABI offset assertions. ABI 11 is the current merged table (upstream
+  ABI 4 including the UCS calls, plus the headless loot/inventory/task, spell-icon, and warp calls).
 - **MQ Lua / client**: `/notify` with the UI-less subset, `${Window[...].Open}` from connection state,
   `${Me.RezPending}` and `/rez`, item click reads (equipment effect then first clickable augment), `/crew` command
   family (`/crew`, `/crew <name>`, `/crew release`, `/crew launch <name>`, `/crew relay <text>`),

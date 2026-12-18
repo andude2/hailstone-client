@@ -188,8 +188,8 @@ close.
 | 4 | `target` | change the target: `/target`, `/assist`, `/xtarget`, ... |
 | 8 | `actions` | act: `/cast`, `/disc`, `/doability`, `/useitem`, `/attack`, `/memspellset`, `/pet`, `/loot`, `/autoinventory`, `/alternateadv` (`/alt`), `/split`, `/consent`, `/guilddelete`, non-movement `/keypress`, `/notify`, `/removebuff`, `/removepetbuff` and the window methods that act (`Window[...].DoOpen`, `.DoClose`, `.Child[...].LeftMouseUp`, `.RightMouseUp`); Hailstone's own item commands `/destroy`, `/destroycursor`, `/stowcursor`, `/exchange` and `/unequip`, and `use_ability`. No code presses Yes on a destroy's or a guild disband's question, by `/notify`, a window method or `hs.ClickChild`: only the player answers it |
 | 16 | `move` | move: `/face`, `/look`, movement `/keypress` (forward, jump, ...), `/follow`, `/sit`, `/stand`, `/duck`, `/camp` |
-| 32 | `chat` | speak: plain text, `/say`, `/tell`, `/g`, `/gu`, `/rs`, channels, emotes |
-| 64 | `events` | see chat lines: `mq.event`, `OnIncomingChat`, `OnIncomingPluginScriptChat`, and hide them (`OnFilterChat`) |
+| 32 | `chat` | speak: plain text, `/say`, `/tell`, `/g`, `/gu`, `/rs`, channels, emotes, `ucs_send` |
+| 64 | `events` | see chat lines with `mq.event`, `OnIncomingChat`, `OnIncomingPluginScriptChat`, hide them with `OnFilterChat`, choose an add-on channel with `ucs_channel` and receive messages with `ucs_subscribe` |
 | 128 | `ui` | draw windows: `mq.imgui.init`, `OnUpdateImGui` |
 | 256 | `packets` | see, change, drop and send raw packets (compiled plugins: `OnPacket`, `send_packet`) |
 | 512 | `extend` | change the client's rules as a server's own client does (compiled plugins: the server extension below) |
@@ -204,6 +204,43 @@ capabilities (`src/mq/commands.cpp`).
 - Hailstone's own commands need `commands`, except those that destroy or move items (`/destroy`, `/destroycursor`,
   `/stowcursor`, `/exchange`, `/unequip`), which need `actions`.
 - MQ's and plugins' commands declare what they need.
+
+## Add-on channels
+
+[Lua scripts](#ucs-messages-between-players) and [compiled plugins](#add-on-messages-over-ucs) can exchange
+short messages across computers and zones through the server's regular Universal Chat Service (UCS).
+This works on stock EQEmu with UCS running. It requires no special server configuration or server extension.
+
+Each add-on can choose a channel for its team. Use the same channel and topic on each participating client.
+For example, a raid add-on can derive a channel name from the raid leader, switch when the leader changes
+and unsubscribe on disband. Different teams can use the same topic in different channels. Channel names are
+case insensitive. Add-ons that omit the channel or select an empty name use the client's `HSAddons` channel.
+
+Each distinct channel uses one regular UCS slot. The first automatic listener requests a join. The client
+waits for UCS to confirm membership before sending. Several add-ons can share that membership. When the last
+automatic listener unsubscribes, the client leaves any channel it joined if leaving is allowed. It preserves
+player-owned memberships and the player's autojoin list. A full list keeps all existing channels. Reconnecting
+restarts automatic joins. An unanswered join times out after ten seconds. A late confirmation or a manual join while
+the request is pending leaves ownership with the player. Unsubscribe and subscribe again to retry.
+
+With `joined_only`, the add-on waits for existing membership and never requests a join or leave. The player
+uses the usual UCS controls for an invite- or password-controlled channel. Keep passwords out of shared settings
+and add-on messages.
+
+Choosing a channel and subscribing require `events`. Sending requires `chat`. Blocking `/chat` or `/join`
+disables delivery and sending, and blocking `/leave` prevents automatic departure. A chat block prevents
+sending. All add-ons share a limit of three sends in any rolling 60 seconds. Named and numbered channel
+messages from the player count toward this limit, but the client never delays player messages. This leaves
+room for player chat under EQEmu’s default minimum allowance of four attempts per minute. A rejected
+add-on send returns `rate limited` and is never queued.
+The client accepts up to 64 incoming messages per second. Server moderation, limits or connection loss can
+prevent delivery.
+
+On selected channels, the client keeps add-on messages out of chat windows, ordinary chat hooks and character
+chat logs. It hides membership summaries for automatic joins and leaves, and entry or departure announcements
+on automatically managed channels. Explicit channel lists, administrative notices and ordinary chat remain visible.
+**Anyone in the channel can read its traffic**, including clients without this feature. Servers can log it.
+Topics route messages. Check the UCS sender and validate the payload before displaying an offer or updating state.
 
 ## MacroQuest Lua scripts
 
@@ -750,6 +787,10 @@ compiled plugin does. Each part needs the same capability as in a compiled plugi
 | `register_class(class_id, name, short_name, like)` | a new player class (17-19) whose rules are stock class `like`'s (1-16); see "New classes" below (`extend`) |
 | `on_packet(stream, direction, opcode, fn)` | `fn(opcode, data)` for each such packet (`'world'` / `'zone'`, `'in'` / `'out'`, opcode 0 all): `true` drops it, a string replaces its data. At most 256 a script (each call adds one until the script ends; an error past them). Use `string.pack` / `string.unpack` for layouts (`packets`) |
 | `send_packet(stream, opcode, data)` | a packet to the server (`packets`) |
+| `ucs_channel(name [, joined_only])` | select a channel for this script's topics, status and sends (`events`). An empty name selects `HSAddons` |
+| `ucs_status()` | current state of this script's selection. See [UCS messages between players](#ucs-messages-between-players) |
+| `ucs_subscribe(topic, fn)` | receive `fn(sender, payload, topic)` on a script pulse. Pass nil to unsubscribe (`events`) |
+| `ucs_send(topic, payload)` | send a printable string on the selected channel (`chat`). Returns true on submission or false and a reason |
 | `ui_function(name, fn)`, `option{name, label, section, min, max, get, set}`, `menu(label, command)` | for its windows, as a compiled plugin's (`ui`); `hs.UI.plugins.Get("<script name>")`. A Lua social cannot call them (an error) |
 | `player()`, `spawn(id)`, `spawns()`, `spell(id)`, `item(slot [, sub])`, `buff(i)`, `xtarget(i)`, `raid()`, `eqstr(id, ...)`, `zone_name(id)`, `zone_long_name(id)`, `server()`, `world_container()`, `combine_pending()`, `inventory_revision()` | the game state as tables (`read`); see "Game state tables", "The raid roster" and "Item fields" below |
 | `spell(id)` display fields | raw spell data: `range`, `ae_range`, `push_back`, `duration_formula`, `duration_cap` (ticks), `spell_type`, `resist`, `resist_adj`, `spell_icon`, `category`, `subcategory`, `cast_on_you`, `cast_on_other`, `wear_off`, and `effects` (12 1-based entries with `effect`, `base`, `base2`, `max`, `formula`). Loaded record values, not computed descriptions |
@@ -763,6 +804,59 @@ compiled plugin does. Each part needs the same capability as in a compiled plugi
 | `train_aa(group)` | buys the next rank of an ability as `/alternateadv buy` does (no question), when the window's own check allows it; false, with nothing sent, otherwise. One rank a call; points and ranks change when the server answers (`actions`) |
 | `use_ability(kind, name)` | uses a skill (`"skill"`), combat ability (`"disc"`) or activated AA (`"aa"`) by name (a combat ability's also without its rank), an AA's group or a skill's number, as its hot button does; false when the player has none such (`actions`) |
 | `hold_autoskill(on)` | the Ability Book's autoskill uses nothing while held (its switch stays; the button shows "On (held)"); the hold goes when the script stops (`actions`) |
+
+#### UCS messages between players
+
+Scripts use [add-on channels](#add-on-channels) on the regular UCS connection. Each script starts with
+`HSAddons` selected. Subscribe before sending and check `ucs_status()` for `ready`. Joining takes time.
+Lua socials cannot select a channel, subscribe or send.
+
+Choose one channel per script. Use the same name on each participating client.
+
+- `ucs_channel('Team7')` or `ucs_channel('Team7', false)` allows automatic joining once a topic is subscribed.
+- `ucs_channel('Team7', true)` waits for existing membership. The player handles invitations or passwords
+  through normal UCS controls. Never give this API a password.
+- `ucs_channel('')` returns to `HSAddons`. A named channel uses 1–24 ASCII letters or digits,
+  starting with a letter. Names are case insensitive.
+
+A change moves the script's existing subscriptions and discards messages queued for its old selection.
+Invalid input leaves the previous choice in place. A valid choice stays selected even offline. The client
+never redirects a failed send to another channel. On older clients, check that `ucs_channel` exists before
+using a named channel.
+
+```lua
+local client = require('hailstone')
+if not client.ucs_channel then return end
+local ok, why = client.ucs_channel('Team7')
+if not ok then print(why) return end
+ok, why = client.ucs_subscribe('example.ready', function(sender, payload, topic)
+    if payload == 'ready' then print(sender .. ' is ready') end
+end)
+if not ok then print(why) return end
+
+-- Call from a player action, once the shared channel is ready.
+local function mark_ready()
+    return client.ucs_send('example.ready', 'ready')
+end
+```
+
+`ucs_status()` needs no capability. It returns `disabled` when the server blocks `/join` or `/chat`,
+`idle` without listeners on this channel, `offline` without a usable connection,
+`not joined` while waiting for player membership, `joining` during setup, `full` with no channel slot,
+`unavailable` if joining times out, or `ready`. Subscribing can succeed while the service is offline or disabled.
+Selection, subscription and send return true on success, otherwise false and a reason. A missing capability raises a Lua
+error. Send can also report `rate limited`. Submission does not confirm delivery.
+
+Use a distinct topic of 1–32 characters starting with a lowercase ASCII letter. The remaining characters may
+be lowercase ASCII letters, digits, underscores, dots or hyphens. Send 1–180 printable ASCII bytes. UCS supplies
+the sender. Anyone in the channel can see the data, so keep secrets out, check the sender and
+validate the payload. Never run received text as code or a command. Your own messages do not call your handler.
+
+A script can subscribe to 16 topics. A second function for the same topic replaces the first. Passing nil removes
+it. Both discard pending deliveries to the old function. The script queues up to 32 matching messages and drops
+any excess. At most eight handlers run per pulse. Keep handlers short and do not yield. Pausing or losing
+`events` discards pending messages and suspends delivery until the script resumes with permission. Stopping the
+script removes all its subscriptions.
 
 #### Collapsible chat groups from Lua
 
@@ -986,10 +1080,10 @@ a related service elsewhere.
 
 - `command_line`, `follow_profile`, `mount_profile` and `merchant_right_click`
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation`
-- `world_frame`, `world_frame_result`, `zone_display_name` and `spell_id_limit`
+- `world_frame`, `world_frame_result`, `zone_display_name`, `spell_id_limit` and `aa_string`
 
-The baseline in `tools/data/public_api.json` covers the current ABI 10 declarations: upstream ABI 4's prefix
-(through `get_spawn_page`) plus this branch's appended calls. An intentional break
+The baseline in `tools/data/public_api.json` covers the current ABI 11 declarations: upstream ABI 4's prefix
+(through `ucs_channel`) plus this branch's appended calls. An intentional break
 before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
 value kinds when extending the script module. Entries starting with an underscore are implementation details.
 
@@ -1137,6 +1231,39 @@ back to it. Its result is ignored: such a line cannot be hidden.
 
 Combat hit lines (melee and spell damage, heals) always arrive as the full sentence, whatever the player's Hit Modes,
 so a parser matches one form. A hook that rewrites such a line shows its rewrite in full.
+
+#### Add-on messages over UCS
+
+Scripts and compiled plugins share [add-on channels](#add-on-channels) and rate limits on the regular UCS
+connection. The client joins on the first subscription unless the plugin
+requires an existing membership. Add-on messages go directly to subscribers, outside the chat window
+and ordinary chat hooks. Anyone on the channel can read or send data. Validate the sender, topic and
+payload before updating local state. Keep secrets and executable commands out of messages.
+
+The following optional functions were appended to ABI 4. Check each with `HAILSTONE_HOST_HAS(host, field)`
+before calling it. As with other host functions, pass `host->host` first.
+
+- `ucs_channel(host, name, joined_only)` requires `events`. Select one channel for this plugin's existing
+  and future subscriptions, sends and status. Supply 1 to 24 ASCII letters or digits starting with a letter.
+  Use `ucs_channel(host, "Team7", 1)` to require membership the player arranged, for example through an
+  invitation or password. Never pass a password. A final argument of 0 permits automatic joining.
+  Use `ucs_channel(host, "", 0)` to restore the client's `HSAddons` channel. The call returns 1 when selected, even
+  offline. Invalid input or missing permission returns 0 and keeps the previous choice. Check the result
+  and wait for `ready` before sending.
+- `ucs_subscribe(host, topic, fn, user)` requires `events`. A topic matches `[a-z][a-z0-9_.-]{0,31}`.
+  A plugin can subscribe to 16 topics. The call returns 1 for success and 0 for failure. Registering the
+  same topic replaces its callback. Pass NULL for `fn` to unsubscribe. Unloading or losing `events` clears
+  the plugin's subscriptions. Registering a callback can succeed while UCS is unavailable.
+- The callback `void fn(void *user, const char *sender, const char *payload, const char *topic)` receives
+  the character name supplied by UCS and the matching message, without a local echo. The three strings
+  are valid until the callback returns.
+- `ucs_status(host, out, out_size)` needs no capability. It writes `disabled`, `idle` (no subscribers),
+  `offline`, `joining`, `full`, `unavailable`, `ready` or
+  `not joined` (waiting for membership). The return value is the full length, even if the NUL-terminated
+  output was cut to fit.
+- `ucs_send(host, topic, payload, why, why_size)` requires `chat`. Send 1 to 180 bytes of printable ASCII
+  when ready. A return value of 1 means the client submitted the message to UCS. Delivery is unconfirmed.
+  On failure the call returns 0 and can provide a reason such as `rate limited` in an optional buffer.
 
 #### The host table
 
@@ -1462,7 +1589,7 @@ the client runs it.
 
 #### Moving the player
 
-Calls added in ABI 10 after `spell_icon` (test `HAILSTONE_HOST_HAS` for each first):
+Calls added in ABI 11 after `spell_icon` (test `HAILSTONE_HOST_HAS` for each first):
 
 - `teleport(host, x, y, z, heading)` (`move`) moves the local player at once within the current zone to world
   coordinates `(x, y, z)` as `get_spawn` gives them (`x` is MacroQuest's Y, `y` its X), with heading 0..512
@@ -1525,11 +1652,12 @@ Several plugins may extend the client at once: they are asked in load order and 
 - A plugin built for an older ABI loads in a newer client, not the reverse. Upstream plugins built for ABIs 1
   through 4 still load. ABI 4 moved the client to Dear ImGui 1.93.0: ABI 3 and earlier plugins have no
   `OnUpdateImGui`, `imgui_context` or `web_view`. ABI 3 added the web pages, `web_*`, "Web pages" below.
-- This SDK reports ABI 10. The headless loot, inventory, task and spell-icon calls follow upstream's ABI 4 table,
-  which ends with `get_spawn_page` after `arg_node`; `teleport`, `zone_change`, `zone_safe_point` and
-  `zone_id_by_short_name` are appended after them without moving any earlier offset. Rebuild local plugins compiled
-  for the old headless ABI 5, 6, 7, 8 or 9. The client rejects those binaries because some offsets overlap
-  upstream's ABI 4 additions, and every ABI 6, 7, 8 or 9 offset after the calls upstream added ahead of them moved.
+- This SDK reports ABI 11. The headless loot, inventory, task, spell-icon and warp calls follow upstream's ABI 4
+  table, which ends with the UCS calls (`ucs_status`, `ucs_subscribe`, `ucs_send`, `ucs_channel`) after `arg_node`
+  and `get_spawn_page`; `teleport`, `zone_change`, `zone_safe_point` and `zone_id_by_short_name` are appended after
+  the headless calls. Rebuild local plugins compiled for the old headless ABI 5, 6, 7, 8, 9 or 10. The client
+  rejects those binaries because some offsets overlap upstream's additions, and every ABI 6 through 10 offset
+  after the calls upstream added ahead of them moved.
 - Calls can be added within an ABI. Test `HAILSTONE_HOST_HAS(host, open_bank)` before such a call and check each
   other optional slot by its own name, since an older client has a shorter table. Calls added since keep the ABI
   they were added in: `use_ability`, `ability_state`, `get_ability_data_bulk` and the other calls under "added
@@ -2954,6 +3082,11 @@ feature structs; a core feature goes in through its core field. An extension fea
 the chain, valid until `create`; the provider checks its support itself. If the device cannot be made with what the
 provider adds (a feature or extension the driver refuses), the client starts again without the provider and logs why.
 
+**Loaded again.** When the client makes its renderer again in a session (after a lost GPU device, or Options >
+Graphics' Apply), the provider is destroyed and its library unloaded with the old device, then loaded again for the
+new one and taken through the whole order from `hailstone_upscaler`. A provider keeps no state between loads; a
+runtime it loaded itself must stand being loaded and unloaded more than once in one process.
+
 A 0 or NULL from a required call, or an exception there, drops the provider; the client falls back to FSR 3.1
 (or its own temporal upscaler where the GPU cannot run FSR 3.1) and logs why. A failed `evaluate` drops it from
 the next frame.
@@ -3380,7 +3513,7 @@ players out of the world. Use the versioned form only once your players run a cl
   - A required compiled plugin still needs the player's approval of its bytes ("The server's compiled plugins ask
     first").
   - A required upscaler must be selected in Options and loaded. Find Upscaler in Modern under **Graphics & Display →
-    Advanced rendering**. It loads at the next start.
+    Advanced rendering**. Choose **Apply** or restart the client to load it.
   - A required tool is met by its intact installation; the client neither starts it nor can tell whether it runs.
 - **The server's own files** (its `scripts/` and `plugins/`, listed by hash at the zone-in) are not add-ons; the
   policy never refuses them. The server decides by sending them or not.
@@ -3422,10 +3555,13 @@ check). Its close box hides it until the next failure. Only the client's own int
 
 #### When blocking upscalers
 
-An upscaler loads at start, before any server is known, and cannot change while the client runs.
+An upscaler loads at start, before any server is known. In a session with server rules, Graphics **Apply** checks
+the proposed provider and its installed files before rebuilding. A blocked selection or removal of a required
+provider leaves the current renderer running. After a rebuild the client rechecks the loaded copy, even if the
+server rules did not change. A failure after admission warns the player without disconnecting them.
 
 An active upscaler the policy refuses, or whose loaded files no longer match its installed add-on, refuses entry with
-instructions to pick another and restart. Under `default = deny`, list permitted ones in `allow` (built-ins need no
+instructions to pick another and use Apply or restart. Under `default = deny`, list permitted ones in `allow` (built-ins need no
 entry). Requiring one excludes players whose hardware cannot run it.
 
 #### What a policy does not reach
@@ -3554,7 +3690,7 @@ The flags:
 Reading it back:
 
 - `get_map_policy(host,out)` requires `read`, the main thread and an initialized output size; it copies only the
-  caller's prefix.
+  caller's prefix, including older records with four-byte alignment.
 - Calling it from the same plugin's policy hook fails without writing output.
 - Both declarations are optional ABI3 tails: use `HAILSTONE_HOST_HAS` and hook-table sizes.
 
@@ -3641,6 +3777,11 @@ The roster is read with `get_raid_data_bulk` ("Buff, spawn, extended target, abi
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation` let an active
   extension supply plain text metadata and an extra loot question. They do not suppress the stock no-drop
   confirmation.
+- `aa_string(id, type)` lets a compiled server extension supply AA titles (dbstr type 1) and descriptions
+  (type 4). The host passes the rank's title or description string ID. Return a NUL-terminated string
+  that stays valid until the host copies it on return. An empty string answers the lookup. NULL lets the
+  next active provider answer, with the game folder's database as the fallback. This hook was appended
+  to ABI 4. Older hosts ignore it.
 - `zone_display_name(zone_id, instance_id)` changes only a display label (the HUD's and map's zone name), never
   protocol identity: the `Zone` TLO and `Zone.Name` keep the zone's long name.
 

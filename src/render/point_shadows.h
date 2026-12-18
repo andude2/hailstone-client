@@ -183,6 +183,34 @@ std::vector<float> point_shadow_occluder(std::span<const std::byte> texels, std:
 bool point_shadow_hidden(std::span<const float> occluder, const glm::vec3& light, float light_radius,
                          const glm::vec3& center, float radius);
 
+// A rectangle of a cube face's texels, columns x0..x1 and rows y0..y1, the ends excluded; empty when either is.
+struct PointShadowRect {
+    std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool empty() const { return x0 >= x1 || y0 >= y1; }
+    // Grows to hold `other` too.
+    void merge(const PointShadowRect& other);
+};
+
+// The texels a point in the box `lo`..`hi` (from the light) can be drawn on in face `face`, `size` texels a side: its
+// projection, one texel more each way (the rasteriser's texel centres and rounding); the whole face when the box
+// reaches the face's near plane.
+inline constexpr int kPointShadowTouchPad = 1;
+PointShadowRect point_shadow_face_rect(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi,
+                                       std::uint32_t size);
+
+// What the draws over a live cube's copy of its cache touched, a rectangle a face (docs/graphics.md, "Light shadows"):
+// outside them the live cube still holds the cache, so the next frame copies back only these (VkContext::
+// copy_point_shadow). `whole` when that is not known: the whole cube is copied.
+struct PointShadowTouched {
+    std::array<PointShadowRect, kPointShadowFaces> faces{};
+    std::uint32_t size = 0; // texels a face side
+    bool whole = true;
+    // Nothing touched yet, in faces of `size` texels a side.
+    static PointShadowTouched none(std::uint32_t size);
+    // A caster in the box `lo`..`hi` (from the light) drawn into face `face`.
+    void add(std::uint32_t face, const glm::vec3& lo, const glm::vec3& hi);
+};
+
 // The slots of the point shadow map from frame to frame.
 class PointShadows {
 public:
@@ -196,6 +224,7 @@ public:
         std::vector<PointShadowChunk> moving; // omitted from the cache, redrawn at the current pose
         std::uint64_t build = 0;              // which drawing of the cache (mark_built), 0 none
         std::vector<float> occluder;          // that cache's point_shadow_occluder once read back; empty until then
+        PointShadowTouched touched;           // what the last drawing over its live cube touched; whole when unknown
     };
     // A slot for a light that moves: drawn whole into its live cube each frame it is used.
     struct DynamicSlot {
@@ -235,6 +264,12 @@ public:
         slots_[slot].live = actors_or_objects || !slots_[slot].moving.empty();
     }
     PointShadowReach caster_reach(std::span<const assets::PointLight> lights) const;
+    // What this frame's drawing over a slot's live cube touched (draw_point_shadows), for the next frame's copy.
+    void set_touched(std::uint32_t slot, const PointShadowTouched& touched) { slots_[slot].touched = touched; }
+    // The live cubes' contents unknown (a recorded frame was never run): each is copied whole next.
+    void forget_touched() {
+        for (Slot& s : slots_) s.touched = PointShadowTouched{};
+    }
 
     // The occluder casters may be tested against (point_shadow_hidden) for a slot's cube this frame, `texture_ms` the
     // zone's shadow clock: none until read back, and none while a cutout in reach has changed since the cache was
@@ -249,6 +284,8 @@ public:
     std::span<const DynamicSlot> dynamic_slots() const { return dynamic_; }
     // The point shadow map the cubes were drawn into (VkContext::point_shadow_generation); a new one starts empty.
     std::uint32_t map = 0;
+    // The frames abandoned after recording when the live cubes were last drawn (VkContext::abandoned_frames).
+    std::uint64_t abandoned = 0;
     // The zone lights' slots; and all of them, the size of the map (VkContext::point_shadow_slots).
     std::uint32_t slot_count() const { return static_cast<std::uint32_t>(slots_.size()); }
     std::uint32_t total() const { return total_; }

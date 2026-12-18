@@ -11,6 +11,7 @@
 //
 // Not thread-safe; call update() every frame.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -3224,6 +3225,10 @@ public:
     // Moves the UCS connection (and the info it needs to stay on the same server/name) from a connection being
     // replaced to its successor, so a lease's release does not log L's chat server out and back in.
     static void transfer_chat_server(GameConnection& from, GameConnection& to);
+    // Hailstone extension, active only on a server that opts in and while an add-on listens.
+    std::string_view ucs_status(std::string_view channel = {}, bool joined_only = false) const;
+    std::string_view ucs_send(std::string_view topic, std::string_view payload,
+                              std::string_view channel = {}, bool joined_only = false); // empty on success
     // ---- client option commands (net/game_connection_options.cpp; game/option_commands.h) ----
     // /quit and /exit (Cmd_quit @0x4e63a0, Cmd_exit @0x4e64c0): the client closes the connection and quits; the app
     // takes the request once.
@@ -3996,6 +4001,11 @@ private:
     void send_chat_server_message(const std::string& text, bool via_world);
     void numbered_channel(int n, const std::string& text);
     void update_chat_server();
+    void update_addon_ucs();
+    bool receive_addon_ucs(const struct ChatServerEvent& e);
+    bool addon_ucs_joined(std::string_view channel) const;
+    bool addon_ucs_selected(std::string_view channel, bool automatic = false) const;
+    void addon_ucs_list(std::string_view list);
     void handle_chat_server_event(const struct ChatServerEvent& e);
     void reset_social_for_zone();
     std::string target_name_or(const std::string& args) const;
@@ -4703,6 +4713,26 @@ private:
     std::unique_ptr<ChatServer> chat_server_;
     std::optional<ChatServerInfo> chat_server_info_; // OP_SetChatServer2, until the zone is up
     bool chat_server_refresh_requested_ = false;
+    struct AddonUcs {
+        struct Room {
+            enum class State { Joining, Managed, Leaving, Unavailable };
+            std::string name;
+            State state;
+            std::int64_t deadline;
+        };
+        std::vector<Room> rooms; // only memberships initiated here may be released by the client
+        std::int64_t autojoin_deadline = 0;
+        std::int64_t next_join = 0;
+        bool quiet_summary = false;
+        // Stock UCS counts named and numbered sends together. Keep one of its four base
+        // attempts per minute for the player, who is never throttled by this client rule.
+        std::array<std::int64_t, 3> send_slots{};
+        void note_send(std::int64_t now) {
+            *std::min_element(send_slots.begin(), send_slots.end()) = now + 60000;
+        }
+        std::int64_t receive_window = 0;
+        int received = 0;
+    } addon_ucs_;
     std::string chat_copy_requested_;
     std::string chat_copy_recipient_;
     std::string afk_message_;

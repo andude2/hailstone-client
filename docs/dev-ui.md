@@ -8,6 +8,9 @@ Lua interfaces (Modern and Gamepad) use the versioned, modular `hs.UI` contract 
 `AlwaysVerticalScrollbar` and `AlwaysHorizontalScrollbar`, with Dear ImGui's values in ordinary and child windows.
 Internal and obsolete flags are not exported; use the window, popup or child functions for those scopes.
 
+When a Lua table uses `ui.TableFlags.SizingStretchProp`, new columns start at ImGui's minimum width
+until it measures their contents. Columns with existing width measurements keep them.
+
 The client uses [Dear ImGui](https://github.com/ocornut/imgui) (v1.93.0, fetched by `cmake/Dependencies.cmake`) for a minimal developer UI: log in, pick a server and a character, see basic in-game information. The Lua windows below replace it for play.
 
 ## Pieces
@@ -538,6 +541,13 @@ CONTRIBUTING.md link here. With the HUD cached, a window is kept between its inp
   work follows visible rows.
 - On a cached HUD a window that reads nothing time- or frame-dependent is not run at all while its inputs stay the
   same ([Kept windows](#kept-windows)).
+- Do not store a table made in this draw (an options table, a list, a plugin's state) in a file-level local from inside
+  a function. The generational collector makes a value stored in a loaded script's upvalue old at once, with all it
+  holds, so no minor collection frees it and it piles up until the next major one. Keep such values in a field of a
+  table made once (`state.opts = opts`) or in a local of the function. A file-level local that is set only when
+  something changed is fine.
+- A library that every window imports runs again at each import. Load pure data it needs once, in a global of the
+  folder, as `lib/theme.lua` does with `lib/palettes.lua` (`modern_palettes`).
 
 **Measuring.**
 
@@ -587,6 +597,8 @@ shown or hidden while it inherits the shared style. **Arrange** previews offsets
 sample world anchors. Name rules are evaluated in order and match literal names.
 Under **Shared defaults → Visibility**, enable **Show plates through walls** and apply the draft to show custom
 plates through walls and closed doors.
+Under **Shared defaults → Indicators**, use **Indicator scale** to size badges from 0.5 to 2.5 times their normal
+size. **Apply draft** saves the scale, including fractional values such as 1.25.
 
 **Standard Names** contains the regular nameplate visibility, highlighting, font and sizing controls. These settings
 apply immediately and use the character's existing preferences. Gamepad presents its nameplate controls in Options → Interface.
@@ -1053,7 +1065,8 @@ The main button's cascade menu keeps the game's rows and commands, laid out by `
 
 Modern's `options.lua` offers a category sidebar and searches across all categories. **Graphics & Display** puts quality
 presets, window settings and frame rates up front. Open **Advanced rendering** for individual rendering options and
-texture tools. **Addons** lists settings from active add-ons by add-on and section. Options registered without a
+texture tools; its Particles section has a Solo, Group and Raid choice per setting (graphics.md "Particles: particle
+sets"). **Addons** lists settings from active add-ons by add-on and section. Options registered without a
 section appear under **General**. The category remains available when there are no registered add-on settings.
 
 - Search matches every query word against setting labels, tooltips and section titles. It also matches the names of key
@@ -1748,6 +1761,19 @@ requests show as timed requests, about two a second. **Update every refresh** dr
   the next login; it quits regardless 60 s later). With
   `--no-vsync` the client presents unthrottled for that run too. `tools/perf_track.py` runs it each night (docs/ci.md
   "Nightly performance").
+- A frame's time is from the return of one real frame's `vkQueuePresentKHR` to the next (`app::PresentInterval`),
+  what reaches the display: a frame cap's sleep, a wait for a swapchain image and a wait inside the present count in
+  the frame they held back. Under a cap a late frame shows as a long frame; it used to be timed from after the cap's
+  sleep, which timed the cap. Frame generation's in-between frames are not counted, and a loop that presented nothing
+  adds no frame.
+- On a headless surface (SDL's offscreen driver, `VK_EXT_headless_surface`, as every headless bench runs) the
+  swapchain asks for 12 images (`render::kHeadlessSwapchainImages`, up to the surface's maximum); a window keeps its
+  usual count. Mesa's headless swapchain hands back the image presented one frame before once every 2^N - 1 frames
+  (N images), and that frame waits a whole GPU frame: with 5 images that was 3.2 % of frames, a false p99 and max in
+  every GPU-bound headless bench before this change.
+- The client's `--max-fps 0` lifts `display.max_fps` for the run, so an uncapped bench needs no ini change; before,
+  0 was taken as "not given" and the saved cap stayed. Use a nonnegative integer or `auto` (also accepted as `-1`).
+  Invalid arguments stop startup with an error so a typo cannot silently lift the cap.
 - The client also logs `bench-ui:` for HUD work, `bench-hud:` for repaint reasons (with `skip_unchanged=`, the
   `ui.skip_unchanged_refreshes` it ran with), and `bench-gpu:` for mean GPU pass times. The GPU timings are read
   when a frame slot can be reused, so they arrive a couple of frames behind the CPU timings.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -258,6 +259,17 @@ public:
     void cull_opaque(const FrameInfo& frame);
     void draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                     const game::ViewDistance& view, double time_seconds);
+    // The zone's light in a pass of its own (render/zone_light_pass.h, SceneOptions::zone_light): after draw_depth and
+    // before draw's opaque phase, on the frame's thread with no scene draws queued (it splits the scene's rendering:
+    // VkContext::zone_light_pass), the lit draws over the pre-pass write their light without the sun's direct term,
+    // at the option's rate; draw's opaque phase then reads it. light_pass_ready: whether this frame may run it (true
+    // does not promise that draw_light will: it also needs this frame's pre-pass). It runs only where the lamp light in
+    // view pays for it (zone_light_pays), weighed once a frame.
+    bool light_pass_ready(const glm::mat4& view_proj);
+    // The lamp light the last weighing found (light_pass_ready; zone_light_work), 0 before the first.
+    float light_work_weighed() const { return light_work_; }
+    bool draw_light(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                    const game::ViewDistance& view, double time_seconds);
     // The opaque and alpha-tested geometry into shadow cascade `cascade`, between VkContext::begin_shadow_cascade and
     // end_shadow_cascade; the cascades come from the last set_lighting. With kCoverLayer, the cover map
     // (render/cover_map.h): the opaque geometry only; with kWaterLayer, the water map: the water surfaces only. Only
@@ -276,8 +288,10 @@ public:
     };
     void point_reach(const glm::vec3& light, float radius, PointReach& out, bool cached = false) const;
     static PointReach prepared_point_reach(const Prepared& p, const glm::vec3& light, float radius, bool cached);
+    // With `touched`, each chunk drawn adds its box there.
     void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
-                           std::span<const PointShadowChunk> chunks, std::uint32_t face);
+                           std::span<const PointShadowChunk> chunks, std::uint32_t face,
+                           PointShadowTouched* touched = nullptr);
     // After sky and actor preparation, before recording the zone's drawing commands.
     void prepare_reflection(const FrameInfo& frame, const glm::mat4& vp, glm::vec3 eye,
                             VkDescriptorImageInfo clouds, class ActorRenderer* actors = nullptr,
@@ -349,6 +363,16 @@ public:
         return !draws_.empty() &&
                colour_after_opaque(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
                                    opaque_blends_background_);
+    }
+    // Whether the background (sky, haze, water backdrop) goes right after the pre-pass, before the zone's colour.
+    // Where WLD details blend over the background it must lie under them, so it cannot wait for the opaque zone;
+    // the pre-pass's depth already holds the opaque zone (the details write none), so the background's equal test at
+    // the clear depth shades only the samples the zone leaves open. Without the pre-pass it is drawn first.
+    static bool background_after_prepass(bool prepass, bool blends_background) { return prepass && blends_background; }
+    bool background_after_prepass() const {
+        return !draws_.empty() &&
+               background_after_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
+                                        opaque_blends_background_);
     }
     // How far the replacement models' levels of detail reach (render/lod_bands.h), times their own distances: the
     // tree detail setting (display.tree_detail). 0.25 to 4.
@@ -451,6 +475,8 @@ private:
     void create_lamp_pipeline(const std::filesystem::path& shader_dir);
     void compute_lamp_constants(const FrameInfo& frame);
     void upload_scene(std::uint32_t frame_slot);
+    // This frame slot's scene block from scene_ (upload_scene's last step but the instances' poses).
+    void write_scene_block(std::uint32_t frame_slot);
     void update_light_grid(std::uint32_t frame_slot);
     // What draw and draw_depth share: the geometry and the sets bound, the frame's scene uploaded. Returns the time
     // in milliseconds.
@@ -555,9 +581,12 @@ private:
     // Each zone light's shadowed entry this frame (LampShadowEntries; zone.frag's set 1 binding 5), one buffer per
     // frame in flight, with the lights each last gave an entry.
     static constexpr std::uint32_t kLampShadowBinding = 5;
-    // Each zone light's linear colour and flicker this frame (shaders/zone_lamps.comp; set 1 binding 6), one
-    // device buffer per frame in flight, filled by lamp_pipeline_ in share_light_grid.
+    // Each scene light's linear colour (kMaxSceneLights of them first), then each zone light's linear colour and
+    // flicker, and its linear colour and squared radius for characters and objects, this frame (shaders/zone_lamps.comp
+    // LampConstantsGpu; set 1 binding 6), one device buffer per frame in flight, filled by lamp_pipeline_ in
+    // share_light_grid.
     static constexpr std::uint32_t kLampConstantsBinding = 6;
+    static constexpr std::size_t kLampConstantsPerLamp = 2; // vec4s of LampConstantsGpu
     static constexpr std::uint32_t kLampConstantsGroup = 64; // zone_lamps.comp's local_size_x
     // The scene set's bindings (VkContext::zone_scene_layout).
     static constexpr std::uint32_t kSceneBindings = kLampConstantsBinding + 1;
@@ -602,9 +631,24 @@ private:
     float mirror_z_ = 0.0f;
     std::uint64_t mirror_frame_ = 0;
     bool cloud_shadows_ = false;
+    // Set 3: binding 0 the clouds' shade (update_shade), binding 1 the zone's light as its own pass left it
+    // (VkContext::zone_light_image, zone.frag kLightFetched). shade_sets_ hold a stand-in there (the first texture), so
+    // no draw binds the light target while it is being drawn; light_shade_sets_ hold the target itself, for the colour
+    // pass over the light pass alone, written again whenever the scene targets were made again (update_light_shade).
+    static constexpr std::uint32_t kShadeSet = 3; // its place in layout_ (begin_draw)
+    static constexpr std::uint32_t kShadeCloudBinding = 0;
+    static constexpr std::uint32_t kShadeLightBinding = 1;
+    static constexpr std::uint32_t kShadeBindings = 2;
     VkDescriptorSetLayout shade_layout_{};
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> shade_sets_{};
+    std::array<VkDescriptorSet, VkContext::kFramesInFlight> light_shade_sets_{};
+    // The VkContext::scene_targets_made count light_shade_sets_ were written at (0: not yet, the stand-in).
+    std::array<std::uint64_t, VkContext::kFramesInFlight> light_shade_made_{};
     void update_shade(std::uint32_t slot, VkDescriptorImageInfo clouds);
+    void write_shade_image(VkDescriptorSet set, std::uint32_t binding, VkDescriptorImageInfo image);
+    // Points light_shade_sets_[slot] at this frame's zone light target; false where there is none. On the frame's
+    // thread, before the slot's sets are bound.
+    bool update_light_shade(std::uint32_t slot);
     VkPipeline pipelines_[3]{};
     // SceneOptions::depth_prepass: the depth-only pipeline, and the opaque colour pipeline that tests equal and writes
     // no depth (the pre-pass wrote it). Built with the zone whether the pre-pass is on or not, so
@@ -618,6 +662,27 @@ private:
     bool visibility_frame_reported_ = false;
     std::uint64_t visibility_frame_ = 0;
     bool depth_drawn_ = false; // draw_depth wrote this frame's depth: the next opaque draw may test equal
+    bool light_drawn_ = false; // draw_light wrote this frame's light: the next opaque draw reads it
+    // draw_light's pipeline (zone.frag kLightOnly: into VkContext::zone_light_rendering, depth equal, the shading rate
+    // dynamic) and the colour pipeline over it (kLightFetched, as opaque_equal_pipeline_ otherwise); made where the
+    // pass can run on this device (light_pass_built).
+    VkPipeline light_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline opaque_light_pipeline_ = VK_NULL_HANDLE;
+    bool light_pass_built() const;
+    void create_light_pipelines(const std::filesystem::path& shader_dir, VkGraphicsPipelineCreateInfo info,
+                                VkBool32& light_only, VkBool32& light_fetched);
+    // The lamp light the light pass would move this frame (render/zone_light_pass.h zone_light_work): the zone lamps
+    // and dynamic lights that reach into `view_proj`'s frustum, each by the share of the screen it can cover.
+    float light_work(const glm::mat4& view_proj) const;
+    // light_pass_ready's choice by the light in view (zone_light_pays), made once a frame: the frame it was made in.
+    bool light_pays_ = false;
+    float light_work_ = 0.0f;
+    std::chrono::steady_clock::time_point light_switched_{}; // when light_pays_ last changed by the weighing
+    std::uint64_t light_pays_frame_ = std::numeric_limits<std::uint64_t>::max();
+    // The draws the light pass draws, and whose colour pass reads it: lit, in this frame's pre-pass.
+    bool in_light_pass(const Draw& d) const;
+    // The flags draw's push constants give `d` (`copies`: kWaterCopies where the water reads the copies).
+    std::uint32_t draw_flags(const Draw& d, std::uint32_t copies) const;
     VkPipeline depth_pipeline_ = VK_NULL_HANDLE;
     VkPipeline opaque_equal_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;

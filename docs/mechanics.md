@@ -1569,7 +1569,11 @@ required bit. In a pass:
 
 The client tests the zone mesh (CollisionMesh::for_each_on_segment), each spawn's last drawn pose
 (ActorRenderer::spawn_pose), a spawn drawn as a placeholder box as a sphere, and the doors' and objects' solid
-triangles. The DLL's actor test also meets an actor's passable triangles (in passes 1 and 2 at least); it is the same
+triangles. Before posing a model, the client checks whether the ray passes near enough to its origin. For a
+hovering body such as a Drixie, that check includes the reach of its animations
+(docs/graphics.md "Name plates: position"). Only the posed triangles can win the click. The space below the body stays empty.
+
+The DLL's actor test also meets an actor's passable triangles (in passes 1 and 2 at least); it is the same
 test for every actor (0x10046780), and LMouseUp only asks afterwards whether the actor it got is a ground item, a placed
 item or a switch. The client gives the pick a door's or ground object's (dropped item, ground spawn) passable triangles
 only when its model has no solid one (the Plane of Fire orb in Plane of Tranquility), keeps them out of movement and
@@ -3136,6 +3140,9 @@ Which group plays what:
     or none (0xfe); after anything else P08 (0x47): run, jump or fall, duck, posture change, instruments, a social,
     P08 itself.
   - An idle request (O01) after such an animation is O02 (0x48). A model without P08 / O02 plays P01 / O01.
+  - An idle fidget plays out: O01, O02 and the seated O03 (0x1a, 0x48, 0x49) are blend animations, which 0x4b0900
+    does not let a stand request (P01, P08, the seated loop) interrupt, so the stand the idle choice asks on every
+    frame after the fidget starts waits for its end (`game::choose_spawn_animation`). A walk, run or jump cuts it.
   - The stand does not replace what plays on a corpse, during a posture change, or while an unfinished action plays
     that 0x4b0900 says it may not interrupt. The stand keeps the same clip's phase (0x4b1ab3).
   - When the stand plays the follow-up, +0x10c4 becomes 0x20 after a named animation, else 0x47.

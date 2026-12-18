@@ -283,6 +283,43 @@ const AnimationClip* CharacterModel::clip(std::string_view c, bool holding) cons
     return clip(c);
 }
 
+const AnimationClip* CharacterModel::own_clip(std::string_view c, bool holding) const {
+    // `name` before any pack replaced it: pack_originals keeps the model's clip of each code a pack gave (none when it
+    // had none), and every other name is still the model's own.
+    auto own = [this](std::string_view name, bool& found) -> const AnimationClip* {
+        if (const auto o = pack_originals.find(name); o != pack_originals.end()) {
+            found = o->second.has_value();
+            return found ? &*o->second : nullptr;
+        }
+        const auto it = clips.find(name);
+        found = it != clips.end();
+        return found ? &it->second : nullptr;
+    };
+    bool found = false;
+    if (holding)
+        if (const auto a = held_aliases.find(c); a != held_aliases.end())
+            if (const AnimationClip* held = own(a->second, found)) return held;
+    const AnimationClip* a = own(c, found);
+    if (!found)
+        if (const auto alias = clip_aliases.find(c); alias != clip_aliases.end()) a = own(alias->second, found);
+    return a;
+}
+
+namespace {
+// A pack's `game:<code>` (a rule's target or a set's pick): the copy with the pack's [clip game:<code>] settings
+// apply_animation_packs made, its held take's when holding, else the model's own clip of the code (own_clip: not a
+// pack's clip of the same code).
+const AnimationClip* pack_game_clip(const CharacterModel& m, std::string_view name, bool holding) {
+    const std::string_view own = name.substr(kPackGamePrefix.size());
+    if (holding)
+        if (const auto held = m.held_aliases.find(own); held != m.held_aliases.end())
+            if (const auto it = m.clips.find(std::string(kPackGamePrefix) + held->second); it != m.clips.end())
+                return &it->second;
+    if (const auto it = m.clips.find(name); it != m.clips.end()) return &it->second;
+    return m.own_clip(own, holding);
+}
+} // namespace
+
 const AnimationClip* CharacterModel::clip(std::string_view c, bool holding, const PackState& state) const {
     // /debug_anipack off: the slots play the model's own clips, as without a pack
     if (!pack_rules.empty() && !animation_packs_enabled()) return clip(c, holding);
@@ -292,14 +329,14 @@ const AnimationClip* CharacterModel::clip(std::string_view c, bool holding, cons
             if (!r.classes.empty() && std::find(r.classes.begin(), r.classes.end(), state.class_id) == r.classes.end())
                 continue;
             if (r.weapons && (!state.weapons_known || (state.weapons & ~r.weapons) != 0)) continue;
-            if (r.clip.starts_with("game:")) return clip(std::string_view(r.clip).substr(5), holding);
             std::string_view name = r.clip;
-            if (name.starts_with("set:")) {
-                const auto set = pack_sets.find(name.substr(4));
+            if (name.starts_with(kPackSetPrefix)) {
+                const auto set = pack_sets.find(name.substr(kPackSetPrefix.size()));
                 if (set == pack_sets.end() || set->second.single.empty()) break;
                 const std::string* chosen = state.chooser ? state.chooser->choose(c, set->second) : nullptr;
                 name = chosen ? std::string_view(*chosen) : std::string_view(set->second.single.front());
             }
+            if (name.starts_with(kPackGamePrefix)) return pack_game_clip(*this, name, holding);
             if (const auto it = clips.find(name); it != clips.end()) return &it->second;
             break; // a rule naming an animation the pack lacks: the model's own
         }
@@ -1707,18 +1744,49 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     m.clips.emplace("", std::move(rest));
     make_classic_riding_clip(m);
 
-    // Rest-pose bounds.
-    std::vector<glm::mat4> world;
-    m.sample(m.clips.at(""), 0.0f, false, world);
-    glm::vec3 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
-    for (const auto& v : m.vertices) {
-        glm::vec3 p = glm::vec3(world[v.bones[0]] * glm::vec4(v.position, 1.0f));
-        lo = glm::min(lo, p);
-        hi = glm::max(hi, p);
-    }
-    m.bounds_min = m.vertices.empty() ? glm::vec3(0.0f) : lo;
-    m.bounds_max = m.vertices.empty() ? glm::vec3(0.0f) : hi;
+    m.measure_wld_bounds();
     return m;
+}
+
+void CharacterModel::measure_wld_bounds() {
+    hover.reset();
+    bounds_min = bounds_max = glm::vec3(0.0f);
+    if (vertices.empty()) return;
+
+    // WLD vertices are rigidly bound to one bone. Preserve the rest box for previews and tools.
+    std::vector<glm::mat4> world;
+    const auto point = [&](const SkinnedVertex& v) {
+        return glm::vec3(world[v.bones[0]] * glm::vec4(v.position, 1.0f));
+    };
+    const auto& rest = clips.at("");
+    sample(rest, 0.0f, false, world);
+    bounds_min = bounds_max = point(vertices.front());
+    for (const auto& v : vertices) {
+        const glm::vec3 p = point(v);
+        bounds_min = glm::min(bounds_min, p);
+        bounds_max = glm::max(bounds_max, p);
+    }
+
+    // Drixies hover entirely above their rest box. Keep ordinary stances on the rest top, and
+    // give a hovering body a fixed top from its standing pose so the plate never bobs with the wings.
+    const auto& stand = first_clip({"P01", "O01"});
+    if (&stand == &rest) return;
+    sample(stand, 0.0f, false, world);
+    float top = bounds_max.z;
+    for (const auto& v : vertices) {
+        const float z = point(v).z;
+        if (!(z > bounds_max.z)) return;
+        top = std::max(top, z);
+    }
+
+    // Both picking and culling need a conservative sphere before the current pose is available.
+    const auto limits = bone_reach(*this);
+    float reach = 0.0f;
+    for (const auto& v : vertices) {
+        const auto& limit = limits[v.bones[0]];
+        reach = std::max(reach, limit.x + limit.y * glm::length(v.position));
+    }
+    hover = HoverBounds{top, reach};
 }
 
 // An actor drawn by a plain DMSprite (no skeleton): the ships and boats of the character archives (BOAT, SHIP,

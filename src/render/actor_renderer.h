@@ -32,6 +32,7 @@
 #include "game/world_state.h"
 #include "render/actor_constants.h"
 #include "render/actor_dress_queue.h"
+#include "render/actor_lamps.h"
 #include "render/actor_layers.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
@@ -144,6 +145,10 @@ struct ActorRenderStats {
     std::size_t textures = 0;
     std::size_t missing_textures = 0; // textures that failed to load (drawn untextured)
     double cpu_ms = 0.0;      // last frame's CPU time in draw()
+    // Character Lamp Light, Fast (render/actor_lamps.h): this frame's records' counts and their CPU time (in
+    // upload_lighting); zero with it off.
+    ActorLampCounts lamps;
+    double lamp_ms = 0.0;
 };
 
 // Which of the actors' passes (opaque and alpha-tested, blended, additive) a draw_prepared call records. The scene
@@ -272,7 +277,7 @@ public:
     bool any_in_reach(const glm::vec3& light, float radius, std::span<const float> occluder = {}) const;
     void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius, std::uint32_t face,
                            std::uint32_t skip_spawn = 0, bool skip_around = false,
-                           std::span<const float> occluder = {});
+                           std::span<const float> occluder = {}, PointShadowTouched* touched = nullptr);
     // The shadow clip plane (CDisplay_SetShadowClipPlane: ShadowClipPlane x 5 + 10 units): only actors within `reach`
     // of `from` (the camera) cast shadows, into the cascades and the light cubes; 0 or less, all of them.
     void set_shadow_reach(const glm::vec3& from, float reach) {
@@ -436,6 +441,14 @@ public:
     // keep prepared_'s order, which the picture depends on.
     static void opaque_order(std::span<const glm::vec3> centers, std::span<const std::uint32_t> ids,
                              const glm::vec3& camera, std::vector<std::size_t>& order);
+    // record sweeps the opaque pass once per rasteriser state, each sweep in opaque_order, instead of setting the
+    // cull mode and front face part by part: on AMD each change rolls the GPU context, and hundreds of rolls a frame
+    // stalled the pass. The groups, in drawing order: one-sided parts of EQ-wound meshes, one-sided parts of EQG
+    // (mirrored) meshes, then all two-sided parts, whose front face nothing reads (no culling; the actor shaders read
+    // no gl_FrontFacing, the pipelines have no stencil or depth bias). Only depth ties between a part of one group
+    // and a part of another can tell this order from the per-character one.
+    static constexpr int kOpaqueStateGroups = 3;
+    static int opaque_state_group(bool two_sided, bool eqg) { return two_sided ? 2 : eqg ? 1 : 0; }
     // Whether a part in pass_part_range's range for `pass` is drawn there: an opaque part fading on its own
     // (`part_faded`: an M2 batch's alpha under kActorSurfaceFadedAlpha) in the blended pass alone, ahead of the
     // blended parts as a faded actor's opaque parts are; any other in its range.
@@ -472,6 +485,9 @@ public:
     // /debug_animinfo: describe_pose of the spawn as last drawn (render/actor_layers.h), empty when it was not drawn.
     // Main thread only.
     std::vector<std::string> describe_animation(std::uint32_t id) const;
+    // /debug_animtrace: one line of the spawn as last drawn (describe_clips, its position and heading), empty when it
+    // was not drawn.
+    std::string trace_animation(std::uint32_t id) const;
     // drawn_bone's pose of one spawn: model-space bones and the instance matrix, posed as bone_world poses them
     // when not valid, then read until marked stale. local/previous: pose_bones' scratch.
     struct BonePoseCache {
@@ -544,6 +560,11 @@ private:
     ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library, bool scene);
     void ensure_bones(std::size_t slot, std::uint32_t count);
     void ensure_descriptors(std::size_t slot);
+    // The scene renderer's Character Lamp Light records, one buffer per frame slot (render/actor_lamps.h).
+    void create_lamp_buffers();
+    // This frame's records (upload_lighting) where Fast can run: the modern lighting, the zone's grid shared, the
+    // lamps lit. False, nothing written, elsewhere: the draws take the exact pipelines.
+    bool write_lamp_records(const FrameInfo& frame);
     void write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer);
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
     struct Part {
@@ -916,6 +937,13 @@ private:
     ActorView last_view_;
     bool views_full_reported_ = false;
     VkPipeline pipelines_[3]{};
+    // The same with actor.frag's kLampSum (the scene's renderer only), drawn in a frame whose records were written.
+    VkPipeline lamp_pipelines_[3]{};
+    std::array<Buffer, VkContext::kFramesInFlight> lamp_buffers_{};
+    std::array<std::byte*, VkContext::kFramesInFlight> lamp_mapped_{};
+    std::optional<std::uint64_t> lamp_records_frame_; // VkContext::frames_begun() of the last records written
+    ActorLampSum lamp_sum_;
+    ActorLampRecord lamp_record_{}; // built here, then copied into the mapped buffer (write-only memory)
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
     VkPipeline silhouette_pipeline_ = VK_NULL_HANDLE; // draw_silhouette

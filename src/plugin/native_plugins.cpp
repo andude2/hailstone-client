@@ -60,6 +60,7 @@
 #include "game/zone_names.h"
 #include "mq/parse.h"
 #include "mq/tlo.h"
+#include "net/chat_server.h"
 #include "net/game_connection.h"
 #include "net/social_packets.h"
 #include "plugin/native_nameplates.h"
@@ -325,6 +326,13 @@ struct Loaded {
     // while it runs, so a line it writes there is not handed back to it.
     int (*plugin_script_chat)(const char*, std::uint32_t) = nullptr;
     bool in_plugin_script_chat = false;
+    struct UcsSubscription {
+        HailstoneUcsFn fn;
+        void* user;
+    };
+    std::map<std::string, UcsSubscription, std::less<>> ucs;
+    std::string ucs_channel;
+    bool ucs_joined_only = false;
     void (*update_imgui)() = nullptr;
     std::uint32_t built_abi = 0; // the ABI the plugin reported
     bool imgui_layout_matches = true; // ABI 4 plugins without the optional export use the documented build
@@ -750,6 +758,12 @@ public:
     std::optional<std::string> merchant_level(const net::GameConnection&, const net::Item& item) const override;
     std::optional<std::string> item_flags(const net::GameConnection&, const net::Item&,
                                          std::string_view) const override;
+    std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t id,
+                                         std::uint32_t type) const override {
+        if (!l_ || !h().aa_string) return std::nullopt;
+        const char* result = run(h().aa_string, id, type);
+        return result ? std::optional<std::string>(result) : std::nullopt;
+    }
     std::optional<std::string> item_description_append(const net::GameConnection&, const net::Item&) const override;
     std::uint64_t item_presentation_revision(const net::GameConnection&) const override {
         return l_ && h().item_presentation_revision ? run(h().item_presentation_revision) : 0;
@@ -1026,13 +1040,16 @@ int h_request_ui_refresh(void* h, std::uint32_t delay_ms) {
     return 1;
 }
 
-// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
-std::string_view hosted_word(const char* s) {
+// Refuse an overlong plugin argument instead of silently using a truncated name or message.
+std::string_view bounded_arg(const char* s, std::size_t limit) {
     if (!s) return {};
     std::size_t len = 0;
-    while (len <= 32 && s[len] != '\0') ++len;
-    return len == 0 || len > 32 ? std::string_view{} : std::string_view(s, len);
+    while (len <= limit && s[len] != '\0') ++len;
+    return len > limit ? std::string_view{} : std::string_view(s, len);
 }
+
+// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
+std::string_view hosted_word(const char* s) { return bounded_arg(s, 32); }
 
 int h_hosted_addon_status(void* h, const char* slot, const char* name, char* why, std::size_t why_size) {
     const Loaded& l = Loaded::of(h);
@@ -1085,10 +1102,13 @@ template <typename T> int give(T* out, const T& full) {
     using Size = decltype(T::size);
     if (!out) return 0;
     Size size{};
-    std::memcpy(&size, out, sizeof(size)); // an older prefix may have a smaller alignment than the current record
+    // An older prefix can be less aligned than T. Passing T* directly to memcpy
+    // lets the compiler assume the current record's alignment even on a byte copy.
+    void* storage = out;
+    std::memcpy(&size, storage, sizeof(size));
     if (size < sizeof(Size)) return 0;
-    std::memcpy(out, &full, std::min<std::size_t>(size, sizeof(T)));
-    std::memcpy(out, &size, sizeof(size));
+    std::memcpy(storage, &full, std::min<std::size_t>(size, sizeof(T)));
+    std::memcpy(storage, &size, sizeof(size));
     return 1;
 }
 
@@ -1209,6 +1229,67 @@ bool may_extend(Loaded& l, const char* what) {
 
 net::GameConnection* connection_of(const Loaded& l) {
     return l.host->env.connection ? l.host->env.connection() : nullptr;
+}
+
+int h_ucs_status(void* h, char* out, std::size_t out_size) {
+    const Loaded& l = Loaded::of(h);
+    const auto* c = connection_of(l);
+    return copy_out(c ? std::string(c->ucs_status(l.ucs_channel, l.ucs_joined_only)) : "offline", out, out_size);
+}
+
+int h_ucs_send(void* h, const char* topic, const char* payload, char* why, std::size_t why_size) {
+    Loaded& l = Loaded::of(h);
+    std::string_view reason;
+    if (l.unload_pending || !l.can(kCapChat) || !(caller_caps() & kCapChat)) reason = "denied";
+    else if (auto* c = connection_of(l))
+        reason = c->ucs_send(bounded_arg(topic, 32), bounded_arg(payload, 180), l.ucs_channel, l.ucs_joined_only);
+    else reason = "offline";
+    if (why && why_size) copy_out(std::string(reason), why, why_size);
+    return reason.empty() ? 1 : 0;
+}
+
+void register_ucs(Loaded& l) {
+    l.host->env.hooks->on_ucs(l.owner, [&l](std::string_view sender, std::string_view key, std::string_view payload) {
+        if (l.unload_pending || !l.can(kCapEvents)) return;
+        const auto it = l.ucs.find(key);
+        if (it == l.ucs.end()) return;
+        // A callback can replace or remove its own subscription. Borrow nothing from the map across it.
+        const auto sub = it->second;
+        const std::string from(sender), body(payload), topic(key);
+        guarded(l, "a UCS callback", [&] { sub.fn(sub.user, from.c_str(), body.c_str(), topic.c_str()); });
+    }, l.ucs_channel, l.ucs_joined_only);
+}
+
+int h_ucs_channel(void* h, const char* name, int joined_only) {
+    Loaded& l = Loaded::of(h);
+    if (!name || l.unload_pending || !l.can(kCapEvents) || !(caller_caps() & kCapEvents)) return 0;
+    const auto channel = bounded_arg(name, 24);
+    const bool manual = joined_only != 0;
+    // Only an explicit empty string requests the default. A rejected name must not redirect a send.
+    if (*name ? !net::ucs_channel_ok(channel) : manual) return 0;
+    if (iequal(l.ucs_channel, channel) && l.ucs_joined_only == manual) return 1;
+    l.ucs_channel = channel;
+    l.ucs_joined_only = manual;
+    if (!l.ucs.empty()) {
+        l.host->env.hooks->remove_ucs(l.owner);
+        register_ucs(l);
+    }
+    return 1;
+}
+
+int h_ucs_subscribe(void* h, const char* name, HailstoneUcsFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    const auto topic = bounded_arg(name, 32);
+    if (!l.can(kCapEvents) || !(caller_caps() & kCapEvents) || !net::ucs_topic_ok(topic)) return 0;
+    Hooks& hooks = *l.host->env.hooks;
+    if (!fn) {
+        if (l.ucs.erase(std::string(topic)) && l.ucs.empty()) hooks.remove_ucs(l.owner);
+        return 1;
+    }
+    if (l.unload_pending || (l.ucs.size() >= 16 && !l.ucs.contains(topic))) return 0;
+    if (l.ucs.empty()) register_ucs(l);
+    l.ucs.insert_or_assign(std::string(topic), Loaded::UcsSubscription{fn, user});
+    return 1;
 }
 
 constexpr std::uint32_t kNameplateCaps = kCapRead | kCapUi | kCapExtend;
@@ -2080,7 +2161,8 @@ int h_measure_binary(void* h, std::uint32_t kind, HailstoneBinaryMeasurement* ou
 int h_get_map_policy(void* h, HailstoneMapPolicy* out) {
     const auto& l = Loaded::of(h);
     std::uint32_t size = 0;
-    if (out) std::memcpy(&size, out, sizeof(size));
+    const void* storage = out; // same prefix alignment rule as give()
+    if (storage) std::memcpy(&size, storage, sizeof(size));
     if (!l.can(kCapRead) || l.map_policy_running || size < sizeof(size)) return 0;
     const auto* connection = connection_of(l);
     const auto policy = connection ? connection->server_ext().map_policy(*connection) : game::MapPolicy{};
@@ -4422,20 +4504,20 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     }
     if (got == 5) {
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 10 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 5; rebuild it with the ABI 11 SDK", name));
     }
     if (got == 6) {
         // The merged table puts upstream's register_class ahead of the ABI 6 calls, so every ABI 6 offset
         // after request_ui_refresh moved by one slot; an old ABI 6 plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 10 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 6; rebuild it with the ABI 11 SDK", name));
     }
     if (got == 7) {
         // The merged table puts upstream's hosted_addon_status and hosted_addon_running ahead of the
         // headless calls, so every ABI 7 offset after register_class moved by two slots; an old ABI 7
         // plugin would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 10 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 7; rebuild it with the ABI 11 SDK", name));
     }
     if (got == 8) {
         // The merged table puts upstream's WebSocket calls (ws_open through ws_error) and
@@ -4443,14 +4525,21 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         // hosted_addon_running moved by seven slots; an old ABI 8 plugin would call the wrong
         // host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 8; rebuild it with the ABI 10 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 8; rebuild it with the ABI 11 SDK", name));
     }
     if (got == 9) {
         // The merged table puts upstream's arg_node and get_spawn_page ahead of the headless calls,
         // so every ABI 9 offset after add_option_in_section moved by two slots; an old ABI 9 plugin
         // would call the wrong host functions.
         platform::unload_library(p.lib);
-        return refuse(std::format("{} uses the old headless plugin ABI 9; rebuild it with the ABI 10 SDK", name));
+        return refuse(std::format("{} uses the old headless plugin ABI 9; rebuild it with the ABI 11 SDK", name));
+    }
+    if (got == 10) {
+        // The merged table puts upstream's UCS calls (ucs_status through ucs_channel) ahead of the
+        // headless calls, so every ABI 10 offset after get_spawn_page moved by four slots; an old ABI 10
+        // plugin would call the wrong host functions.
+        platform::unload_library(p.lib);
+        return refuse(std::format("{} uses the old headless plugin ABI 10; rebuild it with the ABI 11 SDK", name));
     }
     if (got < 1 || got > HAILSTONE_PLUGIN_ABI) {
         platform::unload_library(p.lib);
@@ -4631,8 +4720,12 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.add_option_in_section = main_only<h_add_option_in_section>;
     p.table.arg_node = main_only<h_arg_node>;
     p.table.get_spawn_page = main_only<h_get_spawn_page>;
+    p.table.ucs_status = main_only<h_ucs_status>;
+    p.table.ucs_subscribe = main_only<h_ucs_subscribe>;
+    p.table.ucs_send = main_only<h_ucs_send>;
+    p.table.ucs_channel = main_only<h_ucs_channel>;
     // This branch's own calls (added in ABI 6), appended after upstream's table so its layout never
-    // moves; upstream's arg_node and get_spawn_page ahead of them moved their offsets in ABI 10.
+    // moves; upstream's UCS calls ahead of them moved their offsets in ABI 11.
     p.table.get_loot_data_bulk = main_only<h_get_loot_data_bulk>;
     p.table.loot_corpse = main_only<h_loot_corpse>;
     p.table.loot_item = main_only<h_loot_item>;
@@ -4869,6 +4962,10 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
                 l->tlo_caller->revoke();
                 l->tlo_caller.reset();
             }
+        }
+        if (!l->can(kCapEvents) && !l->ucs.empty()) {
+            m.env.hooks->remove_ucs(l->owner);
+            l->ucs.clear();
         }
         if (!l->can(kNameplateCaps)) remove_nameplates(*l);
         if (!l->can(kCapUi | kCapExtend)) {

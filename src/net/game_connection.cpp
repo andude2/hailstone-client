@@ -305,7 +305,7 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
     if (group_member && !valid_chat_group_text(event.text, kChatGroupMaxRowBytes)) return false;
     // Hit modes change presentation only: the chat log and incoming-chat parsers retain the complete sentence.
     // Hailstone: a plugin's or a script's own line (print, /echo, WriteChatf) stays out of the chat log, which holds
-    // what the game said, as a log parser expects. Chat is not written to the client's own log (logs/hailstone.log):
+    // what the game said, as a log parser expects. Chat is not written to the client's own log (logs/):
     // other players' words have no place there, and the player's chat log (/log) is where it is kept.
     // Hailstone: diagnostic_chat_log keeps the old client-log copy, off by default.
     {
@@ -450,6 +450,7 @@ void GameConnection::start(const WorldTicket& ticket) {
         handle_chat_server_event(event);
     }
     chat_server_.reset();
+    addon_ucs_ = {};
     chat_server_info_.reset();
     chat_server_refresh_requested_ = false;
     parcel_status_ = ParcelStatus::None;

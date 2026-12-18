@@ -110,6 +110,7 @@ PAGES = [
         ("docs/research/drive-headless.md", "Research-Drive-Headless"),
         ("docs/research/headless-crew-review.md", "Research-Headless-Crew-Review"),
         ("docs/research/device-loss.md", "Research-Device-Loss"),
+        ("docs/research/headless-boxes.md", "Research-Headless-Boxes"),
         ("docs/research/hosted-addons.md", "Research-Hosted-Addons"),
         ("docs/research/m2-characters.md", "Research-M2-Characters"),
         ("docs/research/plugin-v2-inventory.md", "Research-Plugin-v2-Inventory"),
