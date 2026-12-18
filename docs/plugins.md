@@ -1391,6 +1391,8 @@ a stock server nothing registers and nothing changes. Needs `extend`; added late
 - **take item clicks** (`item_right_click`, then the client's own with `right_click_item`, which needs `actions`)
   and fill the merchant list's level column (`list_level`).
 - **act** (with `actions`); see "Actions" below.
+- **move the player** (with `move`): `teleport` moves the local player within the zone and `zone_change` asks the
+  server to zone to a zone id; see "Moving the player" below.
 - **put spawns on the maps**; see "Spawns on the maps" below.
 - **keep files** for the server and for the character:
   - `server_config_dir` is `servers/<profile>/plugin-config/<name>/` (in the world too on a server without
@@ -1417,6 +1419,8 @@ a stock server nothing registers and nothing changes. Needs `extend`; added late
 | `eqstr` | a game string with its `%1` filled |
 | `ability_state` | whether a skill, a discipline or an activated AA is ready, and its remaining and reuse time, by name or number |
 | `server_info` | the server this login is on (the saved server's name, host and port, the world's name and address), to tell apart servers that send the same packets |
+| `zone_safe_point` | the current zone's safe point, in the same world coordinates as `get_spawn`'s x, y, z |
+| `zone_id_by_short_name` | a zone's id by its short name (any case), 0 when unknown |
 
 A spawn also carries rider, mercenary and GM flags, group membership, con colour and body types. Each struct starts
 with its size; the client fills what both know.
@@ -1455,6 +1459,28 @@ With `actions` a plugin can:
 
 Hooks: `before_use_skill` may refuse a skill's use, and `command_line` may rewrite a typed or scripted line before
 the client runs it.
+
+#### Moving the player
+
+Calls added in ABI 10 after `spell_icon` (test `HAILSTONE_HOST_HAS` for each first):
+
+- `teleport(host, x, y, z, heading)` (`move`) moves the local player at once within the current zone to world
+  coordinates `(x, y, z)` as `get_spawn` gives them (`x` is MacroQuest's Y, `y` its X), with heading 0..512
+  (negative keeps the current heading). It runs the client's own same-zone teleport (`DoTeleportB`), so the
+  movement body, the actor and the position report move together as they do for a server summon; the next
+  `OP_ClientUpdate` tells the server. It returns 1 when moved, 0 without a zone, while casting (stand 102), without
+  `move`, for a non-finite coordinate, or off the client's thread. The player's own movement rules (collision,
+  keys) take over at the destination as after a summon.
+- `zone_change(host, zone_id)` (`move`) asks the server to zone the player to `zone_id` (instance 0) as walking into
+  a zone line does: an `OP_ClientUpdate` with the current position, then `OP_ZoneChange` reason 0. The server
+  decides. Stock EQEmu accepts only a zone reachable by a zone point from the current zone (picking the nearest
+  to the player) and refuses the current zone; the request goes out and returns 1 whether the server accepts or
+  sends a cancel, and 0 when there is no zone, a zone change is already pending, or `zone_id` is 0 or above
+  0xffff.
+- `zone_safe_point(host, &x, &y, &z)` (`read`) writes the current zone's safe point (the `OP_NewZone` safe
+  coordinates) in the same world coordinates as `get_spawn`; 0 outside a zone.
+- `zone_id_by_short_name(host, short_name)` (`read`) gives a zone's id from the client's zone table (any case),
+  0 when unknown.
 
 #### Spawns on the maps
 
@@ -1499,10 +1525,11 @@ Several plugins may extend the client at once: they are asked in load order and 
 - A plugin built for an older ABI loads in a newer client, not the reverse. Upstream plugins built for ABIs 1
   through 4 still load. ABI 4 moved the client to Dear ImGui 1.93.0: ABI 3 and earlier plugins have no
   `OnUpdateImGui`, `imgui_context` or `web_view`. ABI 3 added the web pages, `web_*`, "Web pages" below.
-- This SDK reports ABI 10. The headless loot, inventory and task calls follow upstream's ABI 4 table, which ends
-  with `get_spawn_page` after `arg_node`. Rebuild local plugins compiled for the old headless ABI 5, 6, 7, 8 or
-  9. The client rejects those binaries because some offsets overlap upstream's ABI 4 additions, and every ABI 6,
-  7, 8 or 9 offset after the calls upstream added ahead of them moved.
+- This SDK reports ABI 10. The headless loot, inventory, task and spell-icon calls follow upstream's ABI 4 table,
+  which ends with `get_spawn_page` after `arg_node`; `teleport`, `zone_change`, `zone_safe_point` and
+  `zone_id_by_short_name` are appended after them without moving any earlier offset. Rebuild local plugins compiled
+  for the old headless ABI 5, 6, 7, 8 or 9. The client rejects those binaries because some offsets overlap
+  upstream's ABI 4 additions, and every ABI 6, 7, 8 or 9 offset after the calls upstream added ahead of them moved.
 - Calls can be added within an ABI. Test `HAILSTONE_HOST_HAS(host, open_bank)` before such a call and check each
   other optional slot by its own name, since an older client has a shorter table. Calls added since keep the ABI
   they were added in: `use_ability`, `ability_state`, `get_ability_data_bulk` and the other calls under "added

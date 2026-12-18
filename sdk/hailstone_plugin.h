@@ -27,7 +27,8 @@
  * Compatibility: the tables carry their size. Upstream ABIs 1 through 4 keep their field offsets.
  * ABI 10 is upstream ABI 4 (with register_class, hosted_addon_status and hosted_addon_running, the
  * WebSocket calls, add_option_in_section, arg_node and get_spawn_page last) followed by the headless
- * loot, inventory, task and spell-icon calls. Rebuild plugins built with the old headless ABI 5, 6, 7,
+ * loot, inventory, task, spell-icon and warp calls (teleport, zone_change, zone_safe_point,
+ * zone_id_by_short_name). Rebuild plugins built with the old headless ABI 5, 6, 7,
  * 8 or 9, whose offsets differ. Test HAILSTONE_HOST_HAS before using calls that an older host may lack.
  *
  * Plain C, no C++ types across the boundary: build with any compiler. Every string the client passes is valid only
@@ -1532,6 +1533,26 @@ typedef struct PluginHostApi {
      * ImGui::Image during OnUpdateImGui. Set out->size = sizeof(*out) first; returns 1 when found, 0 otherwise
      * (headless, unknown icon, or missing READ/UI). Added in ABI 6 after task_rows: test HAILSTONE_HOST_HAS first. */
     int (*spell_icon)(void* host, uint32_t icon, HailstoneNameplateImage* out);
+    /* MOVE. Move the local player at once within the current zone to (x, y, z), the zone's world coordinates as
+     * HailstoneSpawn x/y/z (x is MacroQuest's Y, y its X), with heading 0..512 (negative keeps the player's
+     * heading). The client's own same-zone teleport (DoTeleportB) moves the movement body and the reported
+     * position together, as a server summon does. Returns 1 when moved, 0 without a zone, while casting
+     * (stand 102), without MOVE or off the client's thread. Added in ABI 10 after spell_icon: test
+     * HAILSTONE_HOST_HAS(host, teleport) first. */
+    int (*teleport)(void* host, float x, float y, float z, float heading);
+    /* MOVE. Ask the server to zone the player to zone_id (instance 0), as walking into a zone line does: an
+     * OP_ClientUpdate with the current position, then OP_ZoneChange reason 0. The server decides: stock EQEmu
+     * accepts only a zone reachable by a zone point from the current zone (nearest the player), and refuses the
+     * current zone. Returns 1 when the request went out, 0 when refused or a zone change is already pending.
+     * Added in ABI 10 after teleport: test HAILSTONE_HOST_HAS(host, zone_change) first. */
+    int (*zone_change)(void* host, uint32_t zone_id);
+    /* READ. The current zone's safe point (the NewZone safe coordinates) in the same world coordinates as
+     * HailstoneSpawn x/y/z. Returns 1 when written, 0 outside a zone, without READ or off the client's
+     * thread. Added in ABI 10 after zone_change: test HAILSTONE_HOST_HAS(host, zone_safe_point) first. */
+    int (*zone_safe_point)(void* host, float* x, float* y, float* z);
+    /* READ. A zone's id by its short name (any case), 0 when unknown, without READ or off the client's thread.
+     * Added in ABI 10 after zone_safe_point: test HAILSTONE_HOST_HAS(host, zone_id_by_short_name) first. */
+    uint32_t (*zone_id_by_short_name)(void* host, const char* short_name);
 } PluginHostApi;
 /* What hosted_addon_status answers. The values are stable. */
 #define HAILSTONE_HOSTED_NOT_MANAGED 0

@@ -44,6 +44,7 @@
 #include "core/sha256.h"
 #include "game/chat_text.h"
 #include "game/combat.h"
+#include "game/coords.h"
 #include "game/dbstr_types.h"
 #include "game/eq_names.h"
 #include "game/item_links.h"
@@ -341,6 +342,7 @@ struct Loaded {
     int chain_id = 0;
     bool extend_denied = false; // said once that it lacks HAILSTONE_CAP_EXTEND
     bool read_denied = false;   // ... HAILSTONE_CAP_READ (the readers)
+    bool move_denied = false;   // ... HAILSTONE_CAP_MOVE (teleport, zone_change)
     bool web_denied = false;    // ... HAILSTONE_CAP_WEB (web_*)
     std::atomic<bool> thread_warned{false}; // said once that it called the host from another thread
     bool asks_ui_refresh = false; // it called request_ui_refresh: its OnUpdateImGui may skip routine refreshes
@@ -1924,6 +1926,58 @@ int h_get_follow_status(void* h, HailstoneFollowStatus* out) {
     const auto actor = c->world().spawns.find(status.target_id);
     if (actor != c->world().spawns.end()) status.target_incarnation = actor->second.incarnation;
     return give(out, status);
+}
+int h_teleport(void* h, float x, float y, float z, float heading) {
+    auto& l = Loaded::of(h);
+    if (!l.active) return 0;
+    if (!l.can(kCapMove)) {
+        if (!l.move_denied) l.denied("teleport", kCapMove);
+        l.move_denied = true;
+        return 0;
+    }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(heading)) return 0;
+    auto* c = connection_of(l);
+    if (!c || !c->in_zone() || !l.host->env.teleport) return 0;
+    return l.host->env.teleport(x, y, z, heading) ? 1 : 0;
+}
+int h_zone_change(void* h, std::uint32_t zone_id) {
+    auto& l = Loaded::of(h);
+    if (!l.active) return 0;
+    if (!l.can(kCapMove)) {
+        if (!l.move_denied) l.denied("zone_change", kCapMove);
+        l.move_denied = true;
+        return 0;
+    }
+    if (zone_id == 0 || zone_id > 0xffffu) return 0;
+    auto* c = connection_of(l);
+    if (!c || !c->in_zone()) return 0;
+    const game::Spawn* me = c->world().player();
+    if (!me) return 0;
+    return c->request_zone_change(static_cast<std::uint16_t>(zone_id), 0, me->position) ? 1 : 0;
+}
+int h_zone_safe_point(void* h, float* x, float* y, float* z) {
+    const net::GameConnection* c = readable(Loaded::of(h), "zone_safe_point");
+    if (!c || !x || !y || !z || !c->in_zone()) return 0;
+    const auto& info = c->zone_info();
+    if (!info) return 0;
+    const glm::vec3 point = game::server_to_world({info->safe_x, info->safe_y, info->safe_z});
+    *x = point.x;
+    *y = point.y;
+    *z = point.z;
+    return 1;
+}
+std::uint32_t h_zone_id_by_short_name(void* h, const char* short_name) {
+    Loaded& l = Loaded::of(h);
+    if (!l.can(kCapRead)) {
+        if (!l.read_denied) l.denied("zone_id_by_short_name", kCapRead);
+        l.read_denied = true;
+        return 0;
+    }
+    if (!short_name) return 0;
+    std::size_t length = 0;
+    while (length < 64 && short_name[length]) ++length;
+    if (length == 0 || length == 64) return 0;
+    return game::zone_id_by_short_name(std::string_view(short_name, length));
 }
 std::uint32_t h_get_memorized_spell(void* h, std::uint32_t index) {
     const auto* c = readable(Loaded::of(h), "get_memorized_spell");
@@ -4593,6 +4647,10 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.inventory_rows_v2 = main_only_or<h_inventory_rows_v2, -1>;
     p.table.task_rows = main_only_or<h_task_rows, -1>;
     p.table.spell_icon = main_only<h_spell_icon>;
+    p.table.teleport = main_only<h_teleport>;
+    p.table.zone_change = main_only<h_zone_change>;
+    p.table.zone_safe_point = main_only<h_zone_safe_point>;
+    p.table.zone_id_by_short_name = main_only<h_zone_id_by_short_name>;
     Hooks& hooks = *m.env.hooks;
     Loaded* lp = &p;
     // Each callback runs with the plugin's capabilities and counts as the plugin being busy (no unloading under it).

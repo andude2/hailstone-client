@@ -39,6 +39,7 @@
 //   /probehostedrun <slot> <name> <0|1>  hosted_addon_running
 //   /probespellsbyname [n] name  get_spells_by_name_data_bulk for that name the same way, printed as /probespells
 //   does
+//   /probezone  teleport, zone_change, zone_safe_point and zone_id_by_short_name: their answers in one line
 //   /probeloot [n]  get_loot_data_bulk the same way, through HS_BulkLootHeader / HS_BulkLootRecord; one line per item
 //   /probelootact open <corpse> | item <slot> <auto> | itemshift <slot> <auto> <shift> <ctrl> | all | end | confirm
 //   <yes>  the loot actions by their return; /probefreeinv  free_inventory_slots; /probecanloot <corpse>
@@ -162,6 +163,14 @@ static_assert(offsetof(PluginHostApi, task_rows) ==
               offsetof(PluginHostApi, inventory_rows_v2) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, spell_icon) ==
               offsetof(PluginHostApi, task_rows) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, teleport) ==
+              offsetof(PluginHostApi, spell_icon) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, zone_change) ==
+              offsetof(PluginHostApi, teleport) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, zone_safe_point) ==
+              offsetof(PluginHostApi, zone_change) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, zone_id_by_short_name) ==
+              offsetof(PluginHostApi, zone_safe_point) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HS_BulkLootHeader) == HS_BULK_LOOT_HEADER_SIZE);
 static_assert(sizeof(HS_BulkLootRecord) == HS_BULK_LOOT_RECORD_SIZE);
 
@@ -1574,6 +1583,27 @@ void probe_spells_by_name(void*, const char* args) {
     print_spells(buf, r);
 }
 
+// /probezone: zone_id_by_short_name, zone_safe_point, teleport (including a NaN refused) and zone_change (a zero and
+// too-large zone refused), each by its answer.
+void probe_zone(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, teleport) || !HAILSTONE_HOST_HAS(host, zone_change) ||
+        !HAILSTONE_HOST_HAS(host, zone_safe_point) || !HAILSTONE_HOST_HAS(host, zone_id_by_short_name)) {
+        WriteChatf("[Probe] zone missing");
+        return;
+    }
+    const std::uint32_t id = host->zone_id_by_short_name(host->host, "qeynos2");
+    const std::uint32_t unknown = host->zone_id_by_short_name(host->host, "no_such_zone");
+    float x = -1.0f, y = -1.0f, z = -1.0f;
+    const int safe = host->zone_safe_point(host->host, &x, &y, &z);
+    const int moved = host->teleport(host->host, 12.5f, -3.5f, 4.0f, 128.0f);
+    const int invalid = host->teleport(host->host, std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f);
+    const int none = host->zone_change(host->host, 0);
+    const int large = host->zone_change(host->host, 70000);
+    const int changed = host->zone_change(host->host, 2);
+    WriteChatf("[Probe] zone %u %u safe %d %.1f %.1f %.1f moved %d invalid %d change %d %d %d", id, unknown, safe, x,
+               y, z, moved, invalid, none, large, changed);
+}
+
 // The plugin's bulk buffer, under commands named after this copy of the plugin (/<name>buf...), so that a second copy
 // loaded beside it can be asked from inside the first's command with DoCommand. Each line starts "[Probe] <name>".
 //   buf              acquire, then acquire again (the same buffer?); kept, never released here
@@ -1766,6 +1796,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probelendinner", probe_lend_inner, nullptr);
     AddCommand("/probechatthread", probe_chat_thread, nullptr);
     AddCommand("/probespellsbyname", probe_spells_by_name, nullptr);
+    AddCommand("/probezone", probe_zone, nullptr);
     for (const char* what : buffer_commands)
         AddCommand(own_command(what).c_str(), probe_buffer, const_cast<char*>(what));
     AddTopLevelObject("Probe", probe_tlo, nullptr);

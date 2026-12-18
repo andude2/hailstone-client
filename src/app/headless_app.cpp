@@ -1147,6 +1147,8 @@ int run_headless(HeadlessOptions options) {
     // disables both, as an empty profile would in the graphical client.
     const std::string server_label = ticket.server_name;
     const std::string account_label = options.user;
+    // NativeEnv::teleport (host->teleport), assigned to the teleport_b below once it exists; no callback until then.
+    std::function<bool(float, float, float, float)> plugin_teleport;
     AutomationEnv env;
     env.install_dir = platform::install_dir();
     env.data_dir = platform::data_dir();
@@ -1157,6 +1159,9 @@ int run_headless(HeadlessOptions options) {
     };
     env.profile_name = [&server_label] { return server_label; };
     env.connection = [&conn] { return conn.get(); };
+    env.teleport = [&plugin_teleport](float x, float y, float z, float heading) {
+        return plugin_teleport && plugin_teleport(x, y, z, heading);
+    };
     Config startup_config;
     startup_config.load(default_config_path());
     env.script_autoload = startup_config.get("scripts.autoload").value_or("");
@@ -1511,6 +1516,17 @@ int run_headless(HeadlessOptions options) {
             log::info("headless: moved within the zone to ({:.1f}, {:.1f}, {:.1f})", p.x, p.y, p.z);
         }
         return ok;
+    };
+    plugin_teleport = [&](float x, float y, float z, float heading) -> bool {
+        if (!conn || !conn->in_zone() || conn->zone_change_pending()) return false;
+        if (heading < 0.0f) heading = game::yaw_to_heading(yaw);
+        game::TeleportBArgs a;
+        a.zone = static_cast<std::int32_t>(conn->current_zone_dword());
+        a.x = x;
+        a.y = y;
+        a.z = z;
+        a.heading = heading;
+        return teleport_b(a);
     };
     // A zone line under the feet (game/zone_lines.h): DoTeleport as the
     // graphical client's region_teleport runs it, with only the connection

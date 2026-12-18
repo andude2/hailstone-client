@@ -560,6 +560,17 @@ public:
         aenv.autoload = drive_mode_ ? std::string() : config_.get("plugins.autoload").value_or("*");
         aenv.script_autoload = drive_mode_ ? std::string() : config_.get("scripts.autoload").value_or("");
         aenv.connection = [this] { return conn_.get(); };
+        aenv.teleport = [this](float x, float y, float z, float heading) -> bool {
+            if (parked_conn_ || !conn_ || !conn_->in_zone() || conn_->zone_change_pending()) return false;
+            if (heading < 0.0f) heading = game::yaw_to_heading(local_body_movement_ ? local_body_yaw_ : yaw_);
+            game::TeleportBArgs a;
+            a.zone = static_cast<std::int32_t>(conn_->current_zone_dword());
+            a.x = x;
+            a.y = y;
+            a.z = z;
+            a.heading = heading;
+            return teleport_b(a, "plugin teleport");
+        };
         aenv.server_name = [this] { return char_view_.server_name; };
         aenv.actors_network = config_.get("actors.network").value_or("local") != "off";
         aenv.account_name = [this] { return login_view_.username; };

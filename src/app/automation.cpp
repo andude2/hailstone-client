@@ -537,6 +537,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     ne.nameplates = &m.nameplates;
     ne.web = m.env.web;
     ne.connection = [&m] { return m.conn(); };
+    ne.teleport = m.env.teleport;
     ne.world_placement_scene = m.env.world_placement_scene;
     ne.world_placement_input_allowed = m.env.world_placement_input_allowed;
     ne.max_camera_distance = m.env.max_camera_distance;

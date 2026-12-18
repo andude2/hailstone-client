@@ -1491,7 +1491,11 @@
         "int(*inventory_rows)(void*host,HailstoneInventoryRow*out,uint32_t capacity)",
         "int(*inventory_rows_v2)(void*host,HailstoneInventoryRowV2*out,uint32_t capacity)",
         "int(*task_rows)(void*host,HailstoneTaskRow*tasks,uint32_t tasks_capacity,HailstoneTaskObjective*objectives,uint32_t objectives_capacity,uint32_t*objectives_total,uint32_t*revision)",
-        "int(*spell_icon)(void*host,uint32_t icon,HailstoneNameplateImage*out)"
+        "int(*spell_icon)(void*host,uint32_t icon,HailstoneNameplateImage*out)",
+        "int(*teleport)(void*host,float x,float y,float z,float heading)",
+        "int(*zone_change)(void*host,uint32_t zone_id)",
+        "int(*zone_safe_point)(void*host,float*x,float*y,float*z)",
+        "uint32_t(*zone_id_by_short_name)(void*host,const char*short_name)"
       ],
       "packed": false,
       "tag": "PluginHostApi"

@@ -73,6 +73,9 @@ struct AutomationEnv {
     std::function<std::optional<mq::CursorHold>()> cursor_attachment;
     std::function<void(double degrees, bool fast)> face;       // MQ degrees, clockwise from north
     std::function<void(float camera_angle)> look;              // /look: MQ's CameraAngle (-128..128)
+    // A plugin's teleport (NativeEnv::teleport): world x/y/z as HailstoneSpawn, heading 0..512 (negative keeps the
+    // current heading). False when there is no active in-zone character to move (parked, zoning, casting).
+    std::function<bool(float x, float y, float z, float heading)> teleport;
     std::function<bool(std::string_view command, int mode)> keypress; // /keypress (0 tap, 1 hold, 2 release)
     std::function<void()> raise_window; // /foreground
     std::function<nav::NavControl*()> nav; // /nav, /moveto and the Navigation TLO (app/navigator.h); null: none

@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <deque>
@@ -68,6 +69,7 @@ struct Host {
     std::vector<std::pair<int, std::string>> used, checked; // use_ability, ability_state (kind and name)
     bool ability_ready = true;
     std::vector<plugin::AbilityBulkRow> ability_rows; // get_ability_data_bulk's rows
+    std::vector<std::array<float, 4>> teleports; // NativeEnv::teleport's calls (x, y, z, heading)
     std::optional<plugin::WorldPlacementScene> placement_scene;
     std::vector<std::pair<plugin::Stream, net::AppPacket>> packets;
     std::unique_ptr<mq::Commands> commands;
@@ -118,6 +120,10 @@ struct Host {
         ne.web = web;
         ne.ui = ui;
         ne.connection = [this] { return world.conn.get(); };
+        ne.teleport = [this](float x, float y, float z, float heading) {
+            teleports.push_back({x, y, z, heading});
+            return true;
+        };
         ne.world_placement_scene = [this] { return placement_scene; };
         ne.world_placement_input_allowed = [this] { return placement_scene.has_value(); };
         ne.extensions = extensions.get();
@@ -828,6 +834,42 @@ TEST_CASE("native plugins: task_rows gives the active tasks and objectives for a
     h.printed.clear();
     h.run("/probetasks");
     CHECK(h.printed_line("[Probe] tasks -1 -1 obj 0 rev 0"));
+}
+
+TEST_CASE("native plugins: warp calls move the player, convert the safe point and look up zones") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    net::NewZone nz;
+    nz.safe_x = 20.0f;
+    nz.safe_y = 10.0f;
+    nz.safe_z = 3.0f;
+    net::GameConnectionTestAccess::new_zone(*h.world.conn) = nz;
+    h.run("/probezone");
+    CHECK(h.printed_line("[Probe] zone 2 0 safe 1 10.0 20.0 3.0 moved 1 invalid 0 change 0 0 0"));
+    REQUIRE(h.teleports.size() == 1);
+    CHECK(h.teleports[0][0] == doctest::Approx(12.5f));
+    CHECK(h.teleports[0][1] == doctest::Approx(-3.5f));
+    CHECK(h.teleports[0][2] == doctest::Approx(4.0f));
+    CHECK(h.teleports[0][3] == doctest::Approx(128.0f));
+
+    // Without move the two movement calls are refused (and the plugin is told once); the reads still answer.
+    h.teleports.clear();
+    h.printed.clear();
+    h.approve(plugin::kCapAll & ~plugin::kCapMove);
+    h.plugins->policy_changed({});
+    h.run("/probezone");
+    CHECK(h.printed_line("[Probe] zone 2 0 safe 1 10.0 20.0 3.0 moved 0 invalid 0 change 0 0 0"));
+    CHECK(h.teleports.empty());
+    CHECK(h.printed_line("[Plugin] HostProbe: teleport needs the server's 'move' permission"));
+
+    // Without read the safe point and zone lookup are refused; teleport still reaches the host's callback.
+    h.printed.clear();
+    h.approve(plugin::kCapAll & ~plugin::kCapRead);
+    h.plugins->policy_changed({});
+    h.run("/probezone");
+    CHECK(h.printed_line("[Probe] zone 0 0 safe 0 -1.0 -1.0 -1.0 moved 1 invalid 0 change 0 0 0"));
+    REQUIRE(h.teleports.size() == 1);
 }
 
 TEST_CASE("native plugins: can_loot_corpse uses the corpse's own reach, so a giant is in range from further") {

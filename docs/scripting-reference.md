@@ -1971,6 +1971,10 @@ or -1 and say so in the chat window. Only call these on the client's thread, fro
 | `get_player`, `get_spawn(id)`, `next_spawn(after_id)`, `get_spell(id)`, `get_item(slot)`, `get_buff(i)`, `get_xtarget(i)` | `read` | fill the [structs](#structs); `next_spawn` from 0 walks every spawn by id. Indexes are 0-based |
 | `eqstr(id, args, count, out, size)` | `read` | a game string with `%1`.. filled; -1 when there is none |
 | `zone_name(id, out, size)` | `read` | a zone's short name |
+| `zone_id_by_short_name(name)` | `read` | a zone's id by its short name, 0 when unknown. Added in ABI 10: test `HAILSTONE_HOST_HAS` first |
+| `zone_safe_point(&x, &y, &z)` | `read` | the current zone's safe point in world coordinates as `get_spawn` gives them. Added in ABI 10: test `HAILSTONE_HOST_HAS` first |
+| `teleport(x, y, z, heading)` | `move` | move the local player within the zone at once (world x/y/z as `get_spawn`, heading 0..512, negative keeps the current heading). Added in ABI 10: test `HAILSTONE_HOST_HAS` first |
+| `zone_change(zone_id)` | `move` | ask the server to zone to a zone id (instance 0), as a zone line does; the server decides. Added in ABI 10: test `HAILSTONE_HOST_HAS` first |
 | `server_info(out)` | `read` | the server this login is on |
 | `combat_ability(index)` | `read` | the spell id of the player's combat ability at 0..299, 0 none |
 | `skill(skill)` | `read` | the profile's skill value, without bonuses |
