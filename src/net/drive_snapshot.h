@@ -67,6 +67,15 @@ enum class DriveActionKind : std::uint8_t {
     AbandonTask = 44,
     SendParcelMoney = 45,
     DyeArmor = 46,
+    OpenPointMerchant = 47,
+    ClosePointMerchant = 48,
+    PointMerchantPurchase = 49,
+    PointMerchantQuote = 50,
+    PointMerchantSell = 51,
+    OpenAdventureMerchant = 52,
+    CloseAdventureMerchant = 53,
+    AdventureMerchantPurchase = 54,
+    AdventureMerchantSell = 55,
 };
 
 struct DriveAction {

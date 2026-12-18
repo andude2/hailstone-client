@@ -80,8 +80,9 @@ these is shipped, and neither are the packs they build.
 |---|---|---|
 | `icons/hailstone.png`, `icons/hailstone-crest.png` | gennro, with Google Gemini (cut out and resized for the icon) | the window and taskbar icon |
 | `pictures/hailstone_village.webp` | Hailstone project art | the default animated picture behind the pre-game and loading screens |
+| `ui/modern/assets/*.png` (the seventeen named in `ui/modern/lib/dollart.lua`) | Hailstone project art, generated with MiniMax's H3 image model; the class banners cut out with its background-removal tool | the Inventory window's paper doll: the plate behind the worn slots and the sixteen class banners |
 
-Both are the project's own, made for Hailstone, and ship under the repository's licence. Neither is taken from the
+All are the project's own, made for Hailstone, and ship under the repository's licence. None is taken from the
 original game.
 
 ## References

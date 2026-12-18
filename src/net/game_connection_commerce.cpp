@@ -1193,6 +1193,11 @@ bool GameConnection::open_point_merchant(std::uint32_t npc) {
     if (state_ != ConnectionState::InZone || it == world_.spawns.end() || !me || it->second.class_id != 70) return false;
     glm::vec3 at = motion_known_ ? position_ : me->position;
     if (glm::distance(at, it->second.position) >= kInteractRange) return false;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::OpenPointMerchant, .argument = npc})) {
+        point_merchant_ = {};
+        point_merchant_.npc = npc;
+        return true;
+    }
     close_point_merchant();
     point_merchant_.npc = npc;
     send_zone(encode_alt_currency_merchant_request(npc));
@@ -1200,12 +1205,19 @@ bool GameConnection::open_point_merchant(std::uint32_t npc) {
 }
 
 void GameConnection::close_point_merchant() {
+    if (point_merchant_.npc && relay_control_action(DriveAction{.kind = DriveActionKind::ClosePointMerchant})) {
+        point_merchant_ = {};
+        return;
+    }
     point_merchant_ = {};
     discard_questions([](const Confirmation& c) { return c.id == kConfirmPointBuy; });
 }
 
 void GameConnection::point_merchant_buy(std::uint32_t item_id) {
     if (!in_zone_before_exit() || !point_merchant_.npc) return;
+    if (relay_control_action(
+            DriveAction{.kind = DriveActionKind::PointMerchantPurchase, .argument = item_id, .socket = 1}))
+        return;
     send_zone(encode_alt_currency_purchase(point_merchant_.npc, item_id));
 }
 
@@ -1218,6 +1230,8 @@ void GameConnection::point_merchant_purchase(std::uint32_t item_id) {
         point_merchant_buy(item_id);
         return;
     }
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::PointMerchantPurchase, .argument = item_id}))
+        return;
     const PointMerchantItem* item = nullptr;
     for (const auto& i : point_merchant_.list.items)
         if (i.item_id == item_id) item = &i;
@@ -1240,6 +1254,7 @@ void GameConnection::point_merchant_quote(const ItemSlot& slot) {
     point_merchant_.quoted = slot;
     point_merchant_.quoted_item_id = item->id;
     point_merchant_.quoted_serial = item->serial;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::PointMerchantQuote, .slot = slot})) return;
     send_zone(encode_alt_currency_select(point_merchant_.npc, slot.slot, slot.sub));
 }
 
@@ -1248,7 +1263,12 @@ void GameConnection::point_merchant_sell() {
     if (!in_zone_before_exit() || !m.npc || !m.quote || m.quote->cost == 0) return;
     const Item* item = inventory_.at(m.quoted);
     if (m.quoted_item_id && (!item || item->id != m.quoted_item_id || item->serial != m.quoted_serial)) return;
-    if (!item || refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
+    if (!item) return;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::PointMerchantSell})) {
+        m.quote.reset();
+        return;
+    }
+    if (refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
     send_zone(encode_alt_currency_sell(m.npc, m.quoted.slot, m.quoted.sub, item->stackable() ? item->stack_count : 1,
                                        m.quote->cost));
     m.quote.reset();
@@ -1286,6 +1306,12 @@ bool GameConnection::open_adventure_merchant(std::uint32_t npc) {
     if (!type) return false;
     glm::vec3 at = motion_known_ ? position_ : me->position;
     if (glm::distance(at, it->second.position) >= kInteractRange) return false;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::OpenAdventureMerchant, .argument = npc})) {
+        adventure_merchant_ = {};
+        adventure_merchant_.npc = npc;
+        adventure_merchant_.type = type;
+        return true;
+    }
     close_adventure_merchant();
     adventure_merchant_.npc = npc;
     adventure_merchant_.type = type;
@@ -1294,13 +1320,22 @@ bool GameConnection::open_adventure_merchant(std::uint32_t npc) {
 }
 
 void GameConnection::close_adventure_merchant() {
+    if (adventure_merchant_.npc &&
+        relay_control_action(DriveAction{.kind = DriveActionKind::CloseAdventureMerchant})) {
+        adventure_merchant_ = {};
+        return;
+    }
     adventure_merchant_ = {};
     discard_questions([](const Confirmation& c) { return c.id == kConfirmAdventureBuy; });
 }
 
 void GameConnection::adventure_merchant_buy(std::uint32_t item_id) {
     const auto& m = adventure_merchant_;
-    if (in_zone_before_exit() && m.npc) send_zone(encode_adventure_merchant_purchase(m.type, m.npc, item_id));
+    if (!in_zone_before_exit() || !m.npc) return;
+    if (relay_control_action(
+            DriveAction{.kind = DriveActionKind::AdventureMerchantPurchase, .argument = item_id, .socket = 1}))
+        return;
+    send_zone(encode_adventure_merchant_purchase(m.type, m.npc, item_id));
 }
 
 void GameConnection::adventure_merchant_purchase(std::uint32_t item_id) {
@@ -1313,6 +1348,8 @@ void GameConnection::adventure_merchant_purchase(std::uint32_t item_id) {
         adventure_merchant_buy(item_id);
         return;
     }
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::AdventureMerchantPurchase, .argument = item_id}))
+        return;
     const AdventureMerchantItem* item = nullptr;
     for (const auto& i : m.items)
         if (i.item_id == item_id) item = &i;
@@ -1334,6 +1371,7 @@ bool GameConnection::adventure_merchant_sell(const ItemSlot& slot) {
     const Item* item = inventory_.at(slot);
     // EQEmu takes no sales from Discord merchants (nor does the client).
     if (!in_zone_before_exit() || !m.npc || !item || m.type == 2 || m.type == 3) return false;
+    if (relay_control_action(DriveAction{.kind = DriveActionKind::AdventureMerchantSell, .slot = slot})) return true;
     if (refuse_kept(item, "sell")) return false; // Hailstone: game/kept_items.h
     if (!adventure_sell_price(item->ldon_price, item->ldon_sellback_rate, item->ldon_sold)) return false;
     send_zone(encode_adventure_merchant_sell(m.npc, slot.slot, slot.sub, item->stackable() ? item->stack_count : 1));

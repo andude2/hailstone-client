@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Modern: the Inventory window's paper doll now has art of its own behind the worn slots: a dark plate under the whole grid and the character's class banner in the middle of it, glowing and drifting in the class colour. It is Hailstone's art, not the game's, and shows on the Character and Compare pages only.
 - Compiled plugins (ABI 11): four new host calls appended to the headless block after `spell_icon` for porting warp plugins: `teleport` moves the local player within the zone through the client's own teleport, `zone_change` asks the server to zone to a zone id as a zone line does, and (with `read`) `zone_safe_point` and `zone_id_by_short_name` read the current zone's safe point and look up a zone id. Test `HAILSTONE_HOST_HAS` before calling them.
 - Modern: a new **Use Chat Window Manager** check box at the top of chat tab and output right-click menus turns the Chat Window Manager's menus off; unchecked, the traditional menu tree with **Filters**, **Hit Modes** and tab management returns, without the **Chat Window Manager** link. It starts on and is saved per character in `UI.ini` (`[ChatManager] UseChatWindowManager`).
 - Item display: an item's lore text now shows as **Item Lore:** in both interface packs, as MacroQuest's item display shows it (one leading `*` is left out, and the line is hidden when the lore is empty or is the item's own name). The label and text use the item description's label and description colours (Options > QoL).

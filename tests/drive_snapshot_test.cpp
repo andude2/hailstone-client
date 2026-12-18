@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "core/byte_io.h"
 #include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "net/aa_packets.h"
@@ -1053,4 +1054,208 @@ TEST_CASE("drive snapshot: OP_TimeOfDay advances to the live game time when capt
     REQUIRE(restored.current_time_of_day());
     CHECK(restored.current_time_of_day()->hour == 13);
     CHECK(restored.current_time_of_day()->minute == 0);
+}
+
+TEST_CASE("drive snapshot: point and adventure merchants relay open, purchase, sell and close in control mode") {
+    MockEqServer server;
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+    net::ConnectionOptions options = quick_options();
+    options.snapshot_journal = true;
+
+    net::GameConnection source(game, options);
+    auto step = [&] {
+        source.update();
+        server.poll();
+    };
+    source.start(server.ticket());
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::CharacterSelect; }));
+    source.enter_world("Gennro");
+    REQUIRE(pump(step, [&] { return source.state() == ConnectionState::InZone; }));
+    REQUIRE(pump(step, [&] { return source.player_status().max_hp != 0; }));
+    REQUIRE(source.world().player() != nullptr);
+    REQUIRE(source.inventory().at(ItemSlot::possessions(kSlotGeneral1)) != nullptr);
+
+    // Give the character enough alternate currency (id 31) before capturing the snapshot so we also verify
+    // OP_AltCurrency stays in the journal across snapshots.
+    AltCurrencyEntry entry;
+    entry.id = 31;
+    entry.item_id = 40001;
+    entry.icon = 500;
+    entry.stack_size = 1000;
+    entry.shown = true;
+    source.receive_zone_packet_for_test(encode_alt_currency_populate({entry}));
+    source.receive_zone_packet_for_test(encode_alt_currency_update(AltCurrencyUpdate{31, 500}));
+
+    net::GameConnection mirror(game, quick_options());
+    std::vector<DriveAction> relayed;
+    mirror.set_drive_control(true);
+    mirror.set_drive_input([&](const DriveAction& action) { relayed.push_back(action); });
+    mirror.apply_snapshot(source.capture_snapshot());
+
+    // Place a class-70 point merchant and a class-61 LDoN adventure merchant at the player's position.
+    auto place_npc = [&](net::GameConnection& c, std::uint32_t id, std::uint8_t class_id, const char* name) {
+        game::Spawn sp = *c.world().player();
+        sp.id = id;
+        sp.name = name;
+        sp.is_npc = true;
+        sp.is_corpse = false;
+        sp.class_id = class_id;
+        c.world_for_test().spawns[id] = sp;
+    };
+    place_npc(source, 5001, 70, "Point_Vendor");
+    place_npc(mirror, 5001, 70, "Point_Vendor");
+    place_npc(source, 5002, 61, "Adv_Vendor");
+    place_npc(mirror, 5002, 61, "Adv_Vendor");
+
+    auto sync_mirror = [&] {
+        DriveSnapshot local = source.capture_local_state();
+        local.ui = source.capture_drive_ui();
+        mirror.apply_local_state(local, false);
+    };
+    sync_mirror();
+
+    REQUIRE(mirror.alt_currencies().contains(31));
+    CHECK(mirror.alt_currencies().at(31).amount == 500u);
+
+    auto text_packet = [](Op op, std::string_view prefix, std::string_view body) {
+        std::vector<std::byte> bytes;
+        for (char ch : prefix) bytes.push_back(static_cast<std::byte>(ch));
+        for (char ch : body) bytes.push_back(static_cast<std::byte>(ch));
+        bytes.push_back(std::byte{0});
+        return AppPacket(to_wire(op), std::move(bytes));
+    };
+
+    // 1. Open point merchant on mirror -> relays OpenPointMerchant, source sends OP_AltCurrencyMerchantRequest.
+    const std::size_t pm_req_before = MockEqServer::count(server.zone_log, Op::AltCurrencyMerchantRequest);
+    REQUIRE(mirror.open_point_merchant(5001));
+    CHECK(mirror.point_merchant().npc == 5001u);
+    REQUIRE(relayed.size() == 1);
+    CHECK(relayed.back().kind == DriveActionKind::OpenPointMerchant);
+    CHECK(relayed.back().argument == 5001u);
+    CHECK(source.point_merchant().npc == 0u);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.point_merchant().npc == 5001u);
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AltCurrencyMerchantRequest) == pm_req_before + 1; }));
+
+    const AppPacket pm_list =
+        text_packet(Op::AltCurrencyMerchantReply, "", "31|1|31|1^Shiny Ring|1001|25|0|1|65535|65535");
+    source.receive_zone_packet_for_test(pm_list);
+    mirror.receive_zone_packet_for_test(pm_list);
+    REQUIRE(source.point_merchant().list.items.size() == 1);
+    REQUIRE(mirror.point_merchant().list.items.size() == 1);
+
+    // 2. Purchase with confirmation: headless owns kConfirmPointBuy, syncs to mirror, Yes sends OP_AltCurrencyPurchase.
+    const std::size_t pm_buy_before = MockEqServer::count(server.zone_log, Op::AltCurrencyPurchase);
+    mirror.point_merchant_purchase(1001);
+    REQUIRE(relayed.size() == 2);
+    CHECK(relayed.back().kind == DriveActionKind::PointMerchantPurchase);
+    CHECK(relayed.back().argument == 1001u);
+    CHECK(relayed.back().socket == 0);
+    CHECK_FALSE(mirror.confirmation().has_value());
+
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(source.confirmation().has_value());
+    CHECK(source.confirmation()->id == kConfirmPointBuy);
+    sync_mirror();
+    REQUIRE(mirror.confirmation().has_value());
+    CHECK(mirror.confirmation()->id == kConfirmPointBuy);
+
+    mirror.answer_confirmation(true);
+    REQUIRE(relayed.size() == 3);
+    CHECK(relayed.back().kind == DriveActionKind::Answer);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AltCurrencyPurchase) == pm_buy_before + 1; }));
+
+    // 3. Purchase with PointMerchantNoConfirm on mirror -> socket == 1, immediate OP_AltCurrencyPurchase without dialog.
+    mirror.set_client_option_for_session(game::ClientOption::PointMerchantNoConfirm, 1);
+    mirror.point_merchant_purchase(1001);
+    REQUIRE(relayed.size() == 4);
+    CHECK(relayed.back().kind == DriveActionKind::PointMerchantPurchase);
+    CHECK(relayed.back().argument == 1001u);
+    CHECK(relayed.back().socket == 1);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK_FALSE(source.confirmation().has_value());
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AltCurrencyPurchase) == pm_buy_before + 2; }));
+
+    // 4. Quote and sell item back to point merchant.
+    const ItemSlot sell_slot = ItemSlot::possessions(kSlotGeneral1);
+    const std::string sell_name = source.inventory().at(sell_slot)->name;
+    const std::size_t pm_quote_before = MockEqServer::count(server.zone_log, Op::AltCurrencySellSelection);
+    const std::size_t pm_sell_before = MockEqServer::count(server.zone_log, Op::AltCurrencySell);
+    mirror.point_merchant_quote(sell_slot);
+    REQUIRE(relayed.back().kind == DriveActionKind::PointMerchantQuote);
+    CHECK(relayed.back().slot.same(sell_slot));
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AltCurrencySellSelection) == pm_quote_before + 1; }));
+
+    ByteWriter quote_w;
+    quote_w.zeros(10);
+    quote_w.fixed_string(sell_name, 64);
+    quote_w.zeros(2);
+    quote_w.le<std::uint32_t>(20);
+    const AppPacket quote_reply(to_wire(Op::AltCurrencySellSelection), quote_w.take());
+    source.receive_zone_packet_for_test(quote_reply);
+    mirror.receive_zone_packet_for_test(quote_reply);
+    REQUIRE(source.point_merchant().quote.has_value());
+    REQUIRE(mirror.point_merchant().quote.has_value());
+
+    mirror.point_merchant_sell();
+    REQUIRE(relayed.back().kind == DriveActionKind::PointMerchantSell);
+    CHECK_FALSE(mirror.point_merchant().quote.has_value());
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AltCurrencySell) == pm_sell_before + 1; }));
+
+    // 5. Close point merchant clears both sides and discards any pending kConfirmPointBuy.
+    mirror.set_client_option_for_session(game::ClientOption::PointMerchantNoConfirm, 0);
+    mirror.point_merchant_purchase(1001);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(source.confirmation().has_value());
+    mirror.close_point_merchant();
+    REQUIRE(relayed.back().kind == DriveActionKind::ClosePointMerchant);
+    CHECK(mirror.point_merchant().npc == 0u);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.point_merchant().npc == 0u);
+    CHECK_FALSE(source.confirmation().has_value());
+
+    // 6. Adventure merchant open -> response -> purchase with confirm -> answer Yes -> close.
+    const std::size_t adv_req_before = MockEqServer::count(server.zone_log, Op::AdventureMerchantRequest);
+    const std::size_t adv_buy_before = MockEqServer::count(server.zone_log, Op::AdventureMerchantPurchase);
+    REQUIRE(mirror.open_adventure_merchant(5002));
+    CHECK(mirror.adventure_merchant().npc == 5002u);
+    CHECK(mirror.adventure_merchant().type == 1u);
+    REQUIRE(relayed.back().kind == DriveActionKind::OpenAdventureMerchant);
+    CHECK(relayed.back().argument == 5002u);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.adventure_merchant().npc == 5002u);
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AdventureMerchantRequest) == adv_req_before + 1; }));
+
+    const AppPacket adv_list =
+        text_packet(Op::AdventureMerchantResponse, std::string(1, '\x01'), "^Cloak of Guk|1234|150|1|0|1|65535|65535");
+    source.receive_zone_packet_for_test(adv_list);
+    mirror.receive_zone_packet_for_test(adv_list);
+    REQUIRE(source.adventure_merchant().items.size() == 1);
+    REQUIRE(mirror.adventure_merchant().items.size() == 1);
+
+    mirror.adventure_merchant_purchase(1234);
+    REQUIRE(relayed.back().kind == DriveActionKind::AdventureMerchantPurchase);
+    CHECK(relayed.back().argument == 1234u);
+    CHECK(relayed.back().socket == 0);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(source.confirmation().has_value());
+    CHECK(source.confirmation()->id == kConfirmAdventureBuy);
+    sync_mirror();
+    REQUIRE(mirror.confirmation().has_value());
+    CHECK(mirror.confirmation()->id == kConfirmAdventureBuy);
+
+    mirror.answer_confirmation(true);
+    REQUIRE(relayed.back().kind == DriveActionKind::Answer);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    REQUIRE(pump(step, [&] { return MockEqServer::count(server.zone_log, Op::AdventureMerchantPurchase) == adv_buy_before + 1; }));
+
+    mirror.close_adventure_merchant();
+    REQUIRE(relayed.back().kind == DriveActionKind::CloseAdventureMerchant);
+    CHECK(mirror.adventure_merchant().npc == 0u);
+    REQUIRE(source.apply_drive_action(relayed.back(), true));
+    CHECK(source.adventure_merchant().npc == 0u);
 }

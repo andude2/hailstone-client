@@ -141,7 +141,7 @@ std::optional<net::DriveAction> decode_drive_action(std::span<const std::byte> b
         action.inventory_revision = r.le<std::uint64_t>();
         action.dialog = r.le<std::uint64_t>();
         action.item_serial = r.fixed_string(17);
-        if (action.kind > net::DriveActionKind::DyeArmor) return std::nullopt;
+        if (action.kind > net::DriveActionKind::AdventureMerchantSell) return std::nullopt;
         if (action.kind == net::DriveActionKind::Command) {
             action.text = get_string(r, kMaxCommandLen);
         } else if (action.kind == net::DriveActionKind::SendParcelMoney) {

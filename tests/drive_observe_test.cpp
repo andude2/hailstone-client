@@ -206,6 +206,13 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopPlayerBuy), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopPlayerSell), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::ShopEnd), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AltCurrencyMerchantRequest), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AltCurrencyPurchase), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AltCurrencySellSelection), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AltCurrencySell), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AdventureMerchantRequest), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AdventureMerchantPurchase), {}), false));
+    CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::AdventureMerchantSell), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::Dye), {}), false));
     CHECK_FALSE(drive_forward_allowed(AppPacket(to_wire(Op::SendLoginInfo), {}), true));
     CHECK(drive_forward_allowed(AppPacket(to_wire(Op::AAAction), {}), false));
@@ -221,9 +228,15 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
     for (DriveActionKind kind :
          {DriveActionKind::AutoInventory, DriveActionKind::DropOnDoll, DriveActionKind::AutoBank,
           DriveActionKind::AATrain, DriveActionKind::AATrainButton, DriveActionKind::AAActivate,
-          DriveActionKind::AASetPercent, DriveActionKind::DestroyHeld, DriveActionKind::AbandonTask}) {
+          DriveActionKind::AASetPercent, DriveActionKind::DestroyHeld, DriveActionKind::AbandonTask,
+          DriveActionKind::OpenPointMerchant, DriveActionKind::ClosePointMerchant,
+          DriveActionKind::PointMerchantPurchase, DriveActionKind::PointMerchantQuote,
+          DriveActionKind::PointMerchantSell, DriveActionKind::OpenAdventureMerchant,
+          DriveActionKind::CloseAdventureMerchant, DriveActionKind::AdventureMerchantPurchase,
+          DriveActionKind::AdventureMerchantSell}) {
         DriveAction act;
         act.kind = kind;
+        act.slot = ItemSlot::possessions(kSlotCursor);
         act.argument = 502;
         act.socket = 1;
         act.zone_generation = 5;
@@ -232,6 +245,7 @@ TEST_CASE("drive observe: control actions, move, forward filter, chat, and exten
         auto out = app::decode_drive_action(app::encode_drive_action(act));
         REQUIRE(out);
         CHECK(out->kind == kind);
+        CHECK(out->slot.same(act.slot));
         CHECK(out->argument == 502);
         CHECK(out->socket == 1);
         CHECK(out->zone_generation == 5);

@@ -1007,6 +1007,35 @@ bool GameConnection::apply_drive_action(const DriveAction& action, bool full_con
             (void)dye_armor(action.dye_colors);
             return true;
         }
+        case DriveActionKind::OpenPointMerchant:
+            (void)open_point_merchant(action.argument);
+            return true;
+        case DriveActionKind::ClosePointMerchant:
+            close_point_merchant();
+            return true;
+        case DriveActionKind::PointMerchantPurchase:
+            if (action.socket != 0) point_merchant_buy(action.argument);
+            else point_merchant_purchase(action.argument);
+            return true;
+        case DriveActionKind::PointMerchantQuote:
+            point_merchant_quote(action.slot);
+            return true;
+        case DriveActionKind::PointMerchantSell:
+            point_merchant_sell();
+            return true;
+        case DriveActionKind::OpenAdventureMerchant:
+            (void)open_adventure_merchant(action.argument);
+            return true;
+        case DriveActionKind::CloseAdventureMerchant:
+            close_adventure_merchant();
+            return true;
+        case DriveActionKind::AdventureMerchantPurchase:
+            if (action.socket != 0) adventure_merchant_buy(action.argument);
+            else adventure_merchant_purchase(action.argument);
+            return true;
+        case DriveActionKind::AdventureMerchantSell:
+            (void)adventure_merchant_sell(action.slot);
+            return true;
         default:
             break;
         }

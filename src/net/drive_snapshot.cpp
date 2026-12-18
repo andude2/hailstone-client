@@ -54,6 +54,11 @@ JournalPolicy journal_policy(Op op) {
     case Op::ShopPlayerBuy:
     case Op::ShopPlayerSell:
     case Op::ShopDelItem:
+    case Op::AltCurrencyMerchantReply:
+    case Op::AltCurrencySellSelection:
+    case Op::AltCurrencySell:
+    case Op::AdventureMerchantResponse:
+    case Op::AdventureMerchantSell:
     case Op::TradeRequest:
     case Op::TradeRequestAck:
     case Op::TradeAcceptClick:
@@ -414,6 +419,13 @@ bool drive_forward_allowed(const AppPacket& packet, bool world) {
     case Op::ShopPlayerBuy:
     case Op::ShopPlayerSell:
     case Op::ShopEnd:
+    case Op::AltCurrencyMerchantRequest:
+    case Op::AltCurrencyPurchase:
+    case Op::AltCurrencySellSelection:
+    case Op::AltCurrencySell:
+    case Op::AdventureMerchantRequest:
+    case Op::AdventureMerchantPurchase:
+    case Op::AdventureMerchantSell:
     case Op::Dye:
         return false;
     default:

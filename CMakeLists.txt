@@ -1654,6 +1654,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/chat_ui_test.cpp
     tests/chat_tabs_command_test.cpp
     tests/inventory_bandolier_ui_test.cpp
+    tests/inventory_doll_art_test.cpp
     tests/inventory_server_labels_ui_test.cpp
     tests/trade_ui_test.cpp
     tests/lua_scripts_test.cpp

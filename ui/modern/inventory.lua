@@ -12,6 +12,8 @@ local tools = dofile("lib/itemtools.lua")
 local band = dofile("lib/bandolier.lua")
 local crew = dofile("lib/crewinventory.lua")
 local icons = dofile("lib/menuicons.lua")
+local social = dofile("lib/social.lua")
+local dollart = dofile("lib/dollart.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "InventoryWindow"
@@ -70,6 +72,23 @@ local GAME_PAGE = { character = 0, stats = 1, bandolier = 0, currency = 4 }
 local showMissing = false
 
 local function label(t) local text, r, g, b = API.character.Label(t) return text or "", r and { r, g, b, 1 } or nil end
+
+-- The paper doll's art (lib/dollart.lua): the packaged pictures, read by their content names. The class is the
+-- character's class label looked up among the sixteen (lib/social.lua), asked again only when that label changes.
+local HAS_DOLL_ART = API.Supports and API.Supports("assets", "InterfaceImageByHash") == true
+local dollLabel, dollClass = nil, nil
+local function classId()
+  local text = API.character.Label(3)
+  if text ~= dollLabel then
+    local entry = social.Class(text)
+    dollLabel, dollClass = text, entry and entry.bit + 1 or nil
+  end
+  return dollClass
+end
+local function art(name)
+  if not HAS_DOLL_ART then return nil end
+  return API.assets.InterfaceImageByHash(name)
+end
 
 -- A label type the stock client has none of (hs.Label gives "Unknown\tLabel<n>" for it) is filled in only by a
 -- server's own client (the NMS plugin's mitigation 6668 and avoidance 6667), so its row is drawn only when that
@@ -186,6 +205,16 @@ local function characterPage(x, y, s, compare, w, h)
   local dollH = #DOLL_ROWS * step - gap
   local leftW = math.max(LEFT_W * s, dollW + 8 * s)
   local dollX = x + (leftW - dollW) / 2
+  -- Hailstone's own art behind the slots: the plate over the whole grid and the class banner in the middle of it
+  -- (the middle two columns of rows 2 to 5).
+  local id = classId()
+  local plate, pw, ph = art(dollart.PLATE)
+  local emblem, ew, eh
+  if id then emblem, ew, eh = art(dollart.EMBLEMS[id]) end
+  if plate or emblem then
+    dollart.Draw(dollX, y, dollW, dollH, dollX + step, y + step, dollX + 3 * step - gap, y + 5 * step - gap, s,
+      (ui.Clock or ui.GetTime)(), T.ClassColor(id), plate, pw, ph, emblem, ew, eh)
+  end
   -- A drop between slots goes through IW_CharacterView, which equips or stows a held item
   -- or returns a held coin to the purse. Slots drawn after the drop area keep their own drops.
   if not compare and (API.inventory.Item(API.inventory.CursorSlot) or API.cursor.Coin()) then

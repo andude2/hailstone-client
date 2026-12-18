@@ -349,24 +349,26 @@ freezing or rebuilding anything. The viewer operates in one of three modes:
   viewer acted from, stopping the queued batch on the first mismatch so a shifted slot is never clicked; fresh
   state is pushed immediately after every action.
 - **Control** (`--drive-control`, or `control=1`): full interaction over two complementary paths:
-  1. **Semantic actions (`DriveActionKind`, 47 kinds 0..46)**: `relay_drive_action` / `relay_control_action` turn
+  1. **Semantic actions (`DriveActionKind`, 56 kinds 0..55)**: `relay_drive_action` / `relay_control_action` turn
      client-authoritative operations taken on the mirror (inventory/bag/cursor/coin/parcel/dye, cast gem,
-     auto-attack/fire, target, stand/sit, doors, ground objects, corpse loot, merchant, bank, trade, AA
-     train/activate/percent, task abandon, dialogs, and slash commands) into `DriveAction` messages executed on
-     the headless's live `GameConnection`. With `full_control=true`, `apply_drive_action` checks `zone_generation`
-     (when non-zero) rather than `inventory_revision` so rapid multi-step UI sequences succeed alongside background
-     inventory updates.
+     auto-attack/fire, target, stand/sit, doors, ground objects, corpse loot, merchant, point and adventure
+     merchants, bank, trade, AA train/activate/percent, task abandon, dialogs, and slash commands) into
+     `DriveAction` messages executed on the headless's live `GameConnection`. With `full_control=true`,
+     `apply_drive_action` checks `zone_generation` (when non-zero) rather than `inventory_revision` so rapid
+     multi-step UI sequences succeed alongside background inventory updates.
   2. **Filtered packet forwarding (`net::drive_forward_allowed(packet, world)`)**: server-authoritative UI requests
      (AA, tasks, bazaar, guild, mail, merc, rewards, tradeskills, etc.) cross verbatim via `ForwardZone` /
      `ForwardWorld`. The filter is explicit and default-safe: unknown/server-extension opcodes pass; on the world
      session 5 lifecycle opcodes (`SendLoginInfo`, `EnterWorld`, `PostEnterWorld`, `WorldClientReady`,
-     `WorldLogout`) are denied; on the zone session 33 opcodes covering zone/session lifecycle (`ZoneEntry`,
+     `WorldLogout`) are denied; on the zone session 40 opcodes covering zone/session lifecycle (`ZoneEntry`,
      `ReqClientSpawn`, `ClientReady`, `ZoneChange`, `Camp`, `Logout`, `DeleteSpawn`), position history
      (`ClientUpdate`, `FloatListThing`), and client-authoritative inventory/combat/interaction state (`MoveItem`,
      `MoveCoin`, `DeleteItem`, `AugmentItem`, `ItemVerifyRequest`, `TargetMouse`, `TargetCommand`, `AutoAttack`,
      `AutoAttack2`, `AutoFire`, `CastSpell`, `ChannelMessage`, `SpawnAppearance`, `LootRequest`, `LootItem`,
      `EndLootRequest`, `TradeRequest`, `TradeRequestAck`, `TradeBusy`, `TradeAcceptClick`, `CancelTrade`,
-     `ShopRequest`, `ShopPlayerBuy`, `ShopPlayerSell`, `ShopEnd`, `Dye`) are denied and must go semantically. Both
+     `ShopRequest`, `ShopPlayerBuy`, `ShopPlayerSell`, `ShopEnd`, `AltCurrencyMerchantRequest`,
+     `AltCurrencyPurchase`, `AltCurrencySellSelection`, `AltCurrencySell`, `AdventureMerchantRequest`,
+     `AdventureMerchantPurchase`, `AdventureMerchantSell`, `Dye`) are denied and must go semantically. Both
      viewer (`DriveClient::Impl::send_forward`) and headless (`DriveObserveServer::Impl::handle_input` and the
      main loop) enforce the filter.
   3. **Steering, chat and zoning**: human WASD/mouse steering runs locally and streams `DriveMove` (4.3). Incoming
