@@ -4308,7 +4308,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "AbilityBookAutoskillRule", "AbilityBookFavorite", "AbilityBookUse", "AchievementClearCompare",
         "AchievementCompare", "AchievementLink", "AchievementOpen", "AchievementRefresh", "AchievementReward",
         "AddonPolicyAction", "AnswerPluginConsent", "BankSlotClick", "BoxLaunchDo", "BoxSetsDo", "BulkItems",
-        "CharacterCreateDo", "CharacterSelectDo", "ChatActivate", "ChatAddTextFilter", "ChatClear", "ChatCloseTab",
+        "CharacterCreateDo", "CharacterSelectDo", "CrewTradeRequest", "ChatActivate", "ChatAddTextFilter", "ChatClear", "ChatCloseTab",
         "ChatCloseWindow", "ChatCombineTabs", "ChatCycleReply", "ChatHistory", "ChatJoinTab", "ChatLink",
         "ChatManagerAction", "ChatMenu", "ChatNewTab", "ChatNewWindow", "ChatRemoveTextFilter", "ChatReorderTab",
         "ChatSelectTab", "ChatSetAlwaysHere", "ChatSetBubbleSetting", "ChatSetDefault", "ChatSetFilter",
@@ -4336,7 +4336,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     static constexpr std::string_view kLive[] = {
         "AbilityBook", "AbilityBookState", "AllItems", "AtlasIndex", "AtlasPageData", "AtlasTexture", "BankItem",
         "BankSeen", "BoxSets", "CharacterCreateHelp", "CharacterStats", "CompareBagSlotItem", "CompareItem",
-        "CompareSlotItem", "CompassMarkers", "CompassStrips", "CurrentSocial", "Disciplines", "DisplayItemData",
+        "CompareSlotItem", "CompassMarkers", "CompassStrips", "CrewInventory", "CrewInventoryRevision",
+        "CrewSupported", "CrewTasks", "CrewTasksRevision", "CurrentSocial", "Disciplines", "DisplayItemData",
         "DisplaySpellId", "DrawAtlas", "DrawMap", "DrawZoneMap", "ExtensionDrawSection", "ExtensionIsRegistered",
         "ExtensionListActions", "ExtensionPoints", "FindCategories", "FindNpcs", "FindPathShown", "FreeSocial",
         "GetNetworkStats", "HotBarActionSpec", "IconSelectionIcon", "IconSelectionIcons", "ItemDisplayCanTransfer",
