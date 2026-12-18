@@ -45,6 +45,7 @@ PAGES = [
         ("docs/item-compare.md", "Item-Comparison"),
         ("docs/zones.md", "Zones"),
         ("docs/headless.md", "Headless-Client"),
+        ("docs/headless-design.md", "Headless-Design"),
     ]),
     ("Scripting and UI", [
         ("docs/plugins.md", "Plugins-and-Scripts"),
