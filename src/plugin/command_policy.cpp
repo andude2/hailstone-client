@@ -12,6 +12,7 @@ namespace {
 constexpr std::string_view kNonRof2 = "non_rof2";
 constexpr std::string_view kMovement = "movement_automation";
 constexpr std::string_view kHelpers = "command_helpers";
+constexpr std::string_view kBroadcast = "broadcast_commands";
 constexpr std::string_view kAddons = "addon_commands";
 
 struct ExtendedCommand {
@@ -49,6 +50,23 @@ constexpr ExtendedCommand kExtended[] = {
     {"/exchange", "Move an item from your packs into a worn slot."},
     {"/face", "Turn toward a target, coordinate, or heading.", kMovement},
     {"/finditem", "Search items across your inventory.", {}, "/advi"},
+    {"/hsbc", "Run a command on your other clients on this computer.", kBroadcast},
+    {"/hsbca", "Run a command on your other clients on this computer, as /hsbc.", kBroadcast},
+    {"/hsbcaa", "Run a command on all your clients on this computer, this one too.", kBroadcast},
+    {"/hsbcchannel", "Run a command on your clients that joined a broadcast channel.", kBroadcast},
+    {"/hsbcg", "Run a command on your other clients in your group.", kBroadcast},
+    {"/hsbcga", "Run a command on your clients in your group, this one too.", kBroadcast},
+    {"/hsbcgz", "Run a command on your other clients in your group and zone.", kBroadcast},
+    {"/hsbcgza", "Run a command on your clients in your group and zone, this one too.", kBroadcast},
+    {"/hsbcjoin", "Join a broadcast channel, or list those joined.", kBroadcast},
+    {"/hsbcleave", "Leave a broadcast channel.", kBroadcast},
+    {"/hsbcr", "Run a command on your other clients in your raid.", kBroadcast},
+    {"/hsbcra", "Run a command on your clients in your raid, this one too.", kBroadcast},
+    {"/hsbcraz", "Run a command on your clients in your raid and zone, this one too.", kBroadcast},
+    {"/hsbcrz", "Run a command on your other clients in your raid and zone.", kBroadcast},
+    {"/hsbct", "Run a command on the client that plays one character.", kBroadcast},
+    {"/hsbcz", "Run a command on your other clients in your zone.", kBroadcast},
+    {"/hsbcza", "Run a command on your clients in your zone, this one too.", kBroadcast},
     {"/foreground", "Bring the game's window to the front.", kHelpers},
     {"/import", "Import character settings from the game data folder."},
     {"/invoke", "Read a line's ${...} for its window methods.", kHelpers},
@@ -256,7 +274,7 @@ std::optional<std::string> added_command_for(std::string_view word, std::span<co
 }
 
 bool known_command_group(std::string_view name) {
-    return name == kNonRof2 || name == kMovement || name == kHelpers || name == kAddons;
+    return name == kNonRof2 || name == kMovement || name == kHelpers || name == kBroadcast || name == kAddons;
 }
 
 std::vector<CommandCatalogEntry> command_catalog(std::span<const std::string> registered) {

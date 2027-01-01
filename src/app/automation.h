@@ -59,6 +59,9 @@ struct AutomationEnv {
     // others see as the sender's account ("" or null: none).
     bool actors_network = false;
     std::function<std::string()> account_name;
+    // The broadcast commands (/hsbc ..., app/broadcast_commands.h): whether this client sends and takes them (config
+    // broadcast.network, "local" or "off"). Apart from the actors: either works without the other.
+    bool broadcast_network = false;
     std::function<std::string()> server_profile; // the saved server's id (servers/<id>/), "" for a test login
     std::function<std::string()> profile_name;   // the saved server's name as the player knows it ("" none)
     // The .cfg files' server and character layers (app/autoexec.h): servers/<profile>/ and the character's folder
