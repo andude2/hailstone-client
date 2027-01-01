@@ -1244,9 +1244,10 @@ void ClientApp::update_player(float dt) {
     if (drive_client_) {
         if (viewing_control_ && conn_->state() == net::ConnectionState::InZone && player_ready_ &&
             !conn_->zone_change_pending()) {
+            const auto& held = movement_.controller().held_keys();
             const bool manual_move =
-                player_moved || player_autorun_pressed || movement_.moving_keys() ||
-                (movement_.controller().autorun() & 1) || mouse_look_.both_buttons ||
+                player_moved || player_autorun_pressed || movement_.moving_keys() || held.turn_left ||
+                held.turn_right || (movement_.controller().autorun() & 1) || mouse_look_.both_buttons ||
                 (mouse_look_.active && !iso() &&
                  !mouse_look_.turns_camera(camera_type_ == game::kCameraWheelFollow)) ||
                 iso_walking_;
