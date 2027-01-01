@@ -141,7 +141,7 @@ std::optional<net::DriveAction> decode_drive_action(std::span<const std::byte> b
         action.inventory_revision = r.le<std::uint64_t>();
         action.dialog = r.le<std::uint64_t>();
         action.item_serial = r.fixed_string(17);
-        if (action.kind > net::DriveActionKind::AdventureMerchantSell) return std::nullopt;
+        if (action.kind > net::DriveActionKind::SpellBookOpen) return std::nullopt;
         if (action.kind == net::DriveActionKind::Command) {
             action.text = get_string(r, kMaxCommandLen);
         } else if (action.kind == net::DriveActionKind::SendParcelMoney) {
@@ -275,7 +275,8 @@ std::vector<std::byte> encode_drive_state(const DriveLocalState& state) {
     w.le(state.target);
     w.le(static_cast<std::uint8_t>(state.inventory_packet ? 1 : 0));
     if (state.inventory_packet) put_packet(w, *state.inventory_packet);
-    const bool has_tail = state.has_status || state.has_xtargets;
+    const bool has_tail = state.has_status || state.has_xtargets ||
+                          (state.ui && (state.ui->spell_book_open || !state.ui->window_toggles.empty()));
     if (state.ui || has_tail) {
         const net::DriveUiState empty_ui{};
         const net::DriveUiState& ui = state.ui ? *state.ui : empty_ui;
@@ -336,6 +337,15 @@ std::vector<std::byte> encode_drive_state(const DriveLocalState& state) {
                 w.le(s.spawn_id);
                 put_string(w, s.name.size() > 128 ? std::string_view(s.name).substr(0, 128) : s.name);
             }
+        }
+        const net::DriveUiState empty_ui_tail{};
+        const net::DriveUiState& ui_tail = state.ui ? *state.ui : empty_ui_tail;
+        w.le(static_cast<std::uint8_t>(ui_tail.spell_book_open ? 1 : 0));
+        const std::size_t wt_count = std::min<std::size_t>(ui_tail.window_toggles.size(), 16);
+        w.le(static_cast<std::uint8_t>(wt_count));
+        for (std::size_t i = 0; i < wt_count; ++i) {
+            const auto& t = ui_tail.window_toggles[i];
+            put_string(w, t.size() > 128 ? std::string_view(t).substr(0, 128) : t);
         }
     }
     return w.take();
@@ -431,6 +441,17 @@ std::optional<DriveLocalState> decode_drive_state(std::span<const std::byte> bod
                     slot.name = get_string(r, 128);
                     state.xtarget_slots.push_back(std::move(slot));
                 }
+            }
+            if (!r.empty()) {
+                net::DriveUiState ui = state.ui.value_or(net::DriveUiState{});
+                ui.spell_book_open = r.le<std::uint8_t>() != 0;
+                if (!r.empty()) {
+                    const auto wt_count = r.le<std::uint8_t>();
+                    if (wt_count > 16) return std::nullopt;
+                    ui.window_toggles.reserve(wt_count);
+                    for (std::uint8_t i = 0; i < wt_count; ++i) ui.window_toggles.push_back(get_string(r, 128));
+                }
+                state.ui = std::move(ui);
             }
         }
         if (!r.empty()) return std::nullopt;

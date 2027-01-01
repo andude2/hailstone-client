@@ -457,6 +457,7 @@ UI_METHOD("SocialToCursor", "socials", "ToCursor", kCapActions)
 // spells
 UI_METHOD("SpellBook", "spells", "Book", 0)
 UI_METHOD("SpellBookClick", "spells", "BookClick", kCapActions)
+UI_METHOD("SpellBookDelete", "spells", "BookDelete", kCapActions)
 UI_METHOD("SpellBookMemorize", "spells", "BookMemorize", kCapActions)
 UI_METHOD("SpellBookState", "spells", "BookState", 0)
 UI_METHOD("SpellBookSwap", "spells", "BookSwap", kCapActions)

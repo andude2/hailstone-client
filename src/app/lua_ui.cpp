@@ -4325,7 +4325,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "PressLuaSocial", "PressSocial", "RestorePendingRewards", "RewardSelectionClaim", "RewardSelectionClose",
         "RewardSelectionInspect", "SaveSpellSet", "ScriptPause", "ScriptRun", "ScriptStop", "ServerManagementClose",
         "ServerManagementOpen", "ServerManagementSave", "ServerSelectDo", "SetLuaSocial", "SetPluginOption",
-        "SetScriptAutorun", "ShowSpell", "ShowZoneMap", "SocialToCursor", "SpellBookClick", "SpellBookMemorize",
+        "SetScriptAutorun", "ShowSpell", "ShowZoneMap", "SocialToCursor", "SpellBookClick", "SpellBookDelete", "SpellBookMemorize",
         "SpellBookSwap", "StopLuaSocial", "StopSocial", "UiContributionActivate", "UiHookRegister", "UiHookRemove",
         "UseSkill", "WebClose", "WebEval", "WebNav", "WebNavigate", "WebOpen", "WebOpenExternal", "WebPost",
         "ZoneExitWalk", "gamepad.drop_cursor", "gamepad.request_drop_cursor", "gamepad.request_focus",

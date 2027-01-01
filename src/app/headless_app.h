@@ -7,17 +7,12 @@
 // rendering half is missing. Zone geometry is loaded only as a collision
 // mesh (floor, line of sight, zone lines), never as a scene.
 //
-// State: the loop, plugin/script automation, collision loading and the
-// player's own movement are in — Navigator (app/navigator.h) steers the
-// movement body (app/player_movement.h) per game step, with zone-line
-// teleports, so /nav, /moveto and /stick walk. Not wired yet: the Ability
-// Book accessors the graphical client takes from its UI host (AutomationEnv
-// ability / use_ability / ability_bulk) and /keypress /face; those callbacks
-// log once and report "unavailable", so an automation that needs them fails
-// visibly instead of silently. Doors have no models headless (no
-// WorldObjects), so a walk passes a closed door's doorway on the mesh and
-// Navigator's door-in-the-way clicks do not trigger; click_door still goes
-// out when Navigator asks for one directly.
+// State: the loop, plugin/script automation, collision and door-object
+// loading, Abilities/ActionsUi, melee, /follow (with navmesh assist),
+// Navigator (/nav, /moveto, /stick), /face, /look, /keypress (movement keys,
+// duck, hot buttons, hot bar pages), zone-line teleports, server motion
+// corrections, landing effects, touch switches, door riders, NPC collision,
+// and boat hold/climb are wired. No stock Lua UI pack or renderer is hosted.
 
 #include <cctype>
 #include <cstdint>

@@ -14,6 +14,8 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <numbers>
+#include <random>
 #include <thread>
 
 #include <imgui.h>
@@ -30,6 +32,7 @@
 #include "app/player_movement.h"
 #include "app/spawn_interaction.h"
 #include "app/vehicle_hulls.h"
+#include "app/world_geometry_queries.h"
 #include "app/world_objects.h"
 #include "app/zone_move_world.h"
 #include "assets/character.h"
@@ -43,25 +46,41 @@
 #include "core/ini_file.h"
 #include "core/server_profile.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/shared_file_cache.h"
 #include "core/step_clock.h"
 #include "core/wipe.h"
+#include "game/boats.h"
+#include "game/cameras.h"
+#include "game/clicks.h"
 #include "game/collision.h"
 #include "game/coords.h"
+#include "game/distance.h"
+#include "game/follow.h"
+#include "game/hit_landing.h"
 #include "game/item_notify.h"
+#include "game/keymap.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/collision_movement.h"
+#include "game/mechanics/controls.h"
 #include "game/mechanics/sheet_builder.h"
+#include "game/mechanics/switches.h"
 #include "game/mechanics/tables.h"
+#include "game/mechanics/touching_switch.h"
 #include "game/mounts.h"
+#include "game/npc_collision.h"
+#include "game/option_commands.h"
 #include "game/position_tracker.h"
+#include "game/race_models.h"
 #include "game/spawn_heights.h"
 #include "game/zone_lines.h"
+#include "game/zone_names.h"
 #include "game/zoning.h"
 #include "nav/zone_nav.h"
 #include "net/game_connection.h"
 #include "net/login.h"
 #include "platform/child_processes.h"
+#include "platform/crash_log.h"
 #include "platform/credentials.h"
 #include "platform/paths.h"
 #include "platform/private_file.h"
@@ -81,10 +100,11 @@ void on_stop_signal(int) { stop_requested = 1; }
 using Clock = std::chrono::steady_clock;
 
 void stub_once(const char* what) {
-    static bool face_logged = false, key_logged = false, window_logged = false;
-    bool* flag = std::strcmp(what, "face") == 0 ? &face_logged : std::strcmp(what, "keypress") == 0 ? &key_logged : &window_logged;
-    if (*flag) return;
-    *flag = true;
+    static bool window_logged = false;
+    if (std::strcmp(what, "window") == 0) {
+        if (window_logged) return;
+        window_logged = true;
+    }
     log::warn("headless: {} is not wired yet (docs/headless.md); automation that needs it will see it unavailable", what);
 }
 
@@ -1163,6 +1183,32 @@ int run_headless(HeadlessOptions options) {
     const std::string account_label = options.user;
     // NativeEnv::teleport (host->teleport), assigned to the teleport_b below once it exists; no callback until then.
     std::function<bool(float, float, float, float)> plugin_teleport;
+    // Player body state shared with AutomationEnv callbacks (/face, /look, /keypress) and the step loop.
+    PlayerMovement movement;
+    game::ZoneLineTrigger zone_line;
+    bool movement_ready = false;
+    glm::vec3 feet{0.0f};
+    float yaw = 0.0f, pitch = 0.0f, floor_offset = 6.0f;
+    glm::vec3 last_velocity{0.0f};
+    float last_speed_run = 0.0f;
+    std::uint8_t body_wet = 0, head_wet = 0;
+    struct KeyEvent {
+        int command = 0;
+        bool down = false;
+        bool tap = false;
+    };
+    std::vector<KeyEvent> key_events, key_releases;
+    bool stepped_since_keys = true;
+    auto room_to_stand = [&] {
+        return !collision || collision->line_of_sight(feet + glm::vec3(0, 0, 0.5f),
+                                                        feet + glm::vec3(0, 0, floor_offset + 0.5f));
+    };
+    auto release_movement_keys = [&] {
+        namespace mech = game::mechanics;
+        for (int c = mech::kCmdForward; c <= mech::kCmdStrafeRight; ++c) (void)movement.command(c, false, true);
+        movement.set_autorun(0);
+        key_releases.clear();
+    };
     AutomationEnv env;
     env.install_dir = platform::install_dir();
     env.data_dir = platform::data_dir();
@@ -1181,23 +1227,91 @@ int run_headless(HeadlessOptions options) {
     env.script_autoload = startup_config.get("scripts.autoload").value_or("");
     env.actors_network = startup_config.get("actors.network").value_or("local") != "off";
     env.account_name = [&account_label] { return account_label; };
-    Config ability_config;
-    ActionsUi ability_actions(ability_config, {});
+    ActionsUi ability_actions(startup_config, default_config_path());
     UiHost ability_host;
     ability_host.actions = &ability_actions;
+    auto make_ability_view = [&] {
+        AbilityView view;
+        view.position = feet + glm::vec3(0, 0, floor_offset);
+        view.heading = game::yaw_to_heading(yaw);
+        view.velocity = last_velocity;
+        if (conn && collision) {
+            const auto& w = conn->world();
+            const game::Spawn* me = w.player();
+            auto it = w.spawns.find(w.target_id);
+            if (me && it != w.spawns.end()) {
+                const float eye = game::eye_height(me->heights, me->race, false);
+                const glm::vec3 from = feet + glm::vec3(0, 0, game::on_foot_view_height(floor_offset, eye, false));
+                const glm::vec3 to =
+                    (it->second.display_valid ? it->second.display_position : it->second.position) + glm::vec3(0, 0, 1.0f);
+                view.can_see_target = collision->line_of_sight(from, to);
+            }
+        }
+        return view;
+    };
     env.ability = [&](mq::AbilityKind kind, std::string_view name) {
         return ability_state(ability_host, kind, name);
     };
+    env.autoskill_list = [&] { return autoskill_list(ability_host); };
     env.ability_bulk = [&] { return ability_bulk_rows(ability_host); };
     env.use_ability = [&](mq::AbilityKind kind, std::string_view name) {
         return use_ability(ability_host, kind, name);
     };
+    env.hot_button = [&](int bar, int page, int button) {
+        return ability_actions.hot_button_spec(bar, page, button);
+    };
+    env.set_hot_button = [&](int bar, int page, int button, const std::string& spec) {
+        return ability_actions.set_hot_button_spec(bar, page, button, spec);
+    };
+    env.hot_bar_page = [&](int bar) { return ability_actions.hot_bar_page(bar); };
+    env.set_hot_bar_page = [&](int bar, int page) { ability_actions.set_hot_bar_page(bar, page); };
     env.window_open = [](std::string_view) { stub_once("window"); return false; };
     env.window_act = [&ability_host](std::string_view w, std::string_view c, std::string_view action) {
         return run_window_act(ability_host, nullptr, w, c, action);
     };
-    env.face = [](double, bool) { stub_once("face"); };
-    env.keypress = [](std::string_view, int) { stub_once("keypress"); return false; };
+    env.face = [&](double degrees, bool) {
+        if (auto h = game::mq_degrees_to_heading(degrees); h && conn) {
+            yaw = game::heading_to_yaw(*h);
+            conn->set_player_motion(conn->player_position(), *h, conn->player_velocity(), conn->player_moving());
+        }
+    };
+    env.look = [&](float angle) {
+        pitch = std::clamp(angle * std::numbers::pi_v<float> / 256.0f, -1.5f, 1.5f);
+    };
+    env.keypress = [&](std::string_view command_name, int mode) {
+        std::string upper(command_name);
+        for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        auto command = game::command_by_name(upper);
+        if (!command) command = game::command_by_name("CMD_" + upper);
+        if (!command) return false;
+        if (game::mechanics::is_movement_command(*command)) {
+            if (movement_ready) key_events.push_back({*command, mode != 2, mode == 0});
+            return true;
+        }
+        if (mode == 2 || !conn || !movement_ready) return true;
+        if (conn->interface_locked() && game::key_command_needs_control(*command)) return true;
+        using C = game::KeyCommand;
+        if (*command == static_cast<int>(C::DUCK)) {
+            if (!movement.controller().jump_pending()) {
+                const std::uint8_t st = conn->player_status().stand_state;
+                if (st == net::kStandStanding) conn->set_stand_state(net::kStandCrouching);
+                else if (st == net::kStandCrouching) conn->set_stand_state(net::kStandStanding, room_to_stand());
+            }
+            return true;
+        }
+        if (*command >= static_cast<int>(C::HOT1_1) && *command <= static_cast<int>(C::HOT10_12)) {
+            const int i = *command - static_cast<int>(C::HOT1_1);
+            ability_actions.hot_button(*conn, ability_host.character, make_ability_view(), i / game::kHotButtons,
+                                       i % game::kHotButtons);
+            return true;
+        }
+        if (const int page_key = *command - static_cast<int>(C::HOTPAGE1_1);
+            page_key >= 0 && page_key < game::kHotBars * game::kHotPages) {
+            ability_actions.set_hot_bar_page(page_key / game::kHotPages, page_key % game::kHotPages);
+            return true;
+        }
+        return true;
+    };
     env.raise_window = [] { log::info("headless: /foreground ignored (no window)"); };
     struct HeadlessSheetSize {
         bool probed = false;
@@ -1294,13 +1408,7 @@ int run_headless(HeadlessOptions options) {
     };
     ability_host.run_button = [&](const game::HotButton& button) {
         if (!conn || !ability_host.character) return;
-        AbilityView view;
-        if (const auto* me = conn->world().player()) {
-            view.position = me->position;
-            view.heading = me->heading;
-        }
-        view.can_see_target = env.can_see(conn->target()).value_or(false);
-        ability_actions.run_button(*conn, ability_host.character, view, button);
+        ability_actions.run_button(*conn, ability_host.character, make_ability_view(), button);
     };
     // Navigation (app/navigator.h) as the graphical client wires it, minus the
     // doors' models (no WorldObjects headless: the mesh runs through doorways,
@@ -1342,8 +1450,21 @@ int run_headless(HeadlessOptions options) {
     nenv.prebuild = true;
     Navigator navigator(nenv);
     env.nav = [&navigator]() -> nav::NavControl* { return &navigator; };
-    PlayerMovement movement;
-    game::ZoneLineTrigger zone_line;
+    // Follow, touch switches, door riders, and NPC collision state.
+    bool follow_detour = false, follow_assist_strafed = false;
+    bool follow_move = false, follow_run = false, enhanced_follow_motion = false;
+    std::uint32_t follow_logged = 0;
+    std::uint32_t touch_time = 0;
+    std::optional<std::uint8_t> last_damage_switch;
+    std::minstd_rand touch_rng{std::random_device{}()};
+    std::array<game::mechanics::SwitchSpawn, 1> rider_spawns{};
+    game::DoorRiders door_riders;
+    std::vector<game::NpcBody> npc_bodies;
+    std::optional<glm::vec3> boat_hold;
+    auto reset_follow_state = [&] {
+        follow_detour = follow_assist_strafed = follow_move = follow_run = false;
+        follow_logged = 0;
+    };
     // Create the CPU-only ImGui context before Automation so plugins can cache its pointer at init.
     std::filesystem::path headless_imgui_ini;
     if (options.drive_observe || options.drive_control) {
@@ -1517,6 +1638,14 @@ int run_headless(HeadlessOptions options) {
         copts.profile_id = saved_profile_id;
         copts.server_files_dir = profile_dir(saved_profile_id);
         copts.check_server_files = saved_check_server_files;
+        copts.server_files_asset_folder = [&game](std::string_view name) { return game.find_below_overlay(name); };
+        copts.server_files_hash_cache = platform::cache_dir() / "asset_folder_hashes.txt";
+        auto mb = [&](std::string_view key, std::uint64_t fallback) {
+            const int v = startup_config.get_int(key, 0);
+            return v > 0 ? static_cast<std::uint64_t>(v) << 20 : fallback;
+        };
+        copts.server_files_limits.max_file = mb("assets.server_files_max_file_mb", copts.server_files_limits.max_file);
+        copts.server_files_limits.max_total = mb("assets.server_files_max_total_mb", copts.server_files_limits.max_total);
         copts.bank_snapshot_file = true;
     }
     conn = std::make_unique<net::GameConnection>(game, copts);
@@ -1531,12 +1660,9 @@ int run_headless(HeadlessOptions options) {
     core::StepClock step_clock;
     step_clock.set_fixed(true);
     const auto start = Clock::now();
-    bool entered = false, first_zone = true, consent_logged = false;
-    bool movement_ready = false; // the movement body placed at a zone-in
+    bool entered = false, first_zone = true, consent_logged = false, log_named = false;
     std::string loaded_zone;     // the zone whose collision is loaded
     bool nav_was_active = false; // for the walk's speed line, once per walk
-    glm::vec3 feet{0.0f};
-    float yaw = 0.0f, pitch = 0.0f, floor_offset = 6.0f;
     // DoTeleportB on the player (game/zoning.h), as the graphical client's
     // teleport_b runs it with only the connection and collision behind its
     // hooks: a move inside this zone places the movement body there, another
@@ -1641,10 +1767,79 @@ int run_headless(HeadlessOptions options) {
     // zoning). Without the second, a server summon is answered with a zone
     // change the server never asked for and the movement body keeps
     // reporting the old position, so the character stays where it was.
-    conn->set_line_of_sight([&collision](const glm::vec3& a, const glm::vec3& b) {
-        return !collision || collision->line_of_sight(a, b);
+    conn->set_line_of_sight([&collision, &objects](const glm::vec3& a, const glm::vec3& b) {
+        return world_geometry_line_of_sight(
+            collision ? &*collision : nullptr, nullptr,
+            [&objects](const glm::vec3& from, const glm::vec3& to, const auto& ignore_hit) {
+                return !objects || objects->line_of_sight(from, to, ignore_hit);
+            },
+            a, b);
+    });
+    conn->set_path_floor([&collision](const glm::vec3& p, float step_up) -> std::optional<float> {
+        return collision ? collision->floor_below(p, step_up) : std::nullopt;
+    });
+    conn->set_shadow_step_world([&](game::ShadowStepWorld& world) {
+        if (!movement_ready || !collision) return;
+        world.mesh = &*collision;
+        world.regions = zone_regions ? &*zone_regions : nullptr;
+        world.sweep_actors = [&](game::SphereSweep& sweep) {
+            if (objects) {
+                if (sweep.floor_only) objects->sweep_floor_switches(sweep);
+                else objects->sweep_sphere(sweep);
+            }
+            if (!sweep.floor_only) game::sweep_hulls(sweep, vehicle_hulls.placed, sweep.radius, conn->standing_on());
+        };
+    });
+    conn->set_trader_stall_probe([&] {
+        if (!movement_ready || !collision || !objects || conn->eye_id() || conn->standing_on()) return false;
+        const auto& body = movement.controller().body;
+        const auto floor = movement.floor_height();
+        return floor && body.fly_mode == game::mechanics::FlyMode::Ground && body.body_wet == 0 &&
+               body.velocity.z == 0.0f && std::abs(body.feet.z - *floor) <= 0.125f &&
+               objects->trader_stall_at(body.feet);
     });
     conn->set_teleport_handler([&teleport_b](const game::TeleportBArgs& a) { teleport_b(a); });
+    auto touching_switch = [&](std::uint8_t id) -> bool {
+        const game::Door* d = conn->door(id);
+        if (!d) return true;
+        namespace mech = game::mechanics;
+        mech::TouchedSwitch sw;
+        sw.id = d->id;
+        sw.type = d->type;
+        sw.state = d->state;
+        sw.param = d->param;
+        sw.adventure_id = d->adventure_id;
+        sw.dyn_id = d->dyn_door_id;
+        sw.has_script = d->has_script;
+        sw.repop_ms = game::repop_frequency(*d);
+        sw.damage = static_cast<std::int32_t>(game::switch_damage(d->type));
+        mech::TouchSpawn me;
+        me.spawn_id = static_cast<std::uint16_t>(conn->world().player_id);
+        me.last_touch_ms = touch_time;
+        if (const net::Item* held = conn->inventory().cursor()) me.cursor_item_id = static_cast<std::int32_t>(held->id);
+        mech::TouchHooks h;
+        h.random_percent = [&] { return 1 + static_cast<std::int32_t>(touch_rng() % 100); };
+        h.zone_point_zone = [&](std::int32_t param) {
+            for (const auto& row : conn->zone_point_rows())
+                if (row.number == param) return row.zone;
+            return -1;
+        };
+        auto zone_file = [&](std::int32_t zone, const char* ext) {
+            std::int32_t index = zone > 1000 ? (zone & 0x7fff) : zone;
+            if (index <= 0 || index > 1000) return false;
+            std::string name = game::zone_short_name(static_cast<std::uint32_t>(index));
+            return !name.empty() && game.find(name + ext).has_value();
+        };
+        h.zone_s3d_exists = [zone_file](std::int32_t z) { return zone_file(z, ".s3d"); };
+        h.zone_eqg_exists = [zone_file](std::int32_t z) { return zone_file(z, ".eqg"); };
+        auto now = static_cast<std::uint32_t>(net::GameConnection::now_ms());
+        mech::TouchResult r = mech::touching_switch(sw, me, now, last_damage_switch, h);
+        touch_time = me.last_touch_ms;
+        if (r.damage) conn->report_env_damage(static_cast<std::uint32_t>(*r.damage), mech::kTrapDamageType);
+        if (r.use) conn->use_switch(id, r.use->user, objects ? objects->door_radius(id) : 0.0f, r.use->key);
+        if (r.close_now) conn->set_door_state_now(id, game::kSwitchClosed);
+        return r.clear;
+    };
     Clock::time_point in_zone_at{}, last_status{}, last_observe_state{}, human_drive_until{}, last_remote_imgui{};
     struct DriveFileGuard {
         platform::HeldLock lock;
@@ -1663,6 +1858,8 @@ int run_headless(HeadlessOptions options) {
     bool send_full_imgui_atlas = false;
     std::uint64_t last_inventory_revision = ~std::uint64_t{0};
     std::uint64_t last_xtarget_hash = ~std::uint64_t{0};
+    bool last_spell_book_open = false;
+    std::vector<std::string> pending_window_toggles;
     std::uint32_t zone_gen_seen = 0;
     std::string zone_seen;
     net::ConnectionState last = net::ConnectionState::Idle;
@@ -1695,6 +1892,12 @@ int run_headless(HeadlessOptions options) {
             conn->set_game_steps(std::move(at));
         }
         conn->update();
+        if (conn->take_quit_request() != net::GameConnection::QuitRequest::None) {
+            log::info("headless: exiting (/exit or /quit)");
+            conn->disconnect();
+            result = 0;
+            break;
+        }
         if (!conn->in_zone()) {
             if (movement_ready) {
                 movement_ready = false;
@@ -1709,6 +1912,11 @@ int run_headless(HeadlessOptions options) {
             movement_ready = false;
             human_drive_until = {};
             zone_line.reset();
+            key_events.clear();
+            key_releases.clear();
+            reset_follow_state();
+            boat_hold.reset();
+            conn->set_door_riders(nullptr);
             if (*z != loaded_zone) {
                 navigator.zone_unloaded();
                 if (objects) objects->set_zone(nullptr, nullptr);
@@ -1819,6 +2027,39 @@ int run_headless(HeadlessOptions options) {
                 // Headless has no ExtendedTargetWindow; match the stock client's AutoAddHaters=true default so
                 // xtargets stay populated and a GUI control lease adopts true instead of a stale false.
                 conn->set_xtarget_auto_haters(true);
+                const std::string profile =
+                    !saved_profile_id.empty() ? saved_profile_id : profile_id_for_world(server_label);
+                if (const auto char_files = character_files(profile, server_label, options.character);
+                    !char_files.empty()) {
+                    ability_actions.enter_zone(char_files.hot_buttons());
+                    automation.set_zone_autorun_file(char_files.scripts_ini());
+                    conn->set_character_ini(
+                        [&ability_actions](std::string_view section, std::string_view key, int fallback) {
+                            return ability_actions.char_ini_int(section, key, fallback);
+                        },
+                        [&ability_actions](std::string_view section, std::string_view key, const std::string& value) {
+                            ability_actions.write_char_ini(section, key, value);
+                        });
+                    conn->load_name_change_flags();
+                    conn->restore_blocked_buffs();
+                }
+                if (!log_named) {
+                    const std::string server = conn->mail_server();
+                    const std::string& cname =
+                        !conn->character_name().empty() ? conn->character_name() : options.character;
+                    if (!cname.empty() && !server.empty()) {
+                        log_named = true;
+                        const std::string log_name = sanitize_file_name(cname + "_" + server);
+                        const std::filesystem::path log_was = log::file_path();
+                        if (!log::switch_run_log(log_name))
+                            log::warn("headless: could not switch log to {}: staying in {}", log_name,
+                                      path_utf8(log_was));
+                        else if (log::file_path() != log_was) {
+                            platform::update_crash_log_path();
+                            log::info("log: {} from now on (was {})", path_utf8(log::file_path()), path_utf8(log_was));
+                        }
+                    }
+                }
                 log::info("headless: in {} as {}", zone_seen, options.character);
                 for (const auto& line : headless_zone_commands(options, first_zone)) {
                     log::info("headless: exec: {}", line);
@@ -1835,6 +2076,24 @@ int run_headless(HeadlessOptions options) {
             }
         }
         bool force_state_push = false;
+        if (auto toggle = conn->take_window_toggle()) {
+            if (*toggle == "spellbook") {
+                if (conn->spellbook_open()) {
+                    if (!conn->spell_book_open()) (void)conn->open_spell_book();
+                } else if (conn->spell_book_open()) {
+                    conn->close_spell_book();
+                }
+                force_state_push = true;
+            } else {
+                if (pending_window_toggles.size() < 16) pending_window_toggles.push_back(std::move(*toggle));
+                force_state_push = true;
+            }
+        }
+        conn->set_spellbook_open(conn->spell_book_open());
+        if (conn->spell_book_open() != last_spell_book_open) {
+            last_spell_book_open = conn->spell_book_open();
+            force_state_push = true;
+        }
         if (observe) {
             const bool connected = observe->viewer_connected();
             const std::uint64_t viewer_gen = observe->viewer_generation();
@@ -1861,6 +2120,8 @@ int run_headless(HeadlessOptions options) {
                     const auto now_move = Clock::now();
                     if (move->active) {
                         if (navigator.status().active) navigator.stop("Player took movement control");
+                        if (conn->follow_target()) conn->stop_follow(true);
+                        release_movement_keys();
                         human_drive_until = now_move + std::chrono::milliseconds(450);
                     } else {
                         human_drive_until = {};
@@ -1947,7 +2208,13 @@ int run_headless(HeadlessOptions options) {
                     last_inventory_revision = inv_rev;
                     state.inventory_packet = local.inventory_packet;
                 }
-                if (options.drive_interact || options.drive_control) state.ui = conn->capture_drive_ui();
+                if (options.drive_interact || options.drive_control) {
+                    state.ui = conn->capture_drive_ui();
+                    if (!pending_window_toggles.empty()) {
+                        state.ui->window_toggles = std::move(pending_window_toggles);
+                        pending_window_toggles.clear();
+                    }
+                }
                 if (options.drive_control) {
                     state.has_status = true;
                     state.stand_state = local.stand_state;
@@ -2003,6 +2270,10 @@ int run_headless(HeadlessOptions options) {
             ability_host.character = character.get();
             const std::int64_t items = character->stats().hp_bonus;
             conn->set_own_hp_items(sheet->vitals.cur_hp ? 0 : items, sheet->vitals.max_hp ? 0 : items);
+        }
+        if (ability_host.in_game && movement_ready) {
+            ability_actions.update(*conn, ability_host.character, make_ability_view());
+            for (auto& [text, color] : ability_actions.take_messages()) conn->show_chat(text, color);
         }
         const auto frame_begin = Clock::now();
         automation.frame();
@@ -2062,11 +2333,81 @@ int run_headless(HeadlessOptions options) {
             entered = true;
         }
         if (last == net::ConnectionState::InZone) {
-            if (!steps.empty() && collision)
-                conn->smooth(static_cast<float>(steps.size()) / core::StepClock::kRate,
-                             [&collision](const glm::vec3& p) { return collision->floor_below(p, 0.5f); });
+            if (!steps.empty()) {
+                std::vector<float> step_ms;
+                step_ms.reserve(steps.size());
+                float dt = 0.0f;
+                for (const auto& st : steps) {
+                    const float ms = static_cast<float>(st.elapsed_ms);
+                    step_ms.push_back(ms);
+                    dt += ms / 1000.0f;
+                }
+                conn->set_physics_steps(std::move(step_ms));
+                conn->smooth(dt);
+                conn->set_physics_steps(std::nullopt);
+            }
+            // Apply queued /keypress movement keys before stepping.
+            if (movement_ready) {
+                if (auto respawn = conn->take_respawn_placement()) {
+                    if (const game::Spawn* me = conn->world().player()) {
+                        floor_offset = me->heights.avatar_height;
+                        feet = respawn->position - glm::vec3(0, 0, floor_offset);
+                        yaw = game::heading_to_yaw(respawn->heading);
+                        pitch = 0.0f;
+                        movement.reset(feet, yaw);
+                        last_velocity = glm::vec3(0.0f);
+                        last_speed_run = 0.0f;
+                        boat_hold.reset();
+                        conn->set_player_motion(respawn->position, respawn->heading, glm::vec3(0.0f), false);
+                        conn->set_standing_on(0);
+                        conn->set_touching_switch(std::nullopt);
+                        if (navigator.status().active) navigator.stop("");
+                        if (conn->follow_target()) conn->stop_follow(false);
+                        reset_follow_state();
+                        zone_line.reset();
+                        if (zone_regions) (void)zone_line.update(feet, *zone_regions);
+                    }
+                }
+                if (auto correction = conn->take_server_motion_correction()) {
+                    if (correction->heading) yaw = game::heading_to_yaw(*correction->heading);
+                    if (correction->position) {
+                        glm::vec3 center = *correction->position;
+                        if (correction->settle_on_ground && collision)
+                            if (auto floor = collision->floor_below(center, 1.0f)) center.z = *floor + floor_offset;
+                        feet = center - glm::vec3(0, 0, floor_offset);
+                        movement.correct_position(feet);
+                        last_velocity = glm::vec3(0.0f);
+                        last_speed_run = 0.0f;
+                        boat_hold.reset();
+                        conn->set_player_motion(center, game::yaw_to_heading(yaw), glm::vec3(0.0f), false);
+                        if (correction->settle_on_ground) {
+                            conn->record_position_sample(game::kPositionTeleport, &center);
+                            if (navigator.status().active) navigator.stop("");
+                            if (conn->follow_target()) conn->stop_follow(false);
+                        }
+                        conn->set_touching_switch(std::nullopt);
+                        reset_follow_state();
+                        zone_line.reset();
+                        if (zone_regions) (void)zone_line.update(feet, *zone_regions);
+                    }
+                }
+                std::vector<KeyEvent> events;
+                if (stepped_since_keys) events = std::exchange(key_releases, {});
+                events.insert(events.end(), key_events.begin(), key_events.end());
+                key_events.clear();
+                if (!events.empty()) {
+                    const bool accept =
+                        conn->player_status().stand_state != net::kStandFreeze && !conn->interface_locked();
+                    for (const auto& e : events) {
+                        if (movement.command(e.command, e.down, accept || (conn->server_frozen() && !e.down)) &&
+                            e.tap)
+                            key_releases.push_back({e.command, false});
+                    }
+                    stepped_since_keys = false;
+                }
+            }
             // The movement body (app/player_movement.h), placed at the zone-in
-            // and driven per game step by Navigator's steering, as the
+            // and driven per game step by /follow and Navigator's steering, as the
             // graphical client drives it: /nav, /moveto and /stick walk here.
             if (movement_ready && Clock::now() >= human_drive_until) {
                 for (const auto& st : steps) {
@@ -2074,25 +2415,166 @@ int run_headless(HeadlessOptions options) {
                     if (!me) break;
                     const float dt_step = st.elapsed_ms ? static_cast<float>(st.elapsed_ms) / 1000.0f
                                                         : 1.0f / core::StepClock::kRate;
+                    const double now_s = std::chrono::duration<double>(start.time_since_epoch()).count() +
+                                         static_cast<double>(st.ms) / 1000.0;
                     Navigator::Frame nf;
                     nf.feet = feet;
-                    nf.now = std::chrono::duration<double>(start.time_since_epoch()).count() +
-                             static_cast<double>(st.ms) / 1000.0;
+                    nf.now = now_s;
                     const std::uint8_t stand = conn->player_status().stand_state;
                     nf.can_move = !conn->interface_locked() && !conn->player_status().dead &&
                                   (stand == net::kStandStanding || stand == net::kStandCrouching);
+                    nf.sitting = !conn->interface_locked() && !conn->player_status().dead && stand == net::kStandSitting;
                     nf.player_input = false; // nobody's keys here: a script's own stop ends a walk
                     nf.height = floor_offset;
+                    nf.swimming = body_wet >= 5;
+                    nf.levitating = me->local_fly_mode == 2 || me->local_fly_mode == 5;
+                    nf.head_under = assets::is_water_type(head_wet);
+                    nf.velocity = last_velocity;
+                    nf.air = movement.max_air_supply() > 0
+                                 ? std::clamp(static_cast<float>(movement.air_supply()) /
+                                                  static_cast<float>(movement.max_air_supply()),
+                                              0.0f, 1.0f)
+                                 : 1.0f;
                     MovementKeys mk;
+                    // /follow (ProcessControls' FollowPlayerAI, with navmesh assist when enabled).
+                    follow_assist_strafed = false;
+                    const bool was_enhanced = conn->enhanced_follow_active();
+                    auto enhanced_profile = conn->active_follow_profile();
+                    if ((was_enhanced || enhanced_follow_motion) && !enhanced_profile) {
+                        movement.set_autorun(0);
+                        reset_follow_state();
+                    }
+                    enhanced_follow_motion = enhanced_profile.has_value();
+                    if (std::uint32_t follow =
+                            conn->interface_locked() || conn->eye_id() ? 0 : conn->follow_target()) {
+                        auto it = conn->world().spawns.find(follow);
+                        if (navigator.status().active) navigator.stop("");
+                        if (it == conn->world().spawns.end()) {
+                            conn->stop_follow(false);
+                        } else if (stand == net::kStandStanding || stand == net::kStandCrouching) {
+                            const game::Spawn& t = it->second;
+                            const glm::vec3 body = feet + glm::vec3(0, 0, floor_offset);
+                            glm::vec3 fme = game::world_to_server(body);
+                            glm::vec3 fto = game::world_to_server(t.position);
+                            game::FollowInput fi;
+                            fi.y = fme.y;
+                            fi.x = fme.x;
+                            fi.z = fme.z;
+                            fi.heading = game::yaw_to_heading(yaw);
+                            fi.height = floor_offset;
+                            fi.speed = last_speed_run;
+                            fi.target_y = fto.y;
+                            fi.target_x = fto.x;
+                            fi.target_z = fto.z;
+                            fi.target_height = t.heights.avatar_height;
+                            fi.target_speed = t.speed_run;
+                            fi.target_animation = t.is_corpse ? game::kFollowDeadAnimation : t.stand_state;
+                            fi.distance = game::true_distance(fme, fto, 0.0f);
+                            fi.clear_line = !collision || collision->line_of_sight(t.position, body);
+                            const bool assist = !enhanced_profile && navigator.follow_assist_on();
+                            const bool swimming =
+                                zone_regions && (zone_regions->lookup(body).flags & 0xff) >= 5;
+                            const bool target_wet = t.body_wet >= 5 || t.feet_wet >= 5;
+                            const glm::vec3 target_feet = t.position - glm::vec3(0, 0, t.heights.avatar_height);
+                            if (assist && fi.distance > game::kFollowTooFar && fi.distance <= Navigator::kFollowLeash)
+                                fi.distance = game::kFollowTooFar;
+                            game::FollowStep fstep;
+                            if (enhanced_profile) {
+                                const auto direct = game::profiled_follow_step(
+                                    fi, *enhanced_profile, follow_logged == follow && follow_move,
+                                    pitch * 256.0f / glm::pi<float>(), dt_step);
+                                fstep.heading = direct.heading;
+                                fstep.move = direct.move;
+                                fstep.run = (enhanced_profile->flags & game::FollowPreserveRun)
+                                                ? conn->running()
+                                                : game::follow_step(fi).run;
+                                if (enhanced_profile->flags & game::FollowLookPitch)
+                                    pitch = direct.pitch * glm::pi<float>() / 256.0f;
+                            } else {
+                                fstep = game::follow_step(fi);
+                            }
+                            if (fstep.stop_message) {
+                                conn->stop_follow_with(*fstep.stop_message);
+                                navigator.end_follow();
+                            } else {
+                                Navigator::FollowAssist help;
+                                if (assist) {
+                                    if (swimming && target_wet && fi.clear_line) navigator.end_follow();
+                                    else help = navigator.assist_follow(feet, target_feet, fi.clear_line, now_s);
+                                }
+                                if (help.detour) {
+                                    yaw = help.steer.yaw;
+                                    const float heights = fi.target_height + fi.height;
+                                    fstep.move = help.remaining >= 15.0f + heights;
+                                    fstep.run = !(help.remaining < heights + 30.0f &&
+                                                  (fi.target_speed < fi.speed || fi.speed == 0.0f));
+                                    if (help.steer.jump) mk.jump = true;
+                                    mk.strafe_left = help.steer.strafe < 0;
+                                    mk.strafe_right = help.steer.strafe > 0;
+                                    follow_assist_strafed = help.steer.strafe != 0;
+                                } else {
+                                    yaw = game::heading_to_yaw(fstep.heading);
+                                }
+                                if (swimming) {
+                                    auto swim_frame = nf;
+                                    swim_frame.swimming = true;
+                                    if (assist &&
+                                        (help.detour || !target_wet || Navigator::swim_needs_air(swim_frame))) {
+                                        const glm::vec3 aim = help.detour ? help.aim : target_feet;
+                                        const auto along = help.detour ? std::optional<glm::vec3>(help.along)
+                                                                       : std::nullopt;
+                                        if (fstep.move) {
+                                            if (auto p = navigator.swim_pitch(swim_frame, aim, along,
+                                                                              help.detour && help.shore)) {
+                                                pitch = *p;
+                                                mk.follow_swim =
+                                                    game::mechanics::SwimSteering{*p * 256.0f / glm::pi<float>(), false};
+                                            }
+                                        }
+                                    } else {
+                                        const auto swim = game::follow_swim_step(fi, fstep.move);
+                                        mk.follow_swim = game::mechanics::SwimSteering{swim.pitch, swim.vertical_only};
+                                    }
+                                }
+                                follow_logged = follow;
+                                follow_move = fstep.move;
+                                follow_run = fstep.run;
+                                follow_detour = help.detour;
+                                movement.set_autorun(fstep.move ? 1 : 0);
+                                if (fstep.move && conn->running() != fstep.run) conn->set_running(fstep.run);
+                            }
+                        }
+                    } else {
+                        navigator.end_follow();
+                    }
                     const nav::SteerOutput steer = navigator.frame(nf);
+                    if (steer.stand) conn->sit_toggle();
                     if (steer.active) {
                         yaw = steer.yaw;
                         mk.forward = steer.forward;
                         mk.back = steer.back;
-                        mk.jump = steer.jump;
+                        mk.jump = mk.jump || steer.jump;
                         mk.strafe_left = steer.strafe < 0;
                         mk.strafe_right = steer.strafe > 0;
                         if (steer.pitch) pitch = *steer.pitch;
+                        if (steer.vertical_only && steer.pitch)
+                            mk.follow_swim =
+                                game::mechanics::SwimSteering{*steer.pitch * 256.0f / glm::pi<float>(), true};
+                    }
+                    if (steer.move_down) mk.move_down = true;
+                    // Melee (game/mechanics/melee.h): swing timers before the step, DoAttack after.
+                    const bool melee_on = movement_ready && character != nullptr;
+                    AbilityView melee_view;
+                    {
+                        auto& cs = movement.controls_state();
+                        if (melee_on) {
+                            melee_view = make_ability_view();
+                            ability_actions.melee_timers(*conn, character.get(), melee_view);
+                            cs.primary_ready = ability_actions.attack_state().primary_ready;
+                            cs.secondary_ready = ability_actions.attack_state().secondary_ready;
+                        }
+                        cs.attack_on = melee_on && conn->auto_attack();
+                        cs.local_null = conn->world().player() == nullptr;
                     }
                     if (conn->player_status().dead) mk = MovementKeys{};
                     if (objects) {
@@ -2125,22 +2607,97 @@ int run_headless(HeadlessOptions options) {
                         if (auto t = rest_pose_hull(*boat_models, conn->world().height_tables.get(), s))
                             hull.set_triangles(std::move(*t), std::chrono::steady_clock::now());
                     });
+                    // Touch switches and door riders (lifts / swinging doors).
+                    movement.set_touch_context(me->heights.height, static_cast<std::int32_t>(conn->zone_id()));
+                    movement.set_touch_handler(touching_switch);
+                    rider_spawns[0] = movement.rider();
+                    door_riders.spawns = rider_spawns;
+                    door_riders.reset_collision_counter = [&](std::size_t) { movement.reset_collision_counter(); };
+                    door_riders.actor_radius = [&](const game::Door& d) {
+                        return objects ? static_cast<double>(objects->door_radius(d.id)) : 0.0;
+                    };
+                    conn->set_door_riders(&door_riders);
+                    // Live NPC collision (unless disabled by server rules).
+                    npc_bodies.clear();
+                    const auto& srules = conn->server_rules();
+                    if (!(srules && srules->configured && !srules->npc_collision)) {
+                        constexpr float kNpcReach = 100.0f;
+                        const std::uint32_t controlled = conn->controlled_id();
+                        std::optional<std::int32_t> see_invisible;
+                        for (const auto& [id, s] : conn->world().spawns) {
+                            if (!game::npc_blocks_player(s, controlled)) continue;
+                            const glm::vec3 at = s.display_valid ? s.display_position : s.position;
+                            if (glm::distance(at, feet) > kNpcReach) continue;
+                            if (!see_invisible) see_invisible = conn->see_invisible_rank();
+                            if (conn->spawn_invisible(s, *see_invisible)) continue;
+                            npc_bodies.push_back(game::npc_body(s, at));
+                        }
+                    }
                     ZoneMoveWorld world(collision ? &*collision : nullptr, objects.get(),
                                         zone_regions ? &*zone_regions : nullptr);
                     world.set_vehicles(&vehicle_hulls.placed, conn->standing_on());
+                    world.set_npcs(&npc_bodies);
                     world.apply_rules(conn->server_rules(), conn->doors(), navigator.passes_open_doors());
+                    // Spells that landed on us since the last step (EQ_Character::HitBySpell).
+                    {
+                        auto landing = conn->take_landing_effects();
+                        if (landing.velocity_change != glm::vec3(0.0f)) movement.push(landing.velocity_change);
+                        if (landing.heading) yaw = game::heading_to_yaw(*landing.heading);
+                    }
                     nav_radius = game::mechanics::sweep_radius(
                         game::mechanics::SweepRadiusSpawn{floor_offset, me->race});
                     movement.set_collision_radius(nav_radius);
                     movement.set_race(me->race);
+                    const glm::vec3 feet_before = feet;
                     PlayerMovement::Frame frame =
                         movement.update(mk, yaw, pitch, dt_step * 1000.0f,
                                         static_cast<std::uint32_t>(st.ms + 1), *conn,
                                         zone_regions ? &*zone_regions : nullptr, floor_offset, &world, character.get(),
                                         st.elapsed_ms);
+                    stepped_since_keys = true;
+                    if (melee_on) {
+                        const auto& cs = movement.controls_state();
+                        ability_actions.attack_state().primary_ready = cs.primary_ready;
+                        ability_actions.attack_state().secondary_ready = cs.secondary_ready;
+                        for (std::int32_t slot : frame.attacks)
+                            ability_actions.melee_attack(*conn, character.get(), melee_view, slot);
+                    }
                     feet = frame.feet;
                     yaw = frame.yaw;
                     pitch = std::clamp(frame.pitch, -1.5f, 1.5f);
+                    last_velocity = frame.velocity;
+                    last_speed_run = frame.speed_run;
+                    body_wet = frame.body_wet;
+                    head_wet = frame.head_wet;
+                    // Boats: deck hold after zone-in while a nearby boat has no hull yet.
+                    {
+                        const float since_zone =
+                            std::chrono::duration<float>(Clock::now() - in_zone_at).count();
+                        constexpr float kBoatHoldSeconds = 5.0f;
+                        const bool hold =
+                            since_zone < kBoatHoldSeconds && !conn->standing_on() &&
+                            std::any_of(conn->world().spawns.begin(), conn->world().spawns.end(),
+                                        [&](const auto& kv) {
+                                            const game::Spawn& s = kv.second;
+                                            if (kv.first == conn->world().player_id ||
+                                                !game::is_vehicle_race(s.race, s.gender))
+                                                return false;
+                                            if (glm::length(glm::vec2(game::drawn_pose(s).position - feet)) > 80.0f)
+                                                return false;
+                                            auto m = vehicle_hulls.hulls.find(kv.first);
+                                            return m == vehicle_hulls.hulls.end() || m->second.triangles.empty();
+                                        });
+                        if (hold && !boat_hold) boat_hold = feet_before;
+                        if (!hold) boat_hold.reset();
+                        if (boat_hold) {
+                            feet = *boat_hold;
+                            movement.place(feet);
+                        }
+                    }
+                    if (frame.follow_off && conn->follow_target() && !follow_assist_strafed &&
+                        (!enhanced_profile || (enhanced_profile->flags & game::FollowCancelOnMove))) {
+                        conn->stop_follow(true);
+                    }
                     // Once a second of walking: our own speed in units a
                     // second (the body's velocity a tick, at 60 ticks), and
                     // the fastest the target spawn moved in that second by
@@ -2193,13 +2750,14 @@ int run_headless(HeadlessOptions options) {
                     }
                     nav_was_active = steer.active;
                     for (const auto& line : frame.messages) log::info("movement: {}", line);
-                    if (frame.stand_state) conn->set_stand_state(*frame.stand_state);
+                    if (frame.stand_state) conn->set_stand_state(*frame.stand_state, room_to_stand());
                     if (frame.sit_toggle) conn->sit_toggle();
                     if (frame.close_loot) conn->end_loot();
                     conn->set_speed_run(frame.speed_run);
                     conn->set_player_motion(feet + glm::vec3(0, 0, floor_offset), game::yaw_to_heading(yaw),
                                             frame.velocity, frame.moving);
                     conn->set_air_supply(movement.air_supply());
+                    conn->set_player_environment(frame.feet_wet, frame.body_wet, frame.fly_mode);
                     conn->set_standing_on(movement.standing_on());
                     if (zone_regions)
                         if (auto text = zone_line.update(feet, *zone_regions)) region_teleport(*text);

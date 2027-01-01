@@ -97,7 +97,7 @@ int SpellBook(lua_State* L) {
         if (id == game::kNoSpell || id == 0) continue;
         const game::SpellData* s = c.spell_table().get(id);
         if (!s) continue;
-        lua_createtable(L, 0, 24);
+        lua_createtable(L, 0, 25);
         set_int(L, "slot", slot);
         set_int(L, "id", id);
         set_str(L, "name", s->name);
@@ -124,6 +124,7 @@ int SpellBook(lua_State* L) {
             return s->subcategory > 0 ? strings.db_string(static_cast<std::uint32_t>(s->subcategory), 5) : std::string();
         });
         set_int(L, "resist", s->resist);
+        set_bool(L, "deletable", s->deletable);
         for (int g = 0; g < game::kSpellGems; ++g)
             if (st.gems[static_cast<std::size_t>(g)].spell == id) set_int(L, "gem", g);
         lua_rawseti(L, -2, ++n);
@@ -207,6 +208,17 @@ int SpellBookSwap(lua_State* L) {
     auto& h = host(L);
     if (h.conn) h.conn->spell_book_swap_click(held_int(luaL_checkinteger(L, 1)));
     return 0;
+}
+
+// hs.SpellBookDelete(slot, spellId) asks the server to delete that spell from the book slot.
+int SpellBookDelete(lua_State* L) {
+    auto& h = host(L);
+    const int slot = held_int(luaL_checkinteger(L, 1));
+    const lua_Integer id = luaL_checkinteger(L, 2);
+    const bool ok = h.conn && id > 0 && id <= 0xffffffff &&
+                    h.conn->delete_spell(slot, static_cast<std::uint32_t>(id));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
 }
 
 // hs.SpellBookMemorize(slot, gem) requests memorization from the book. Both indices start at zero. Returns nothing.
@@ -458,6 +470,7 @@ void register_spellbook_api(lua_State* L, UiHost& h) {
                                    {"SpellIcon", SpellIcon},       {"SpellBookClick", SpellBookClick},
                                    {"SpellBookMemorize", SpellBookMemorize}, {"ShowSpell", ShowSpell},
                                    {"SpellBookSwap", SpellBookSwap},
+                                   {"SpellBookDelete", SpellBookDelete},
                                    {"SpellDetails", SpellDetails}, {"DisplaySpellId", DisplaySpellId},
                                    {"SpellSlotLines", SpellSlotLines},
                                    {"DisplayItemData", DisplayItemData},

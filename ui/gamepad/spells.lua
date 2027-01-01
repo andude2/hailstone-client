@@ -181,7 +181,8 @@ local function sameBook(a, b)
   for _, e in ipairs(b) do bySlot[e.slot] = e end
   for _, x in ipairs(a) do
     local y = bySlot[x.slot]
-    if not y or y.id ~= x.id or y.gem ~= x.gem or y.level ~= x.level or y.name ~= x.name then return false end
+    if not y or y.id ~= x.id or y.gem ~= x.gem or y.level ~= x.level or y.name ~= x.name
+        or y.deletable ~= x.deletable then return false end
   end
   return true
 end

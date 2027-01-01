@@ -90,6 +90,7 @@ local function sameBook(a, b)
   for i = 1, #a do
     local x, y = a[i], b[i]
     if x.slot ~= y.slot or x.id ~= y.id or x.gem ~= y.gem or x.level ~= y.level or x.name ~= y.name
+        or x.deletable ~= y.deletable
         or x.categoryName ~= y.categoryName or x.subcategoryName ~= y.subcategoryName then
       return false
     end

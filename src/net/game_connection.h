@@ -1024,6 +1024,11 @@ public:
     // Deletable spell also prints 4027), the same slot again puts it back, another slot sends OP_SwapSpell {picked,
     // slot}. The server's echo swaps the two slots (Handle_OP_SwapSpell @0x75d380, 1388) and drops the pick.
     void spell_book_swap_click(int book_slot);
+    // Deletes a Deletable spell from a book slot (CSpellBookWnd VK_DELETE @0x75d5d0 -> OP_DeleteSpell). Refuses when
+    // disconnected, the slot holds another spell, it is not Deletable, or a scribe, memorization of that spell, spell
+    // set or unanswered swap/delete uses the book. Returns whether OP_DeleteSpell was sent.
+    bool delete_spell(int book_slot, std::uint32_t spell_id);
+    bool book_request_pending() const;
     // CSpellBookWnd +0x230 SelectedBookIndex: the book slot picked up to move, -1 none (cleared when the book opens).
     int spell_book_swap_slot() const { return book_swap_slot_; }
     // The controlled spawn's SpeedRun (+0x7c) this frame (AboutToShow refuses above 0).
@@ -4382,6 +4387,15 @@ private:
     std::int32_t spell_scribe_allowed_ = 0; // 0xddfd3c, OP_LogServer +0x18 (/spellscribe)
     bool spell_book_open_ = false;
     int book_swap_slot_ = -1; // CSpellBookWnd::SelectedBookIndex
+    struct BookRequest {
+        bool swap = false; // false: delete
+        std::uint32_t from = 0;
+        std::uint32_t to = 0;
+        std::uint32_t spell = 0; // delete only
+        std::int64_t expires_ms = 0;
+    };
+    static constexpr std::int64_t kBookReplyLimitMs = 30000;
+    std::optional<BookRequest> book_request_;
     int usable_gems_ = 8;
     std::uint32_t controlled_boat_ = 0; // pinstControlledPlayer when not the player
     game::Helm helm_;

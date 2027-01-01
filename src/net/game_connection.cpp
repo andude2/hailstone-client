@@ -814,6 +814,11 @@ void GameConnection::apply_local_state(const DriveSnapshot& local, bool skip_mot
         confirmation_.reset();
     }
     confirm_queue_.clear();
+    spell_book_open_ = local.ui->spell_book_open;
+    spellbook_open_ = local.ui->spell_book_open;
+    if (!local.ui->window_toggles.empty()) {
+        window_toggle_ = local.ui->window_toggles.back();
+    }
 }
 
 DriveUiState GameConnection::capture_drive_ui() const {
@@ -837,6 +842,7 @@ DriveUiState GameConnection::capture_drive_ui() const {
         t.their_coins = trade_->their_coins;
         ui.trade = std::move(t);
     }
+    ui.spell_book_open = spell_book_open_;
     return ui;
 }
 
@@ -1042,6 +1048,11 @@ bool GameConnection::apply_drive_action(const DriveAction& action, bool full_con
             return true;
         case DriveActionKind::OpenAdventureMerchant:
             (void)open_adventure_merchant(action.argument);
+            return true;
+        case DriveActionKind::SpellBookOpen:
+            if (action.argument != 0) (void)open_spell_book();
+            else spell_book_closed_by_game(action.socket != 0);
+            spellbook_open_ = spell_book_open_;
             return true;
         case DriveActionKind::CloseAdventureMerchant:
             close_adventure_merchant();

@@ -76,6 +76,7 @@ enum class DriveActionKind : std::uint8_t {
     CloseAdventureMerchant = 53,
     AdventureMerchantPurchase = 54,
     AdventureMerchantSell = 55,
+    SpellBookOpen = 56,
 };
 
 struct DriveAction {
@@ -137,6 +138,8 @@ struct DriveUiState {
     std::optional<QuantityRequest> quantity;
     std::uint32_t loot_corpse_id = 0;
     std::optional<DriveTradeState> trade;
+    bool spell_book_open = false;
+    std::vector<std::string> window_toggles;
 };
 
 struct DriveXTargetSlot {
