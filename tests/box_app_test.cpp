@@ -144,6 +144,7 @@ struct BoxRig {
             s.plugin_autoload = "";
             s.script_autoload = std::move(scripts);
             s.actors_network = false;
+            s.broadcast_network = false;
         }
         s.host = "127.0.0.1";
         s.port = server.login.port();
@@ -1889,6 +1890,22 @@ TEST_CASE("box: the stock windows' state answers without a UI") {
     CHECK(held->coins != 0);
     REQUIRE(app::run_window_act(rig.box.ui_host(), rig.box.ui_api(), "InventoryWindow", "", "doopen"));
     CHECK(rig.box.ui_api()->window_shown("InventoryWindow"));
+    // A window's name in any case, as MQ's, and Hailstone's short name for this one; no other part of a name.
+    app::UiApi& ui = *rig.box.ui_api();
+    for (const char* name : {"inventorywindow", "INVENTORYWINDOW", "inventory", "Inventory"}) {
+        CAPTURE(name);
+        CHECK(ui.window_name(name) == "InventoryWindow");
+        CHECK(ui.window_shown(name));
+        CHECK(ui.window_child(name, "IW_Money0", false).has_value());
+        CHECK(app::run_window_act(rig.box.ui_host(), &ui, name, "", "doclose"));
+        CHECK_FALSE(ui.window_shown("InventoryWindow"));
+        CHECK_FALSE(ui.window_shown(name));
+        CHECK(app::run_window_act(rig.box.ui_host(), &ui, name, "", "doopen"));
+        CHECK(ui.window_shown("InventoryWindow"));
+    }
+    CHECK_FALSE(ui.window_shown("InventoryWnd"));
+    CHECK_FALSE(ui.show_window("InventoryWnd", true));
+    CHECK_FALSE(ui.window_child("InventoryWnd", "IW_Money0", false).has_value());
     CHECK(rig.until([&] { return rig.box.connection()->world().target_id == 102; }));
 }
 

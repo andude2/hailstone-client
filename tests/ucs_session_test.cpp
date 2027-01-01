@@ -590,6 +590,72 @@ TEST_CASE("UCS can refresh a key only after login and for the same endpoint and 
     CHECK_FALSE(rig.chat.keep_connection(info));
 }
 
+TEST_CASE("UCS channel chat warns once per outage and on messages sent without an authenticated login") {
+    ManualClock clock;
+    clock.hold();
+    auto opt = quick_options();
+    opt.session.clock = clock.source();
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config), opt);
+    auto& conn = rig.conn;
+    auto& peer = rig.server.ucs;
+    const auto wait_for_login = [&](int count) {
+        return rig.until([&] {
+            const auto& sent = rig.server.ucs_log;
+            return std::count_if(sent.begin(), sent.end(), [](const AppPacket& packet) {
+                return packet.opcode == ucs::kMailLogin;
+            }) == count;
+        });
+    };
+    const auto check_notice = [&](std::string_view text) {
+        const auto lines = rig.chat();
+        REQUIRE(lines.size() == 1);
+        CHECK(lines.front().kind == ChatEvent::Kind::System);
+        CHECK(lines.front().unfiltered);
+        CHECK(lines.front().text == text);
+    };
+    REQUIRE(rig.to_zone());
+    REQUIRE(wait_for_login(1));
+    for (const auto& line : rig.chat()) CHECK_FALSE(line.text.starts_with("Channel chat "));
+    conn.send_command("[#General anyone here?");
+    check_notice("Channel chat is offline. Your message may not be delivered.");
+    peer.send_reliable(mailbox_reply());
+    REQUIRE(rig.until([&] { return conn.chat_server_connected(); }));
+    conn.send_command("/1 online");
+    CHECK(rig.chat().empty()); // no recovery notice on first login, no warning on healthy sends
+
+    peer.send_disconnect();
+    REQUIRE(rig.until([&] { return conn.mail().mailboxes.empty(); }));
+    check_notice("Channel chat disconnected. You may miss messages.");
+    conn.send_command("/1 still there?");
+    check_notice("Channel chat is offline. Your message may not be delivered.");
+    clock.advance(5s);
+    REQUIRE(wait_for_login(2));
+    clock.advance(30s); // unanswered login, then the next backed-off retry
+    rig.step();
+    clock.advance(10s);
+    REQUIRE(wait_for_login(3));
+    CHECK(rig.chat().empty());
+    peer.send_reliable(mailbox_reply());
+    REQUIRE(rig.until([&] { return conn.chat_server_connected(); }));
+    check_notice("Channel chat is back. Check /list and use /join for any missing channels.");
+    conn.send_command("/chat #General online again");
+    CHECK(rig.chat().empty());
+
+    peer.send_disconnect();
+    REQUIRE(rig.until([&] { return conn.mail().mailboxes.empty(); }));
+    check_notice("Channel chat disconnected. You may miss messages.");
+    conn.disconnect();
+    REQUIRE(rig.to_zone());
+    REQUIRE(wait_for_login(4));
+    peer.send_reliable(mailbox_reply());
+    REQUIRE(rig.until([&] { return conn.chat_server_connected(); }));
+    conn.disconnect();
+    rig.step();
+    for (const auto& line : rig.chat()) CHECK_FALSE(line.text.starts_with("Channel chat "));
+}
+
 TEST_CASE("UCS zoning keeps manual and saved channels when world rotates the chat key") {
     ManualClock clock;
     clock.hold();
@@ -647,6 +713,7 @@ TEST_CASE("UCS zoning keeps manual and saved channels when world rotates the cha
     CHECK(rig.conn.chat_channels() == joined);
     check_no_more_joins();
     CHECK(peer.sessions() == 1);
+    for (const auto& line : rig.chat()) CHECK_FALSE(line.text.starts_with("Channel chat "));
 
     // A real link loss still needs the latest key and only the saved autojoin.
     peer.send_disconnect();

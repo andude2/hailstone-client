@@ -668,10 +668,13 @@ public:
     std::optional<bool> child_state(std::string_view screen, std::string_view child);
     // Window[w].Child[c] for the MQ TLOs (mq::Context::window_child): what the stock window gives the child (its
     // text, enabled and shown state, a gauge's value, with `rows` a list's rows), from its own state, so it answers
-    // without anything drawn. MQ's names are taken (game::canonical_window / canonical_child, then the name as
+    // without anything drawn. MQ's names are taken (window_name / game::canonical_child, then the name as
     // given); nullopt for a window this client does not have.
     std::optional<mq::WindowChild> window_child(std::string_view window, std::string_view child, bool rows);
-    // Window[w].Open's UI answer and DoOpen / DoClose, with MQ's window names.
+    // The stock window a script's or /notify's name means: MQ's names (game::canonical_window), then a window's own
+    // name in any case, as MQ's FindMQ2Window matches it. The canonical name for a window this client does not have.
+    std::string window_name(std::string_view window) const;
+    // Window[w].Open's UI answer and DoOpen / DoClose, by window_name.
     bool window_shown(std::string_view window) const;
     bool show_window(std::string_view window, bool show);
     bool stml_link(std::string_view screen, std::string_view child, int message, std::string_view data);

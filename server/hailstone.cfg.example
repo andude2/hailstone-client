@@ -64,7 +64,7 @@ map_shift_nav = on        ; Shift + click on the map walks there (/nav's rule ap
 ; Advisory policy for Hailstone's slash-command dispatch. Enforce permissions on the server.
 ;default = allow         ; deny: allow only explicitly allowed commands and groups
 ;block_groups = movement_automation, command_helpers
-;allow_groups = non_rof2 ; available groups also include addon_commands
+;allow_groups = non_rof2 ; available groups also include broadcast_commands and addon_commands
 ;allow = /echo           ; command entries override groups
 ;block = /follow, /random
 ;gm = /nav:200           ; each command requires at least this EQEmu account status (1 through 32767)

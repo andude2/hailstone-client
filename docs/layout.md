@@ -124,6 +124,8 @@ hailstone/
                              log), AddressBook.txt, IgnoreList.txt, GuildNotes.txt, recent_teammates.ini,
                              chat.ini, options.ini,
                              scripts.ini (the Lua scripts started for this character: the Scripts window's Autorun);
+                             broadcast.ini (the broadcast channels it joined, [Channels]; docs/commands.md
+                             "Broadcast commands");
                              chat_history.txt (the chat windows' last lines, each its last 1000, put back at the
                              next entry into the world; the new lines are appended every 10 seconds in the world,
                              and the file is written whole, its last 32000 lines, at a camp or the end).
@@ -187,8 +189,8 @@ hailstone/
   bug-reports/               the bug and crash reports to post (hailstone-bug-<time>.zip, hailstone-crash-<time>.zip;
                              the newest 30 kept)
   screenshots/               the screenshot key's pictures, and where a relative --screenshot FILE goes
-  actors/                    <uuid>.peer and <uuid>.lock, one pair per running client: the scripts' actors find
-                             each other by them (docs/plugins.md "Actors"). The .lock is held while the client
+  actors/                    <uuid>.peer and <uuid>.lock, one pair per running client: the scripts' actors and the
+                             broadcast commands find each other by them (docs/plugins.md "Actors"). The .lock is held while the client
                              runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
   addon-settings.ini         settings declared by add-ons, separated by kind and owner and, for server-supplied
                              add-ons, by server profile (docs/ui-api.md "Declarative add-on settings")
@@ -410,7 +412,7 @@ Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
 - the light tweaks the player named: `light_tweaks.*`, the name as hex bytes (graphics.md "Light tweaks");
 - what is taken only at start: `display.renderer`, `display.msaa`, `display.upscaler`, `display.ray_light`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
   `ui.dev_windows`, `ui.perf_*`, `game.fixed_step`, `audio.enabled`, `audio.soundfont`, `audio.mix_ahead`,
-  `nav.threads`, `nav.prebuild`.
+  `nav.threads`, `nav.prebuild`, `broadcast.network`.
 
 A box set's other windows keep `window.*`, `display.window_mode` and `display.resolution` in the character's file and
 never write them to `hailstone.ini` (`Config::set_display_per_character`):

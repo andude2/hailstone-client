@@ -1591,7 +1591,7 @@ local _, changed = management_save(gm, token, 0,
   { "addons", "enforce", "on" }, { "addons", "default", "deny" },
   { "addons", "required", "another/hud:1.0.0-Alpha.1+build.0" }, { "addons", "block", "another/bot" },
   { "addons", "allow", "some/repo" }, { "addons", "suggest", "example/server-hud@1.0.0, https://github.com/example/other/tree/main" },
-  { "commands", "allow_groups", "command_helpers" }, { "commands", "block_groups", "movement_automation, non_rof2" },
+  { "commands", "allow_groups", "command_helpers" }, { "commands", "block_groups", "movement_automation, broadcast_commands, non_rof2" },
   { "commands", "allow", "/lua" }, { "commands", "block", "', :, /face, /custom!" },
   { "commands", "gm", "/nav:200, /custom!:32767, ::150" }, { "commands", "blocked_message", "" },
   { "management", "min_status", "100" })

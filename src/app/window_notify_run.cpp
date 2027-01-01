@@ -127,15 +127,16 @@ bool run_notify_command(UiHost& host, UiApi* api, std::string_view args) {
         log::info("/notify: {} {} {}: needs the UI", n.window, n.child, n.notification);
         return true;
     }
+    const std::string window = api->window_name(n.window); // in any case, as MQ finds it
     bool done = false;
     // MQ's listselect sets the list's selection. Few stock lists take a selection of their own (list_select); the
     // rest select a row on its click, so that is the fallback. The row is the window's own (StockWindow::list), not
     // a UI pack's sorted or filtered view of it.
     if (n.notification == "listselect")
-        done = api->select_list(n.window, n.child, n.value - 1, 0) || api->click_list(n.window, n.child, n.value - 1, 0);
-    else if (n.notification == "tabselect") api->set_tab_page(n.window, n.child, n.value - 1), done = true;
+        done = api->select_list(window, n.child, n.value - 1, 0) || api->click_list(window, n.child, n.value - 1, 0);
+    else if (n.notification == "tabselect") api->set_tab_page(window, n.child, n.value - 1), done = true;
     else if (n.notification != "newvalue")
-        done = api->click_child(n.window, n.child, n.notification == "rightmouseup" ? "rightup" : "left");
+        done = api->click_child(window, n.child, n.notification == "rightmouseup" ? "rightup" : "left");
     if (!done) log::info("/notify: {} {} {}: nothing took it", n.window, n.child, n.notification);
     return true;
 }

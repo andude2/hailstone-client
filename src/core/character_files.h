@@ -15,6 +15,7 @@
 //   ui-<pack>.txt     Hailstone: the UI's window layout for this character (ui::lua::LuaUi::set_character_settings;
 //                     the UI's other settings are shared, ui/settings/<pack>.txt)
 //   scripts.ini       Hailstone: the Lua scripts started for this character ([Autorun]; mq/lua_mq.h set_autorun_file)
+//   broadcast.ini     Hailstone: the broadcast channels the character joined (app/broadcast_commands.h)
 //   kept_items.txt    Hailstone: the items marked Keep in the Advanced Inventory window (game/kept_items.h)
 //   sell_items.txt    Hailstone: the items marked Sell, which a merchant's Sell marked sells (net/sell_items.h)
 //   options.ini       the Options window's game options (eqclient.ini [Options] / [Defaults], the UI ini's [Main]
@@ -61,6 +62,8 @@ struct CharacterFiles {
     std::filesystem::path options_ini() const { return file("options.ini"); }
     std::filesystem::path chat_history() const { return file("chat_history.txt"); } // Hailstone: the last chat lines
     std::filesystem::path scripts_ini() const { return file("scripts.ini"); } // Hailstone: the scripts' autorun list
+    // Hailstone: the broadcast channels the character joined ([Channels]; app/broadcast_commands.h)
+    std::filesystem::path broadcast_ini() const { return file("broadcast.ini"); }
     // Hailstone: Dear ImGui's own window places for the character (platform::imgui_ini's name), the plugins' and
     // scripts' windows among them (ui::ImGuiLayer::set_ini_path)
     std::filesystem::path imgui_ini() const { return file("hailstone-windows.ini"); }

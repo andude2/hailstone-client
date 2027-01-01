@@ -5,6 +5,7 @@ local groupLabels = {
   non_rof2 = "Extended commands",
   movement_automation = "Movement automation",
   command_helpers = "Command helpers",
+  broadcast_commands = "Broadcast commands",
   addon_commands = "Add-on commands",
 }
 M.groupLabels = groupLabels

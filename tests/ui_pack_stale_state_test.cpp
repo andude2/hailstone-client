@@ -511,6 +511,7 @@ hs.GemInfo = function(_, id, info)
   if info.shown then
     info.tex, info.tooltip, info.left = testSpellIcon, 'Courage', fake.recast
     info.overlay = fake.recast > 0 and 0.625 or nil
+    info.reagentsReady, info.reagentText = fake.ready, fake.reagents
   end
   return info
 end
@@ -542,7 +543,15 @@ end
         r.run("fake.recast = 1");
         r.s->frames(2);
         CHECK(shows("1s"));
-        r.run("fake.recast = 0; gemFraction = nil");
+        r.run("seen = {}; fake.ready = false; fake.reagents = 'Reagents: Dust 1/2'");
+        r.s->frames(2);
+        if (modern) {
+            CHECK(r.saw("Recast in 1s"));
+            CHECK(r.saw("Reagents: Dust 1/2"));
+        } else {
+            CHECK(r.truth("gemTooltip == 'Courage\\nRecast in 1s\\nReagents: Dust 1/2'"));
+        }
+        r.run("fake.recast = 0; gemFraction = nil; fake.ready, fake.reagents = nil, nil");
         r.s->frames(2);
         CHECK(shows(""));
         CHECK(r.truth("gemFraction == nil"));

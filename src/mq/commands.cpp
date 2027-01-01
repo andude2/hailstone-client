@@ -431,6 +431,13 @@ bool Commands::too_deep() const {
     return true;
 }
 
+void Commands::run_expanded(const std::string& line) {
+    if (!env_.run) return;
+    nested_parsed_ = true;
+    env_.run(line);
+    nested_parsed_ = false; // a run that did not reach the filters
+}
+
 void Commands::run_nested(std::string_view args) {
     if (!env_.run || too_deep()) return;
     // The outer line was parsed (or left as written) before its command got it: its rest is not parsed again, or a

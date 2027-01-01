@@ -397,8 +397,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
       drops a lost proxy and waits for the next OP_SetChatServer2; `reconnect_delay` 0 does the same.
   - A link stock UCS closes before answering the login counts as a refusal and is not retried (EQEmu closes it on a bad key).
   - Settle (whether to keep the retries): how often a stock server drops the chat link mid-session.
-  - Dropping a lost chat link prints nothing, as in the original (ChatServerGiveTime).
-  - Channel text sent while the link is down goes through the zone and is lost at the chat server silently.
+  - Unlike the original (ChatServerGiveTime), Hailstone warns when the link drops and when channel text
+    goes through the zone without an authenticated chat link. The zone send cannot confirm delivery.
   - After a retry the client rejoins only ChannelAutoJoin's channels (with "Autojoining channels..."), not ones joined by hand.
 - **SessionResponse from another address.** `player`
   - Now: a SessionResponse with the client's connect code is taken from any address and port, and the session moves there.

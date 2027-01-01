@@ -61,6 +61,10 @@ TEST_CASE("notify: MQ's container names are the bag windows of their slots") {
     CHECK(canonical_window("Bank24") == "BankPack24");
     CHECK(canonical_window("enviro") == "WorldContainer");
     CHECK(canonical_window("ENVIRO") == "WorldContainer");
+    // Hailstone's own short name.
+    CHECK(canonical_window("inventory") == "InventoryWindow");
+    CHECK(canonical_window("Inventory") == "InventoryWindow");
+    CHECK(canonical_window("InventoryWnd") == "InventoryWnd");
     // Not a number after the word, a leading zero, or another window: as given.
     CHECK(canonical_window("pack") == "pack");
     CHECK(canonical_window("pack01") == "pack01");

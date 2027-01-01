@@ -5144,6 +5144,8 @@ private:
     std::unique_ptr<ChatServer> chat_server_;
     std::optional<ChatServerInfo> chat_server_info_; // OP_SetChatServer2, until the zone is up
     bool chat_server_refresh_requested_ = false;
+    enum class ChannelChat { Initial, Online, Unavailable };
+    ChannelChat channel_chat_ = ChannelChat::Initial;
     struct AddonUcs {
         struct Room {
             enum class State { Joining, Managed, Leaving, Unavailable };

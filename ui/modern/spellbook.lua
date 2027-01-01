@@ -19,6 +19,7 @@ local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local stml = dofile("lib/stml.lua")
 local T = hud.T
+local Draw = dofile("lib/spell_bar_draw.lua")
 local C = T.color
 local WINDOW = "SpellBookWnd"
 
@@ -74,6 +75,8 @@ local GRID_ICON, ROW_ICON, DETAIL_ICON = { radius = 6, alpha = 1 }, { radius = 4
 local SLOT_ICON, SET_ICON = { radius = 7, wellAlpha = 1, alpha = 1 }, { radius = 3 }
 local GEM_ICON = { radius = 8, wellAlpha = 1 }
 local GEM_IDS = setmetatable({}, { __index = function(t, g) local id = "##gem" .. g; t[g] = id; return id end })
+local gemInfo, gemChildren = {}, {}
+for g = 0, 11 do gemInfo[g], gemChildren[g] = {}, "CSPW_Spell" .. g end
 
 -- The book's settings, read once a frame after the toolbar (which changes them): matches() and sorted() run over
 -- every spell, and a setting is a string concat and a lookup.
@@ -1015,7 +1018,8 @@ local function gemStrip(x, y, w, s, st)
     local id = st.gems[g + 1] or -1
     local usable = g < st.usableGems
     -- a spell that has left the book keeps its gem until forgotten: the stock gem still gives its icon and name
-    local orphan = id ~= -1 and not byId[id] and API.spells.GemInfo("CastSpellWnd", "CSPW_Spell" .. g) or nil
+    local info = id ~= -1 and API.spells.GemInfo("CastSpellWnd", gemChildren[g], gemInfo[g]) or nil
+    local orphan = not byId[id] and info
     local tex, u0, v0, u1, v1
     if orphan then
       tex, u0, v0, u1, v1 = orphan.tex, orphan.u0, orphan.v0, orphan.u1, orphan.v1
@@ -1038,6 +1042,8 @@ local function gemStrip(x, y, w, s, st)
       local mtex, mu0, mv0, mu1, mv1 = spellIcon(mt)
       if mtex then ui.DrawImage(mtex, gx + 3 * s, y + 3 * s, gx + size - 3 * s, y + size - 3 * s, mu0, mv0, mu1, mv1, 1, 1, 1, 0.35) end
       ui.DrawRect(gx, y, gx + size, y + size, C.gold[1], C.gold[2], C.gold[3], 0.9, 8 * s, 1.5 * s)
+    elseif usable and info and info.reagentsReady ~= nil then
+      Draw.reagents(info.reagentsReady, gx, y, size, s)
     end
     local hit = T.Hit(GEM_IDS[g], gx, y, gx + size, y + size)
     local hovered = ui.IsItemHovered() or (drag and ui.IsMouseHoveringRect(gx, y, gx + size, y + size))
@@ -1063,16 +1069,16 @@ local function gemStrip(x, y, w, s, st)
       T.TakeRightClick()
     end
     if ui.IsItemHovered() and not drag then
+      local reagents = info and info.reagentText and (info.reagentText .. "\n") or ""
       if id ~= -1 and byId[id] then
         local replace = usable and replaces() -- Hailstone: a drop memorizes over it
-        local info = usable and API.spells.GemInfo("CastSpellWnd", "CSPW_Spell" .. g)
-        local left = info and info.left or 0
+        local left = usable and info and info.left or 0
         local recast = left > 0 and ("Recast in " .. T.LongDuration(left + 999) .. "\n") or ""
-        ui.SetTooltip(string.format("Gem %d: %s\n%s%sRight-click to forget", g + 1, byId[id].name, recast,
+        ui.SetTooltip(string.format("Gem %d: %s\n%s%s%sRight-click to forget", g + 1, byId[id].name, recast, reagents,
           replace and "Drop a spell here, or click to pick this gem, to replace it\n" or ""))
       elseif orphan then
         local name = (orphan.tooltip or ""):match("^[^\n]+") or ("spell " .. id)
-        ui.SetTooltip(string.format("Gem %d: %s\nRight-click to forget", g + 1, name))
+        ui.SetTooltip(string.format("Gem %d: %s\n%sRight-click to forget", g + 1, name, reagents))
       elseif usable then
         ui.SetTooltip(string.format("Gem %d (empty)\nDrop a spell here, or click to pick this gem", g + 1))
       else

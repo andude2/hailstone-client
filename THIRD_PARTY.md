@@ -19,7 +19,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | zlib (the system's, else zlib-ng 2.2.4 built zlib-compatible: github.com/zlib-ng/zlib-ng) | zlib | PFS archives, the session layer's compression, PNG and zip reading and writing |
 | doctest | MIT | tests only |
 | Go's standard library and runtime (go.dev) | BSD-3-Clause ([license](licenses/go.txt)) | the browser build's launcher alone (`web/launcher`) |
-| libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
+| libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors and the broadcast commands between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
 | netImgui (github.com/sammyfreg/netImgui, v1.13 at 264e5f4a), copyright 2021 Sammy Fatnassi | MIT | its draw frame command (`NetImgui_CmdPackets_DrawFrame.cpp`, built from a patched build-local copy, cmake/Dependencies.cmake): a headless box's windows sent to the display; `src/ui/remote_frame.cpp` reads its packed frames after its `DecompressData` and its server's `ProcessCmdDrawFrame`, with bounds checks of its own |
 | Crest nameplate presentation and settings code (Fryguy, 2026, revision `5eaf9e1`) | MIT ([license](licenses/nameplate-manager.txt)) | world-nameplate styles, layout, eye, dove and sleep icons, profile format and archived Lua profile migration |
@@ -279,3 +279,5 @@ files in MacroQuest's repository.
   copied: MQ2AdvPath (github.com/RedGuides/MQ2AdvPath; `/afollow` and `${AdvPath}`, `src/app/navigator.cpp` and
   `src/mq/nav_commands.cpp`), MQ2MoveUtils (`/stick`, `/moveto`, `${Stick}`, `${MoveTo}`) and MQ2Exchange
   (`/exchange`, `/unequip`, `src/game/exchange.h`).
+- E3Next's broadcast commands (`/e3bc` ...) and their filters: `src/app/broadcast_commands.cpp` and
+  `src/game/broadcast_filter.cpp` do the same, written for Hailstone from their behaviour, none copied.

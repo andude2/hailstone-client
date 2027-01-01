@@ -16,6 +16,7 @@
 #include <lua.hpp>
 
 #include "lua_ui_api_mock.h"
+#include "fuzz_support.h"
 #include "mq_test_world.h"
 
 #include "app/actions_ui.h"
@@ -280,6 +281,95 @@ return rec.tooltip == 'Courage' and rec.overlay == nil and rec.left == 0 and rec
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Lua slot reads: gem reagents follow possessions, partial consumption and spell changes") {
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    hailstone::test::ScratchDir scratch("lua_gem_reagents");
+    GameDir dir(scratch.path());
+    net::GameConnection conn(dir, {});
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "301"}, {1, "Ward"}, {58, "50"}, {59, "-1"}, {60, "51"},
+                                              {61, "50"}, {62, "2"}, {64, "1"}, {65, "3"}, {68, "51"}}) + "\n" +
+                         mq_test::spell_line({{0, "302"}, {1, "Light"}, {58, "-1"}, {66, "50"}}) + "\n" +
+                         mq_test::spell_line({{0, "303"}, {1, "Unknown"}, {58, "50"}, {62, "-1"}}) + "\n" +
+                         mq_test::spell_line({{0, "304"}, {1, "Song"}, {58, "50"}, {62, "1"}, {111, "1"}})) == 4);
+    conn.set_spell_table_for_test(table);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    auto* L = lua.get();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    REQUIRE(run(L, R"lua(
+        rec = {}
+        function readGem()
+            return hs.UI.spells.GemInfo("CastSpellWnd", "CSPW_Spell0", rec)
+        end
+    )lua") == "nil");
+    auto memorize = [&](std::uint32_t id) {
+        conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{0, id, net::kMemMemorize, 0}));
+        api.begin_frame();
+        REQUIRE(conn.spell_state().gems[0].spell == id);
+    };
+    auto& inv = net::GameConnectionTestAccess::inventory(conn);
+    using Slot = net::ItemSlot;
+    net::Item dust;
+    dust.id = 50;
+    dust.name = "Dust";
+    dust.max_stack = 100;
+    dust.stack_count = 60;
+    REQUIRE(inv.put(Slot::possessions(net::kSlotCursor), dust));
+    REQUIRE(inv.put({net::kInvBank, 0}, dust));
+    REQUIRE(inv.put({net::kInvSharedBank, 0}, dust));
+    net::Item focus;
+    focus.id = 51;
+    focus.name = "Focus";
+    focus.contents.push_back({0, dust}); // a socketed item, not a carried stack
+    REQUIRE(inv.put(Slot::possessions(net::kSlotPrimary), focus));
+    memorize(301);
+    CHECK(run(L, "return readGem() == rec and rec.reagentsReady == false and rec.tooltip == 'Ward'") == "true");
+    CHECK(run(L, "return rec.reagentText") == "Reagents: #50 0/5, Focus 1/1");
+    net::Item bag;
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    REQUIRE(inv.put(Slot::possessions(net::kSlotGeneral10), bag));
+    dust.stack_count = 3;
+    REQUIRE(inv.put(Slot::possessions(net::kSlotGeneral10, 2), dust));
+    dust.stack_count = 2;
+    REQUIRE(inv.put(Slot::possessions(net::kSlotGeneral1), dust));
+    CHECK(run(L, "return readGem().reagentsReady") == "true");
+    CHECK(run(L, "return rec.reagentText") == "Reagents: Dust 5/5, Focus 1/1");
+
+    net::MoveItem spent;
+    spent.from = Slot::possessions(net::kSlotGeneral1);
+    spent.count = static_cast<std::uint32_t>(-1);
+    conn.receive_zone_packet_for_test(net::encode_delete_item(spent));
+    api.begin_frame();
+    CHECK(run(L, "return readGem().reagentsReady") == "false");
+    CHECK(run(L, "return rec.reagentText") == "Reagents: Dust 4/5, Focus 1/1");
+    REQUIRE(luaL_loadstring(L, "for i = 1, 100 do readGem() end") == LUA_OK);
+    fuzz::start_allocation_count();
+    const int status = lua_pcall(L, 0, 0, 0);
+    const auto allocations = fuzz::stop_allocation_count();
+    CHECK(status == LUA_OK);
+    CHECK(allocations.calls == 0);
+
+    CHECK(run(L, "return hs.GemInfo('CastSpellWnd', 'CSPW_Spell1', rec) == rec and rec.reagentsReady == nil"
+                 " and rec.reagentText == nil") == "true");
+    for (auto id : {302u, 303u}) {
+        memorize(id);
+        CHECK(run(L, "return readGem().reagentsReady == nil and rec.reagentText == nil") == "true");
+    }
+    net::PlayerProfile bard;
+    bard.class_ = 8;
+    conn.set_profile_for_test(bard);
+    memorize(304);
+    CHECK(run(L, "return readGem().reagentsReady == nil and rec.reagentText == nil") == "true");
 }
 
 // hs.BuffSlot's fifth argument (the Buff & Song Bar Manager's layouts, a Hailstone extension): the nominal duration

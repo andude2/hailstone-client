@@ -582,6 +582,7 @@ public:
         aenv.connection = [this] { return conn_.get(); };
         aenv.server_name = [this] { return char_view_.server_name; };
         aenv.actors_network = config_.get("actors.network").value_or("local") != "off";
+        aenv.broadcast_network = config_.get("broadcast.network").value_or("local") != "off";
         aenv.account_name = [this] { return login_view_.username; };
         aenv.server_profile = [this] { return server_profile_.id; };
         aenv.profile_name = [this] { return server_profile_.name; };

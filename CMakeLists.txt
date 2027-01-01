@@ -576,8 +576,10 @@ add_library(hailstone_engine STATIC
   src/net/chat_server.cpp
   src/net/actor_bus.cpp
   src/net/actor_mesh.cpp
+  src/net/broadcast_message.cpp
   src/game/social.cpp
   src/game/pings.cpp
+  src/game/broadcast_filter.cpp
   src/game/server_ext.cpp
   src/game/server_ext_chain.cpp
   src/game/chat_text.cpp
@@ -912,6 +914,7 @@ add_library(hailstone_engine STATIC
   src/ui/layout_profile.cpp
   src/app/lua_ui.cpp
   src/app/automation.cpp
+  src/app/broadcast_commands.cpp
   src/app/autoexec.cpp
   src/app/navigator.cpp
   src/app/guide_path.cpp
@@ -1996,6 +1999,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/box_catchup_test.cpp
     tests/mq_lua_test.cpp
     tests/actors_test.cpp
+    tests/broadcast_test.cpp
     tests/mq_script_path_test.cpp
     tests/mq_event_pattern_test.cpp
     tests/lua_social_test.cpp

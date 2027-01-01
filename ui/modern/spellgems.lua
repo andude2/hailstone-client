@@ -194,6 +194,7 @@ local function altLabels(tiles, n, s)
   local boxH = lh + 2 * padY
   local function label(t, width)
     local num, name, extra = tostring(t[1]), t[2], t[10]
+    if t.reagents then width = screenW end
     local nw = T.TextSize(num, font)
     local function measure()
       local w = nw + 6 * s + T.TextSize(name, font)
@@ -302,6 +303,14 @@ local function body(x, y, w, h, s)
         t[10] = g.recastText
       else
         g.recastDuration, g.recastText, t[10] = nil, nil, nil
+      end
+      t.reagents = info.reagentText
+      if info.reagentText then
+        if g.reagentText ~= info.reagentText or g.recast ~= t[10] then
+          g.reagentText, g.recast = info.reagentText, t[10]
+          g.details = t[10] and (t[10] .. "   " .. info.reagentText) or info.reagentText
+        end
+        t[10] = g.details
       end
       hovering = true
     elseif settings.custom and hovered and not alt then

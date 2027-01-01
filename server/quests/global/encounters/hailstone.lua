@@ -1812,7 +1812,8 @@ local management = (function()
 	local capabilities = { none = true, all = true, read = true, commands = true, target = true, actions = true,
 		move = true, chat = true, events = true, ui = true, packets = true, extend = true, login = true, net = true,
 		web = true }
-	local groups = { non_rof2 = true, addon_commands = true, movement_automation = true, command_helpers = true }
+	local groups = { non_rof2 = true, addon_commands = true, movement_automation = true, command_helpers = true,
+		broadcast_commands = true }
 
 	local function version_number(s)
 		return unsigned(s, 0, 4294967295) and (#s == 1 or s:sub(1, 1) ~= "0")

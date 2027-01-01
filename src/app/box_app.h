@@ -245,6 +245,7 @@ public:
         std::filesystem::path servers_dir;
         std::optional<std::string> plugin_autoload, script_autoload; // else hailstone.ini's (plugins.autoload ...)
         std::optional<bool> actors_network;                          // else hailstone.ini's actors.network
+        std::optional<bool> broadcast_network;                       // else hailstone.ini's broadcast.network
         net::ConnectionOptions options;
         // The chat lines its console shows (app/box_console.h, box.console_chat), and where each goes (the console
         // alone, log::console_line: never the log file); unset, none (tests set one).

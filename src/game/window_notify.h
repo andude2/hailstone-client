@@ -39,10 +39,12 @@ struct WindowNotify {
 // case): pack<n> is the window of the bag in general slot n (Pack<n>), bank<n> the window of the bag in bank slot n
 // (BankPack<n>; MQ's own lookup reads bank index n - 2, which looks like an off-by-one: the first bank slot is
 // bank1, as in its /itemnotify), and enviro the open world container's (WorldContainer).
+// Hailstone: inventory, in any case, is InventoryWindow. MQ has no such name (its Window[inventory] is NULL).
 inline std::string canonical_window(std::string_view w) {
     if (iequals(w, "TBW_PersonalPage") || iequals(w, "PersonalPage")) return "TributeBenefitWnd";
     if (iequals(w, "ActionsAbilitiesPage")) return "ActionsWindow";
     if (iequals(w, "enviro")) return "WorldContainer";
+    if (iequals(w, "inventory")) return "InventoryWindow";
     auto numbered = [&](std::string_view prefix) -> std::string_view {
         if (w.size() <= prefix.size() || !iequals(w.substr(0, prefix.size()), prefix)) return {};
         const std::string_view digits = w.substr(prefix.size());

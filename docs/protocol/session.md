@@ -223,6 +223,15 @@ A refusal needs fresh credentials (the next OP_SetChatServer2). A refusal is an 
 
 Events accepted after login are delivered before the Disconnected event; late replies cannot authenticate a replacement attempt. Mailbox, mail state and friends/ignore lists are cleared when the authenticated session is lost (`tests/ucs_session_test.cpp`).
 
+Hailstone warns once when an authenticated chat link drops, or when the first login is refused or runs out of
+retries. A fresh key during zoning that keeps the link open is silent. After an outage the next accepted login
+announces that chat is back. Only the saved `/autojoin` channels rejoin automatically, so check `/list` and
+`/join` any missing channels before using their numbers.
+
+Numbered and named channel messages still go through the zone on channel 20, even before UCS login or while
+UCS is down. The zone send cannot confirm delivery. Hailstone warns on each such message while offline and
+never resends it on UCS login. Commands such as `/join` and ordinary zone chat do not trigger that warning.
+
 Checked: `CEverQuest::ChatServerGiveTime` @0x5382d0.
 
 #### Beacon group and raid pings

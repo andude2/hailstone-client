@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cstdlib>
 #include <format>
+#include <iterator>
 #include <utility>
 
 #include "core/log.h"
@@ -65,6 +66,75 @@ ui::BuffView buff_view(const game::SpellTable& table, const game::EqStrings& str
 }
 
 } // namespace
+
+std::optional<bool> GemReagents::read(const net::GameConnection& conn, const game::SpellData& spell) {
+    // Count one set of the listed items, including reusable ones. Instrument checks on songs and
+    // server exceptions (focus effects, for example) aren't ordinary inventory requirements.
+    struct Need {
+        std::uint32_t id = 0;
+        std::uint64_t have = 0, need = 0;
+        std::string_view name;
+    };
+    std::array<Need, 4> items{};
+    static_assert(items.size() == std::tuple_size_v<decltype(spell.reagent_id)>);
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < spell.reagent_id.size(); ++i) {
+        if (spell.reagent_id[i] <= 0) continue;
+        if (spell.reagent_count[i] <= 0) return std::nullopt; // no reliable quantity
+        const auto id = static_cast<std::uint32_t>(spell.reagent_id[i]);
+        std::size_t j = 0;
+        while (j < count && items[j].id != id) ++j;
+        if (j == count) {
+            items[j].id = id;
+            ++count;
+        }
+        items[j].need += static_cast<std::uint32_t>(spell.reagent_count[i]);
+    }
+    if (!count || conn.bard_song(spell)) return std::nullopt;
+
+    // As for hot_button_stack_count, a partial OP_DeleteItem changes the live count in place
+    // without changing Inventory::revision(). Only gems with requirements walk possessions.
+    auto add = [&](const net::Item& item) {
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& entry = items[i];
+            if (item.id != entry.id) continue;
+            entry.have += item.stackable() ? item.stack_count : 1;
+            entry.name = item.name;
+            break;
+        }
+    };
+    for (const auto& [key, top] : conn.inventory().items()) {
+        if (key.first != net::kInvPossessions || key.second < 0 || key.second >= net::kSlotCursor) continue;
+        add(top);
+        if (top.is_bag()) {
+            for (const auto& child : top.contents) add(child.item);
+        }
+    }
+
+    bool ready = true, changed = false;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        auto& prev = previous_[i];
+        if (item.have < item.need) ready = false;
+        if (prev.id == item.id && prev.have == item.have && prev.need == item.need && prev.name == item.name) continue;
+        prev.id = item.id;
+        prev.have = item.have;
+        prev.need = item.need;
+        prev.name = item.name;
+        changed = true;
+    }
+    if (changed) {
+        text = "Reagents: ";
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& item = items[i];
+            if (i) text += ", ";
+            if (item.name.empty()) std::format_to(std::back_inserter(text), "#{}", item.id);
+            else text += item.name;
+            std::format_to(std::back_inserter(text), " {}/{}", item.have, item.need);
+        }
+    }
+    return ready;
+}
 
 SpellWindowsDrawn spell_windows_drawn(bool book_open) {
     SpellWindowsDrawn d;
@@ -216,6 +286,11 @@ void SpellUi::draw(net::GameConnection& conn, const game::mechanics::Character* 
             v.name = s->name;
             v.icon = s->spell_icon;
             v.tooltip = spell_tooltip(*s, strings, conn.spell_level_needed(*s, class_id), player);
+            if (v.usable) {
+                auto& reagents = reagents_[static_cast<std::size_t>(g)];
+                v.reagents_ready = reagents.read(conn, *s);
+                if (v.reagents_ready) v.tooltip += "\n" + reagents.text;
+            }
             // Time left on the gem timer, the recovery lock and the linked timer (Unix seconds).
             const std::uint32_t eq_now = net::GameConnection::eq_time();
             auto left = [eq_now](std::uint32_t eta) {

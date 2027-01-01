@@ -70,6 +70,19 @@ local function drawGem(g, x0, y0, size, alpha, filled)
     T.unfont()
   end
   T.outline(x0, y0, x1, y1, C.edge, alpha, r)
+  if info.reagentsReady ~= nil then
+    local radius = math.min(size * 0.19, T.px(10))
+    local cx, cy = x1 - radius, y1 - radius
+    local d, stroke = radius * 0.48, math.max(1, radius * 0.30)
+    ui.DrawCircleFilled(cx, cy, radius, 0.045, 0.06, 0.09, 0.96)
+    if info.reagentsReady then
+      ui.DrawLine(cx - d, cy, cx - d * 0.25, cy + d, 0.39, 0.96, 0.66, 1, stroke)
+      ui.DrawLine(cx - d * 0.25, cy + d, cx + d, cy - d, 0.39, 0.96, 0.66, 1, stroke)
+    else
+      ui.DrawLine(cx - d, cy - d, cx + d, cy + d, 1, 0.43, 0.41, 1, stroke)
+      ui.DrawLine(cx - d, cy + d, cx + d, cy - d, 1, 0.43, 0.41, 1, stroke)
+    end
+  end
 end
 
 -- A gem's name for the slot picker: its tooltip's first line (the spell), else its number.
@@ -84,7 +97,9 @@ local function gemTooltip(g)
   local tip = info.tooltip
   if tip and tip ~= "" then
     local left = info.left or 0
-    ui.SetTooltip(left > 0 and (tip .. "\nRecast in " .. T.duration(math.ceil(left / 1000))) or tip)
+    if left > 0 then tip = tip .. "\nRecast in " .. T.duration(math.ceil(left / 1000)) end
+    if info.reagentText then tip = tip .. "\n" .. info.reagentText end
+    ui.SetTooltip(tip)
   end
 end
 

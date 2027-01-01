@@ -835,6 +835,8 @@ void BoxLogin::start_automation() {
     aenv.server_name = [this] { return world_name_; };
     aenv.wake = &wake_;
     aenv.actors_network = setup_.actors_network.value_or(config.get("actors.network").value_or("local") != "off");
+    aenv.broadcast_network =
+        setup_.broadcast_network.value_or(config.get("broadcast.network").value_or("local") != "off");
     aenv.account_name = [this] { return setup_.username; };
     aenv.server_profile = [this] { return setup_.profile_id; };
     aenv.profile_name = [this] { return setup_.profile_name; };

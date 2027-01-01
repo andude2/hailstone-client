@@ -177,6 +177,18 @@ void spell_bar_window(const SpellBarView& view, SpellActions& actions, SpellIcon
                               IM_COL32(120, 200, 255, 255));
         }
         if (!g.usable) dl->AddText(ImVec2(p.x + 2, p.y + 2), IM_COL32(200, 200, 200, 200), "x");
+        if (g.reagents_ready) {
+            const float r = size * 0.18f, x = p.x + r, y = p.y + size - r;
+            dl->AddCircleFilled({x, y}, r, IM_COL32(12, 16, 22, 245));
+            const float d = r * 0.48f, stroke = r * 0.30f;
+            if (*g.reagents_ready) {
+                dl->AddLine({x - d, y}, {x - d * 0.25f, y + d}, IM_COL32(100, 245, 168, 255), stroke);
+                dl->AddLine({x - d * 0.25f, y + d}, {x + d, y - d}, IM_COL32(100, 245, 168, 255), stroke);
+            } else {
+                dl->AddLine({x - d, y - d}, {x + d, y + d}, IM_COL32(255, 110, 105, 255), stroke);
+                dl->AddLine({x - d, y + d}, {x + d, y - d}, IM_COL32(255, 110, 105, 255), stroke);
+            }
+        }
         std::string num = std::to_string(i + 1);
         dl->AddText(ImVec2(p.x + size - ImGui::CalcTextSize(num.c_str()).x - 2, p.y + 1), IM_COL32(255, 255, 255, 200), num.c_str());
         if (ImGui::IsItemHovered()) {

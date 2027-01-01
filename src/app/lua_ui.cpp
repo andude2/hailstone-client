@@ -1713,6 +1713,14 @@ void set_gem_spell_fields(lua_State* L, const Child& c) {
     lua_setfield(L, -2, "beneficial");
     lua_pushboolean(L, c.gem_area);
     lua_setfield(L, -2, "area");
+    if (c.reagents_ready) {
+        lua_pushboolean(L, *c.reagents_ready);
+        lua_setfield(L, -2, "reagentsReady");
+        record::text(L, "reagentText", c.reagent_text);
+    } else {
+        record::clear(L, "reagentsReady");
+        record::clear(L, "reagentText");
+    }
     lua_pushinteger(L, c.gem_overlay ? static_cast<lua_Integer>(c.cool_down_duration) : 0);
     lua_setfield(L, -2, "duration");
 }
@@ -1724,7 +1732,8 @@ void set_gem_spell_fields(lua_State* L, const Child& c) {
 // tintR, tintG, tintB, tintA (hs.GemTint's), overlay (the cool-down rectangle's fraction, nil while idle) and with it
 // coolR, coolG, coolB, coolA (its colour) and, given y0 and y1, top (hs.GemOverlay's). left and duration are
 // remaining and total milliseconds, 0 while idle. spellId, icon, beneficial, area and targetColor (undimmed RGB)
-// describe the memorized spell even when there are no textures.
+// describe the memorized spell even when there are no textures. reagentsReady says whether the listed items are
+// on hand and reagentText gives the carried/required counts. Both are nil without an item check.
 int GemInfo(lua_State* L) {
     auto& m = Impl::of(L);
     const bool span = lua_isnumber(L, 4) && lua_isnumber(L, 5);
@@ -1736,8 +1745,9 @@ int GemInfo(lua_State* L) {
     // of the garbage the gems made. Given back before the return.
     plugin::LuaScratch<Child> box(L);
     Child& c = *box;
+    c.include_reagents = true;
     if (w) w->child(m.host, id, c);
-    record::push(L, 3, 24);
+    record::push(L, 3, 26);
     if (c.shown) lua_pushboolean(L, *c.shown);
     else lua_pushnil(L);
     lua_setfield(L, -2, "shown");
@@ -4161,8 +4171,16 @@ std::optional<bool> UiApi::child_checked(std::string_view screen, std::string_vi
     return c.checked;
 }
 
+std::string UiApi::window_name(std::string_view window) const {
+    std::string name = game::canonical_window(window);
+    if (impl_->window(name)) return name;
+    for (const auto& w : impl_->windows)
+        if (iequals(w->screen(), name)) return std::string(w->screen());
+    return name;
+}
+
 std::optional<mq::WindowChild> UiApi::window_child(std::string_view window, std::string_view child, bool rows) {
-    StockWindow* w = impl_->window(game::canonical_window(window));
+    StockWindow* w = impl_->window(window_name(window));
     if (!w) return std::nullopt;
     auto read = [&](std::string_view id) {
         mq::WindowChild out;
@@ -4190,10 +4208,10 @@ std::optional<mq::WindowChild> UiApi::window_child(std::string_view window, std:
     return out;
 }
 
-bool UiApi::window_shown(std::string_view window) const { return shown(game::canonical_window(window)); }
+bool UiApi::window_shown(std::string_view window) const { return shown(window_name(window)); }
 
 bool UiApi::show_window(std::string_view window, bool show) {
-    const std::string screen = game::canonical_window(window);
+    const std::string screen = window_name(window);
     if (!impl_->window(screen)) return false;
     this->show(screen, show);
     return true;

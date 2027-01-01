@@ -411,6 +411,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **UCS authentication gates chat/mail commands and login-time events:** bounded queues, denial (an explicit refusal or the stock UCS closing the link before replying), timeout and backed-off reconnect.
 - [x] **UCS: a silent chat link ends and is retried.** It ends after 60 s with nothing received; a socket closed under it ends it at once.
 - [x] Keep manually joined channels and their numbers when world rotates the UCS key during zoning. Use the new key if the link drops (mock server).
+- [x] Warn when channel chat disconnects or a channel message may be lost, and announce recovery after login (mock server).
 - [ ] UCS: check reconnection after a lost chat link, and a wrong chat key, against a live stock EQEmu server (the 60 s silence limit not yet seen live).
 - [x] Mail's From seen live after a mail login: "SOE.EQ.nmsdev.Nmscmistwo" (2026-10-29).
 - [x] **Bazaar: the PC and NPC target keys skip hidden traders and buyers.** The NMS bazaar's porch stalls (type 153) lie outside the zone geometry, so only the FRUGS302 rugs work as stalls (server data).

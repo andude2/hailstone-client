@@ -20,6 +20,7 @@
 #include "app/actions_ui.h"
 #include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
+#include "app/spell_ui.h"
 #include "ui/dev_screens.h"
 #include "core/ascii_case.h"
 #include "core/ui_revision.h"
@@ -706,6 +707,11 @@ public:
         out.gem_icon = s->spell_icon;
         out.gem_beneficial = s->beneficial();
         out.gem_area = area_gem(s->target_type);
+        if (usable && out.include_reagents) {
+            auto& reagents = reagents_[static_cast<std::size_t>(g)];
+            out.reagents_ready = reagents.read(c, *s);
+            if (out.reagents_ready) out.reagent_text = reagents.text;
+        }
         out.gem_target_color = game::spell_target_color(s->target_type, s->ae_duration);
         out.gem_tint = tint_of(out.gem_target_color, g);
         out.gem_overlay = overlay_[static_cast<std::size_t>(g)];
@@ -828,6 +834,7 @@ private:
     }
 
     std::array<game::SpellGemDisplay, game::kSpellGems> gems_{};
+    std::array<GemReagents, game::kSpellGems> reagents_{};
     std::array<std::optional<double>, game::kSpellGems> overlay_{};
 };
 

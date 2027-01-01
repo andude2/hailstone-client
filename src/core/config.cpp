@@ -263,8 +263,8 @@ bool Config::is_shared_key(std::string_view key) {
     // screen's (servers, worlds, the music there), the window's place and mode (one window, whoever plays in it), the
     // computer's graphics tier (render/graphics_tier.h), HUD refresh rate, the Font Size, and what is taken only at start (the sample
     // count, with display.smaa beside it as the one anti-aliasing choice, the upscaler, ray lighting, the UI pack and
-    // scale, the sound device, the navigation threads), and the scene behind character select, where no character's file
-    // is read. MacroQuest's map filters and /filter name texts are shared by every character, as MacroQuest.ini keeps
+    // scale, the sound device, the navigation threads, the broadcast commands' switch), and the scene behind character
+    // select, where no character's file is read. MacroQuest's map filters and /filter name texts are shared by every character, as MacroQuest.ini keeps
     // them. Accessibility (game/accessibility.h) and the separate stream output are the player's across characters, and so are
     // the light tweaks the player named (app/light_tweak_book.h).
     static constexpr std::string_view kPrefixes[] = {"assets.", "addons.", "update.", "news.", "login.", "browser.",
@@ -276,7 +276,7 @@ bool Config::is_shared_key(std::string_view key) {
          "ui.font_size", "ui.cpp_windows",
         "ui.refresh_fps", "ui.skip_unchanged_refreshes", "ui.dev_windows", "ui.perf_window", "ui.perf_log_hitches",
         "ui.last_screen_picture", "game.fixed_step", "audio.pregame_music",
-        "audio.enabled", "audio.soundfont", "audio.mix_ahead", "nav.threads", "nav.prebuild"};
+        "audio.enabled", "audio.soundfont", "audio.mix_ahead", "nav.threads", "nav.prebuild", "broadcast.network"};
     for (std::string_view p : kPrefixes)
         if (key.starts_with(p)) return true;
     return std::find(std::begin(kKeys), std::end(kKeys), key) != std::end(kKeys);

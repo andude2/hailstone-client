@@ -61,6 +61,7 @@ struct SpellGemView {
     bool usable = true;     // gems 9..12 may be locked
     bool casting = false;   // the gem being cast
     float memorize = -1.0f; // 0..1 while this gem is being memorized
+    std::optional<bool> reagents_ready;
     std::string tooltip;
 };
 

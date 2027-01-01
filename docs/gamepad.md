@@ -416,6 +416,9 @@ gem puts it on a hot button or a cross hotbar slot through the slot picker (the 
 bar does: it casts whatever spell the gem holds then); elsewhere LB / RB turn the pages. RT opens the spell sets
 (RT again goes back); A loads one and X edits it. LT opens Find (LT again goes back).
 
+The HUD and the book mark gems with a green check when you have the [listed reagents](mechanics.md#reagents-on-gems)
+and a red cross when you're short. Hover over a gem to see the carried and required quantities.
+
 - Find lists the whole book. Filters along the top: Search (the on-screen keys; a name or category), Category (a list
   of the categories and subcategories with their counts), Level (all, up to your level, above it), Kind (beneficial
   or detrimental), Gems (memorized or not), Sort (level, name, category, mana, cast time, book order), Order and

@@ -407,6 +407,7 @@ end
 local white, gold = { 1, 1, 1 }, { 1, 0.875, 0.475 }
 local function markers(d, g, x, y)
   local p, sz, s = d.p, d.sz, d.s
+  local numberRight, numberBottom
   local left = p.timers and (g.info.left or 0) or 0
   local center, digits = 0.53, p.digits / 100
   if p.numbers then
@@ -422,6 +423,7 @@ local function markers(d, g, x, y)
     if not overlap or p.size >= 35 then
       if overlap then center, digits = ny + h / 2 < sz / 2 and 0.76 or 0.24, 0.32 end
       nx, ny = x + nx, y + ny
+      numberRight, numberBottom = nx + w / 2 > x + sz / 2, ny + h / 2 > y + sz / 2
       ui.DrawRectFilled(nx, ny, nx + w, ny + h, 0.02, 0.03, 0.08, 0.86, 4 * s)
       T.Text(nx + w / 2, ny + s, g.numberText, d.numColor, d.numFont, "center")
     end
@@ -440,6 +442,23 @@ local function markers(d, g, x, y)
     local cx, cy = x + sz / 2, y + sz * center
     ui.DrawRectFilled(cx - w / 2 - s, cy - h / 2, cx + w / 2 + s, cy + h / 2, 0, 0, 0, 0.56, 3 * s)
     T.Text(cx, cy - h / 2, g.timer, col, font, "center")
+  end
+  return numberRight, numberBottom
+end
+
+-- The same mark on the bar and the book. Keep the centre clear for the timer and
+-- use the corner opposite the gem number, including when the player moved it.
+function D.reagents(ready, x, y, sz, s, left, top)
+  local r = min(sz * 0.19, 8 * s)
+  local cx, cy = x + (left and r or sz - r), y + (top and r or sz - r)
+  local d, stroke = r * 0.48, max(1, r * 0.30)
+  ui.DrawCircleFilled(cx, cy, r, 0.045, 0.06, 0.09, 0.96)
+  if ready then
+    ui.DrawLine(cx - d, cy, cx - d * 0.25, cy + d, 0.39, 0.96, 0.66, 1, stroke)
+    ui.DrawLine(cx - d * 0.25, cy + d, cx + d, cy - d, 0.39, 0.96, 0.66, 1, stroke)
+  else
+    ui.DrawLine(cx - d, cy - d, cx + d, cy + d, 1, 0.43, 0.41, 1, stroke)
+    ui.DrawLine(cx - d, cy + d, cx + d, cy - d, 1, 0.43, 0.41, 1, stroke)
   end
 end
 
@@ -490,13 +509,17 @@ function D.gem(d, g)
   elseif not tex then
     T.Text(gx + sz / 2, gy + sz / 2 - 7 * s, g.numberText, c.faint, T.font.small, "center")
   end
+  local numberRight, numberBottom
   if full then
     if info.overlay or p.flash or g.cooling or g.flash then cooldown(d, g, gx, gy) end
-    if p.timers or p.numbers then markers(d, g, gx, gy) end
+    if p.timers or p.numbers then numberRight, numberBottom = markers(d, g, gx, gy) end
   else g.cooling, g.flash = nil, nil end
   if p.custom then
     local rim = not spell and c.border or p.borders == "Theme" and c.accent or p.borders == "Spell color" and spell
     if rim then ui.DrawRect(gx, gy, gx + sz, gy + sz, rim[1], rim[2], rim[3], 0.9, d.radius, 1.5 * s) end
+  end
+  if full and not g.sample and info.reagentsReady ~= nil then
+    D.reagents(info.reagentsReady, gx, gy, sz, s, numberRight, numberBottom)
   end
   if p.names then name(d, g, tx, ty, spell) end
   if spell and p.outline then

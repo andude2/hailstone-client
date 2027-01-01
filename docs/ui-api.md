@@ -894,6 +894,9 @@ API 1.13 adds:
   `beneficial`, `area` and `targetColor` describe its memorized spell. The numeric fields are 0 and the flags false on
   empty gems, including when reusing a table. `targetColor` is the stock target tint as `0xRRGGBB` before dimming.
   `area` is Hailstone's display grouping for area, directional, beam and free-target spells.
+  `reagentsReady` is true if the character carries all [listed reagents](mechanics.md#reagents-on-gems) and false
+  if any are short. `reagentText` gives each item's carried/required count. Both fields are nil without a
+  check, including on empty or locked gems and when reusing a table. `tooltip` stays the spell name.
 - Modern stores the spell menu preference in `spellbar.favorites` (`"1"` to show it) and starred spell IDs in
   `spellbar.stars` (comma-separated decimal IDs). Both are per character and stay out of copied layouts. The gem
   menu shows **Favorite spells** first when enabled and at least one starred spell is in the current spell book.

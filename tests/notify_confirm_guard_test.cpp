@@ -153,3 +153,14 @@ TEST_CASE("notify guard: a Window method obeys the server's rule for the command
     CHECK_FALSE(r.world.conn->confirmation());
     CHECK(notices(*r.world.conn, notice) == 0);
 }
+
+TEST_CASE("notify: a window's name in any case, and inventory, reach the stock window") {
+    // MQ's FindMQ2Window matches a name in any case; inventory is Hailstone's own short name (game/window_notify.h).
+    Rig r;
+    for (const char* name : {"InventoryWindow", "inventorywindow", "inventory", "INVENTORY"}) {
+        CAPTURE(name);
+        REQUIRE(r.api->show_window("InventoryWindow", true));
+        CHECK(r.notify(std::string(name) + " DoneButton leftmouseup"));
+        CHECK_FALSE(r.api->window_shown("InventoryWindow"));
+    }
+}

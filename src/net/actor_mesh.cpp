@@ -46,6 +46,8 @@ template <class T> bool number(std::string_view text, T& out) {
     return !text.empty() && std::from_chars(text.data(), text.data() + text.size(), out).ec == std::errc{};
 }
 
+constexpr std::string_view kCommandTopic = "c";
+
 std::string topic_for(const std::string& uuid) { return uuid.empty() ? std::string("a") : "u" + uuid; }
 
 } // namespace
@@ -58,6 +60,8 @@ std::string presence_text(const Presence& p) {
     out += "\naccount=" + one_line(p.id.account);
     out += "\nserver=" + one_line(p.id.server);
     out += "\ncharacter=" + one_line(p.id.character);
+    if (!p.messages) out += "\nmessages=off";
+    if (p.commands) out += "\ncommands=on";
     out += "\n";
     return out;
 }
@@ -86,6 +90,8 @@ std::optional<Presence> parse_presence(std::string_view text) {
         else if (key == "account") p.id.account = value;
         else if (key == "server") p.id.server = value;
         else if (key == "character") p.id.character = value;
+        else if (key == "messages") p.messages = value != "off";
+        else if (key == "commands") p.commands = value == "on";
     }
     if (first || p.id.uuid.empty() || !have_port) return std::nullopt;
     // The uuid names the files and the topic: only what new_uuid makes.
@@ -106,8 +112,8 @@ struct MeshNetwork::State {
     std::optional<Identity> identity; // a new one to say
     bool stop = false;
     std::uint64_t scans_wanted = 0, scans_done = 0;
-    std::deque<std::vector<std::byte>> incoming;
-    std::vector<Identity> peers;
+    std::deque<std::vector<std::byte>> incoming, commands;
+    std::vector<Identity> peers, command_peers; // the others that take the messages, and those that take the commands
 
     // The thread's own.
     std::thread thread;
@@ -122,7 +128,7 @@ struct MeshNetwork::State {
     void run(std::promise<std::string> started);
     void take_identity(const Identity& id);
     void write_presence();
-    std::vector<Identity> scan();
+    std::vector<Presence> scan();
 };
 
 void MeshNetwork::State::take_identity(const Identity& id) {
@@ -136,8 +142,11 @@ void MeshNetwork::State::take_identity(const Identity& id) {
         std::string why;
         if (!lock.take(file(id.uuid, kLockSuffix), why))
             log::warn("actors: the other clients will not see this one: {} {}", path_utf8(file(id.uuid, kLockSuffix)), why);
-        pubsub.subscribe(topic_for({}));
-        pubsub.subscribe(topic_for(id.uuid));
+        if (options.messages) {
+            pubsub.subscribe(topic_for({}));
+            pubsub.subscribe(topic_for(id.uuid));
+        }
+        if (options.commands) pubsub.subscribe(kCommandTopic);
     }
     if (self == id) return;
     self = id;
@@ -156,7 +165,7 @@ void MeshNetwork::State::write_presence() {
     fs::remove(tmp, ec);
     // Written whole beside it, then put in its place: a reader never sees half a file. A rename that fails (a reader
     // holds the file on Windows) is tried again soon.
-    if (!platform::write_private_file(tmp, presence_text({self, port}))) return;
+    if (!platform::write_private_file(tmp, presence_text({self, port, options.messages, options.commands}))) return;
     fs::rename(tmp, to, ec);
     if (ec) {
         fs::remove(tmp, ec);
@@ -165,7 +174,7 @@ void MeshNetwork::State::write_presence() {
     presence_dirty = false;
 }
 
-std::vector<Identity> MeshNetwork::State::scan() {
+std::vector<Presence> MeshNetwork::State::scan() {
     std::map<std::string, Presence> live;
     std::error_code ec;
     for (fs::directory_iterator it(options.dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -202,9 +211,9 @@ std::vector<Identity> MeshNetwork::State::scan() {
     }
     for (const auto& [uuid, p] : live)
         if (!connected.contains(uuid) && pubsub.connect(options.host, p.port)) connected[uuid] = p.port;
-    std::vector<Identity> out;
+    std::vector<Presence> out;
     out.reserve(live.size());
-    for (auto& [uuid, p] : live) out.push_back(std::move(p.id));
+    for (auto& [uuid, p] : live) out.push_back(std::move(p));
     return out;
 }
 
@@ -239,12 +248,17 @@ void MeshNetwork::State::run(std::promise<std::string> started) {
 
             const auto now = Clock::now();
             if (now >= next_scan || wanted > scans_seen) {
-                auto found = scan();
+                std::vector<Identity> with_messages, with_commands;
+                for (const Presence& p : scan()) {
+                    if (p.messages) with_messages.push_back(p.id);
+                    if (p.commands) with_commands.push_back(p.id);
+                }
                 next_scan = now + options.scan_every;
                 scans_seen = wanted;
                 {
                     std::lock_guard g(mutex);
-                    peers = std::move(found);
+                    peers = std::move(with_messages);
+                    command_peers = std::move(with_commands);
                     scans_done = wanted;
                 }
                 changed.notify_all();
@@ -257,8 +271,9 @@ void MeshNetwork::State::run(std::promise<std::string> started) {
             if (got.empty()) continue;
             {
                 std::lock_guard g(mutex);
-                for (auto& m : got) incoming.push_back(std::move(m.body));
+                for (auto& m : got) (m.topic == kCommandTopic ? commands : incoming).push_back(std::move(m.body));
                 while (incoming.size() > kMaxQueued) incoming.pop_front();
+                while (commands.size() > kMaxQueuedCommands) commands.pop_front();
             }
             changed.notify_all();
             if (options.wake) options.wake->notify();
@@ -344,9 +359,34 @@ std::vector<std::vector<std::byte>> MeshNetwork::receive() {
     return {std::make_move_iterator(got.begin()), std::make_move_iterator(got.end())};
 }
 
+std::vector<Identity> MeshNetwork::command_peers() const {
+    std::lock_guard g(state_->mutex);
+    return state_->command_peers;
+}
+
+void MeshNetwork::send_command(std::vector<std::byte> bytes) {
+    {
+        std::lock_guard g(state_->mutex);
+        state_->outgoing.emplace_back(std::string(kCommandTopic), std::move(bytes));
+        while (state_->outgoing.size() > kMaxQueued) state_->outgoing.pop_front();
+    }
+    state_->pubsub.wake();
+}
+
+std::vector<std::vector<std::byte>> MeshNetwork::receive_commands() {
+    std::deque<std::vector<std::byte>> got;
+    {
+        std::lock_guard g(state_->mutex);
+        got.swap(state_->commands);
+    }
+    return {std::make_move_iterator(got.begin()), std::make_move_iterator(got.end())};
+}
+
 void MeshNetwork::wait(int wait_ms) {
     std::unique_lock g(state_->mutex);
-    state_->changed.wait_for(g, std::chrono::milliseconds(wait_ms), [&] { return !state_->incoming.empty(); });
+    state_->changed.wait_for(g, std::chrono::milliseconds(wait_ms), [&] {
+        return !state_->incoming.empty() || !state_->commands.empty();
+    });
 }
 
 bool MeshNetwork::scan_now(int wait_ms) {

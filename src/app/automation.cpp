@@ -16,8 +16,10 @@
 
 #include "app/addon_install.h"
 #include "app/autoexec.h"
+#include "app/broadcast_commands.h"
 #include "app/crew_actors.h"
 #include "app/plugin_consent_delay.h"
+#include "core/character_files.h"
 #include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
@@ -29,6 +31,7 @@
 #include "mq/lua_mq.h"
 #include "mq/chat_text_filter.h"
 #include "mq/map_filter.h"
+#include "mq/parse.h"
 #include "mq/tlo.h"
 #include "net/actor_bus.h"
 #include "net/actor_mesh.h"
@@ -74,7 +77,11 @@ struct Automation::Impl {
     mq::ChatTextFilters chat_text_filters;
     mq::MapFilterTargetPathState map_filter_target_path;
     std::unique_ptr<mq::Commands> commands;
+    // The other clients on this machine, for the actors and the broadcast commands; null when both are off.
+    std::shared_ptr<net::actors::MeshNetwork> mesh;
+    std::optional<net::actors::Identity> announced; // what the mesh was last told of this client
     std::unique_ptr<net::actors::Bus> actors; // (before scripts: it outlives them)
+    std::unique_ptr<BroadcastCommands> broadcast;
     std::unique_ptr<CrewActors> crew;
     std::unique_ptr<mq::ScriptHost> scripts;
     std::unique_ptr<plugin::NativePlugins> plugins;
@@ -178,6 +185,20 @@ struct Automation::Impl {
         if (net::GameConnection* c = conn()) c->zone_client_message(text, subject, stop);
         else log::info("{}", text);
     }
+
+    // Tells the other clients who this one is, when that changed.
+    void announce(const std::string& character) {
+        if (!mesh) return;
+        net::actors::Identity id = actors->self();
+        id.account = env.account_name ? env.account_name() : std::string();
+        id.server = env.server_name ? env.server_name() : std::string();
+        id.character = character;
+        if (announced == id) return;
+        mesh->announce(id);
+        announced = std::move(id);
+    }
+
+    BroadcastEnv broadcast_env();
 
     // A command line as the player's would go (the hooks first: GameConnection::send_command).
     void run(const std::string& line) {
@@ -426,20 +447,26 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         else m.cfg_zone_pending = true;
     });
 
-    // The actors' post office: the other clients on this machine through the mesh (presence files under
-    // <data>/actors), or this client's scripts alone when it is off or cannot start.
-    std::unique_ptr<net::actors::Network> actor_network;
-    if (m.env.actors_network && !m.env.data_dir.empty()) {
+    // The mesh of the clients on this machine (presence files under <data>/actors), for the actors and the broadcast
+    // commands, whichever are on.
+    if ((m.env.actors_network || m.env.broadcast_network) && !m.env.data_dir.empty()) {
         net::actors::MeshOptions mesh;
         mesh.dir = m.env.data_dir / "actors";
         mesh.wake = m.env.wake;
+        mesh.messages = m.env.actors_network;
+        mesh.commands = m.env.broadcast_network;
         std::string why;
-        actor_network = net::actors::MeshNetwork::open(std::move(mesh), why);
-        if (!actor_network) log::warn("actors: scripts reach only this client: {}", why);
+        m.mesh = net::actors::MeshNetwork::open(std::move(mesh), why);
+        if (!m.mesh) log::warn("actors: scripts and broadcast commands reach only this client: {}", why);
     }
+    // The actors' post office: through the mesh, or this client's scripts alone.
+    std::unique_ptr<net::actors::Network> actor_network;
+    if (m.mesh && m.env.actors_network) actor_network = std::make_unique<net::actors::MeshMessages>(m.mesh);
     m.actors = std::make_unique<net::actors::Bus>(net::actors::new_uuid(),
                                                   static_cast<std::uint32_t>(platform::process_id()),
                                                   std::move(actor_network));
+    if (m.mesh) m.mesh->announce(m.actors->self()); // (the account, server and character from the first frame on)
+    m.broadcast = std::make_unique<BroadcastCommands>(m.broadcast_env());
     CrewActors::Hooks crew_hooks;
     crew_hooks.run_command = [&m](std::string_view line) {
         std::string cmd(line);
@@ -567,6 +594,33 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     m.plugins = std::make_unique<plugin::NativePlugins>(ne);
 }
 
+BroadcastEnv Automation::Impl::broadcast_env() {
+    BroadcastEnv b;
+    b.hooks = &hooks;
+    b.connection = [this] { return conn(); };
+    b.server_name = [this] { return env.server_name ? env.server_name() : std::string(); };
+    b.channels_file = [this] {
+        return CharacterFiles{env.character_dir ? env.character_dir() : fs::path()}.broadcast_ini();
+    };
+    b.say = [this](const std::string& t) {
+        if (net::GameConnection* c = conn()) c->client_message(t);
+        else log::info("{}", game::strip_mq_colors(t));
+    };
+    b.run = [this](const std::string& line) { commands->run_expanded(line); };
+    b.expand = [this](std::string_view text) { return mq::parse_macro_data(context(), text); };
+    b.unparsed = [this] { return commands->unparsed(); };
+    if (mesh && env.broadcast_network) {
+        b.send = [this](std::vector<std::byte> bytes) { mesh->send_command(std::move(bytes)); };
+        b.receive = [this] { return mesh->receive_commands(); };
+        b.peers = [this] {
+            std::vector<BroadcastPeer> out;
+            for (auto& p : mesh->command_peers()) out.push_back({std::move(p.server), std::move(p.character)});
+            return out;
+        };
+    }
+    return b;
+}
+
 // The owner may have destroyed the connection already (its members go in reverse order): what the plugins and
 // scripts say as they stop goes to the log, not through a dangling GameConnection.
 Automation::~Automation() {
@@ -670,6 +724,9 @@ void Automation::frame(bool display_only) {
         m.map_filters.set_held(mq::MapFilter::Npc, rules && !rules->qol.map_npcs);
         m.map_filters.set_held(mq::MapFilter::TargetLine, rules && !rules->qol.map_target_line);
         if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);
+        // The character is the box's: the box says so to the other clients and takes the broadcast commands.
+        m.announce({});
+        m.broadcast->frame(true);
         return;
     }
     m.sync_policy();
@@ -686,6 +743,9 @@ void Automation::frame(bool display_only) {
     m.map_filters.set_held(mq::MapFilter::Npc, rules && !rules->qol.map_npcs);
     m.map_filters.set_held(mq::MapFilter::TargetLine, rules && !rules->qol.map_target_line);
     if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);
+    // Before the plugins' pulse, so a command of theirs that came (E3's, in HSMono) is there for it.
+    m.announce(connection ? connection->character_name() : std::string());
+    m.broadcast->frame(false);
     m.hooks.pulse();
     // Who this client is to the others' scripts (MQ's GetClientIdentification: login name, server, character).
     m.actors->set_client(m.env.account_name ? m.env.account_name() : std::string(),

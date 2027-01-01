@@ -1003,6 +1003,18 @@ zone entry still describe the complete files. Outgoing rank substitutions respec
 the ID the server already supplied for that cast. A server may opt into a wider wire range through its add-on
 ([Extended spell IDs](plugins.md#extended-spell-ids)).
 
+#### Reagents on gems
+
+Hailstone marks a memorized gem with a check when the character carries the items listed for one cast and a cross
+when any are short. Hovering shows each item's carried/required count. An item with no known name appears by ID.
+The mark is an inventory aid. It never changes the gem's readiness, timers or casting. The server applies any
+exceptions such as reagent conservation.
+
+`app::GemReagents` combines repeated item IDs from the four reagent slots and counts worn items, general inventory
+and the contents of carried bags. Stacks contribute their quantity. Other items count once each. Bank, cursor and
+socketed items don't count. A reusable component still has to be on hand. No mark appears for a spell without
+listed items, a missing quantity, or a bard song with its separate instrument rules.
+
 #### Gem and recovery times
 
 - Gem timers (`SpellGem::ready`, gems 0..11 and 12 for items / AAs) and the recovery lock (`SpellState::recovery_ready`)

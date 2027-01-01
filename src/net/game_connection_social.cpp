@@ -2632,7 +2632,12 @@ void GameConnection::send_chat_server_message(const std::string& text, bool via_
             m.message += game::encode_chat_percents(std::string_view(text).substr(body), kChannelMessageMaxText - body);
         }
         if (!send_zone(encode(m))) return;
-        if (chat_body && separator != std::string::npos) addon_ucs_sends_.note_send(session_now_ms());
+        if (chat_body && separator != std::string::npos) {
+            addon_ucs_sends_.note_send(session_now_ms());
+            // A successful zone relay says nothing about delivery by UCS. Keep the RoF2 send, never replay it.
+            if (!chat_server_connected() && separator + 1 < text.size())
+                show_chat_unfiltered("Channel chat is offline. Your message may not be delivered.", 15);
+        }
         // A player joining by name (possibly with a password) takes precedence over
         // an outstanding automatic request. UCS lists do not identify the requester.
         if (!addon_ucs_.rooms.empty() && iequals(std::string_view(text).substr(0, 6), "[join ")) {
@@ -2977,7 +2982,19 @@ void GameConnection::update_chat_server() {
     if (!chat_server_) return;
     chat_server_->update();
     while (auto e = chat_server_->poll()) handle_chat_server_event(*e);
-    if (chat_server_->connected()) chat_server_refresh_requested_ = false;
+    // Hailstone: report one outage across login retries and key refreshes. The original drops a lost proxy
+    // silently. Only an authenticated login restores chat, and it restores only the saved autojoin list.
+    if (chat_server_->connected()) {
+        chat_server_refresh_requested_ = false;
+        if (std::exchange(channel_chat_, ChannelChat::Online) == ChannelChat::Unavailable)
+            show_chat_unfiltered("Channel chat is back. Check /list and use /join for any missing channels.");
+    } else if (state_ != ConnectionState::Disconnected && channel_chat_ != ChannelChat::Unavailable &&
+               (channel_chat_ == ChannelChat::Online || chat_server_->needs_connection_info())) {
+        const bool lost = channel_chat_ == ChannelChat::Online;
+        channel_chat_ = ChannelChat::Unavailable;
+        show_chat_unfiltered(lost ? "Channel chat disconnected. You may miss messages."
+                                  : "Channel chat is unavailable. You may miss messages.", 15);
+    }
     if (chat_server_->needs_connection_info() && in_zone_before_exit() && !chat_server_refresh_requested_) {
         // Let ordinary transport retries finish first. A successful login or a new zone allows another query.
         chat_server_refresh_requested_ = send_zone(make_empty(Op::QueryUCSServerStatus));

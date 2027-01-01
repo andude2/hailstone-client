@@ -5,6 +5,7 @@
 
 #include "core/addon_switch.h"
 #include "core/frame_sections.h"
+#include "mq_test_world.h"
 #include "platform/credentials.h"
 #include "ui_pack_session.h"
 #include "platform/window.h"
@@ -537,6 +538,115 @@ TEST_CASE("UI packs (modern): warmed spell gems and their manager preview reuse 
     s.api.show("HotbarManagerWindow", true);
     measure("presets");
     REQUIRE(s.api.replaces("HotbarManagerWindow"));
+}
+
+TEST_CASE("UI packs: warmed spell gem HUDs reuse records as reagent stacks change") {
+    namespace sections = core::frame_sections;
+    const bool report = std::getenv("HAILSTONE_SPELL_BAR_BENCH") != nullptr;
+    const int frames = report ? 600 : 60;
+    auto spells = std::make_shared<game::SpellTable>();
+    std::string lines;
+    for (int i = 0; i < 8; ++i) {
+        // Two spells share a reagent and need different amounts. Six have no requirements.
+        lines += mq_test::spell_line({{0, std::to_string(301 + i)}, {1, "Ward " + std::to_string(i)},
+                                     {58, i < 2 ? "8005" : "-1"}, {62, i == 0 ? "2" : "1"}}) + "\n";
+    }
+    REQUIRE(spells->parse(lines) == 8);
+    net::Item stack;
+    stack.id = 8005;
+    stack.name = "Crystal";
+    stack.slot = net::ItemSlot::possessions(net::kSlotGeneral1);
+    stack.max_stack = 200;
+    stack.stack_count = 40;
+    const auto stocked = net::encode_item_packet(false, {net::kItemPacketCharInventory, stack, 0, {}, {}});
+    stack.stack_count = 1;
+    const auto short_one = net::encode_item_packet(false, {net::kItemPacketCharInventory, stack, 0, {}, {}});
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        const bool modern = pack == "modern";
+        test::ScratchDir scratch("ui_pack_gem_reagents");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        Session s(dir, pack);
+        s.lua.set_entry_scripts({modern ? "spellgems.lua" : "spells.lua"});
+        s.conn.set_spell_table_for_test(spells);
+        for (std::uint32_t g = 0; g < 8; ++g)
+            s.conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{g, 301 + g, net::kMemMemorize, 0}));
+        REQUIRE(s.conn.spell_state().gems[0].spell == 301);
+        s.conn.receive_zone_packet_for_test(short_one);
+        REQUIRE(s.conn.inventory().at(stack.slot));
+        REQUIRE(s.conn.inventory().at(stack.slot)->stack_count == 1);
+        s.conn.receive_zone_packet_for_test(stocked);
+        REQUIRE(s.conn.inventory().at(stack.slot));
+        REQUIRE(s.conn.inventory().at(stack.slot)->stack_count == 40);
+        // Let the real GemInfo fill each retained record. Only the icon sheet needs a stand-in without a GPU.
+        auto* L = s.lua.state();
+        lua_pushlightuserdata(L, &s);
+        lua_setglobal(L, "sampleTexture");
+        REQUIRE(luaL_dostring(L, R"lua(
+            local gem = hs.GemInfo
+            hs.GemInfo = function(...)
+                local info = gem(...)
+                if info.spellId > 0 then
+                    info.tex, info.u0, info.v0, info.u1, info.v1 = sampleTexture, 0, 0, 1, 1
+                end
+                return info
+            end
+        )lua") == LUA_OK);
+        const std::string_view name = modern ? "Lua window Spell Gems" : "Lua window HUD Spell Gems";
+        auto measure = [&](const char* phase, bool visible, bool changing) {
+            CAPTURE(phase);
+            s.api.show("CastSpellWnd", visible);
+            auto draw = [&](int frame) {
+                if (changing) s.conn.receive_zone_packet_for_test(frame % 2 == 0 ? short_one : stocked);
+                s.frames(1);
+            };
+            for (int frame = 0; frame < 60; ++frame) draw(frame);
+            sections::take();
+            sections::take_bytes();
+            for (int frame = 0; frame < frames; ++frame) draw(frame);
+            const auto times = sections::take();
+            const auto bytes = sections::take_bytes();
+            for (const auto& error : s.lua.load_status().errors) MESSAGE(error);
+            REQUIRE(s.lua.load_status().errors.empty());
+            REQUIRE(ImGui::FindWindowByName("UI errors") == nullptr);
+            const auto* window = ImGui::FindWindowByName(modern ? "###modern.CastSpellWnd" : "HUD Spell Gems");
+            REQUIRE((window && window->WasActive) == visible);
+            const auto row = [name](const auto& v) { return v.first == name; };
+            const auto time = std::ranges::find_if(times, row);
+            const auto used = std::ranges::find_if(bytes, row);
+            REQUIRE(time != times.end());
+            REQUIRE(used != bytes.end());
+            if (visible) CHECK(used->second < 512 * static_cast<std::size_t>(frames));
+            else CHECK(used->second == 0);
+            if (report)
+                std::printf("SPELL_BAR_BENCH,%s,%.*s,KB/frame=%.6f,ms/frame=%.6f\n", phase,
+                            static_cast<int>(name.size()), name.data(), static_cast<double>(used->second) / (1024.0 * frames),
+                            static_cast<double>(time->second) / frames);
+        };
+        measure("hidden", false, false);
+        measure("idle", true, false);
+        measure("stack changes", true, true);
+        // The last frame was stocked. With one left, one check stays and the other becomes a cross.
+        auto drawn = [&](ImU32 rgb) {
+            const auto* window = ImGui::FindWindowByName(modern ? "###modern.CastSpellWnd" : "HUD Spell Gems");
+            if (!window) return false;
+            for (const auto& v : window->DrawList->VtxBuffer)
+                if ((v.col & 0x00ffffffu) == rgb && (v.col & IM_COL32_A_MASK)) return true;
+            return false;
+        };
+        constexpr auto check = IM_COL32(99, 245, 168, 0), cross = IM_COL32(255, 110, 105, 0);
+        CHECK(drawn(check));
+        CHECK_FALSE(drawn(cross));
+        s.conn.receive_zone_packet_for_test(short_one);
+        s.frames(1);
+        CHECK(drawn(check));
+        CHECK(drawn(cross));
+    }
 }
 
 TEST_CASE("UI packs (modern): warmed Discipline, Actions and their manager previews bound Lua allocations") {

@@ -1485,8 +1485,17 @@ TEST_CASE("mock server: typed chat and socials expand variables and preserve lit
     check_sent(20, "[#general I'm at 95&PCT; health");
     conn.send_command(";1 I'm at 95% health");
     check_sent(20, "[1 I'm at 95&PCT; health");
+    // This world has no UCS. The zone still gets each line, but cannot confirm delivery.
+    const auto warnings = rig.chat();
+    REQUIRE(warnings.size() == 3);
+    for (const auto& warning : warnings) {
+        CHECK(warning.kind == ChatEvent::Kind::System);
+        CHECK(warning.unfiltered);
+        CHECK(warning.text == "Channel chat is offline. Your message may not be delivered.");
+    }
     conn.send_command("/join general:part%part");
     check_sent(20, "[join general:part%part");
+    CHECK(rig.chat().empty());
 
     // Decode the percent entity on receipt without interpreting it as a variable for the recipient's target.
     server.chat("Gennro", 14, tell_wire, "Vivren");
@@ -4113,6 +4122,7 @@ TEST_CASE("mock server: a rejected chat login requests fresh credentials once pe
     };
     send_login_result(false);
     REQUIRE(rig.until([&] { return count_queries() == 1; }));
+    CHECK(has_line(rig.chat(), "Channel chat is unavailable. You may miss messages."));
     for (const auto& p : rig.server.zone_log)
         if (is_op(p, Op::QueryUCSServerStatus)) CHECK(p.data.empty());
 
@@ -4126,11 +4136,13 @@ TEST_CASE("mock server: a rejected chat login requests fresh credentials once pe
     send_endpoint("Gennro", 0);
     REQUIRE(rig.until([&] { return rig.server.ucs_log.size() == 2; }));
     CHECK(rig.server.ucs.sessions() == 2);
+    CHECK(rig.chat().empty());
     const auto& key_bytes = rig.server.ucs_log.back().data;
     const std::string_view login(reinterpret_cast<const char*>(key_bytes.data()), key_bytes.size());
     CHECK(login.find("87654321") != std::string_view::npos);
     send_login_result(true);
     REQUIRE(rig.until([&] { return rig.conn.chat_server_connected(); }));
+    CHECK(has_line(rig.chat(), "Channel chat is back. Check /list and use /join for any missing channels."));
     send_endpoint("Gennro", rig.server.ucs.port());
     send_endpoint("Gennro", 0);
     rig.run_for(std::chrono::milliseconds(50));

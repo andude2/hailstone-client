@@ -414,6 +414,21 @@ TEST_CASE("command catalog: recent commands retain their policy names and groups
         CHECK(groups.decision(name).reason == group);
         CHECK_FALSE(groups.allowed(name));
     }
+    // The broadcast commands have a group of their own, and a short one is not taken for a longer one's start.
+    const auto broadcast = plugin::parse_server_cfg("[commands]\nblock_groups = broadcast_commands\n").commands;
+    for (const char* name : {"/hsbc", "/hsbca", "/hsbcaa", "/hsbcz", "/hsbcza", "/hsbcg", "/hsbcga", "/hsbcgz",
+                             "/hsbcgza", "/hsbcr", "/hsbcra", "/hsbcrz", "/hsbcraz", "/hsbct", "/hsbcchannel",
+                             "/hsbcjoin", "/hsbcleave"}) {
+        CAPTURE(name);
+        const auto row = find(name);
+        REQUIRE(row != rows.end());
+        CHECK(row->origin == plugin::CommandOrigin::Extended);
+        CHECK(row->groups == std::vector<std::string>{"non_rof2", "broadcast_commands"});
+        CHECK(plugin::canonical_command_name(name) == name);
+        CHECK_FALSE(broadcast.allowed(name));
+        CHECK(groups.allowed(name));
+    }
+    CHECK(broadcast.allowed("/hsbox"));
     const auto layout = find("/layoutprofiles");
     REQUIRE(layout != rows.end());
     CHECK(layout->origin == plugin::CommandOrigin::Extended);

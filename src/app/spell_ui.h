@@ -4,13 +4,16 @@
 // (ui/spell_windows.h): builds the view models each frame, draws them and
 // passes the player's clicks back to the connection.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "game/spell_slot_colors.h"
+#include "game/spells.h"
 #include "ui/spell_windows.h"
 
 namespace hailstone { class GameDir; }
@@ -20,6 +23,21 @@ namespace hailstone::game { struct SpellData; struct SpellDisplay; struct SpellG
 namespace hailstone::game::mechanics { class Character; }
 
 namespace hailstone::app {
+
+// Hailstone's inventory hint for one memorized spell. A missing answer leaves the gem unmarked.
+// Keep only the last label and its inputs. Even a partial stack change can affect the next read.
+struct GemReagents {
+    std::optional<bool> read(const net::GameConnection& conn, const game::SpellData& spell);
+    std::string text;
+
+private:
+    struct Component {
+        std::uint32_t id = 0;
+        std::uint64_t have = 0, need = 0;
+        std::string name;
+    };
+    std::array<Component, 4> previous_{};
+};
 
 class SpellUi {
 public:
@@ -44,6 +62,7 @@ public:
 private:
     std::unique_ptr<ui::SpellIconCache> icons_;
     ui::SpellBookView book_;
+    std::array<GemReagents, game::kSpellGems> reagents_{};
     bool toggle_ = false;
 };
 
