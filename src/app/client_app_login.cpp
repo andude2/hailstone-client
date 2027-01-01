@@ -1559,7 +1559,8 @@ void ClientApp::update_connection() {
             game_view_.chat.add_chat_group(std::move(c->text), std::move(c->group), c->from_code);
     }
     // Hailstone: the chat history's new lines every 10 s too, appended on the file thread (a crash keeps nearly all).
-    if (screen_ == Screen::InGame && Clock::now() - chat_saved_ > std::chrono::seconds(10)) {
+    // Skipped while showing a box: the box's character folder is read-only to this window.
+    if (!showing_box() && screen_ == Screen::InGame && Clock::now() - chat_saved_ > std::chrono::seconds(10)) {
         chat_saved_ = Clock::now();
         save_chat_history(false);
     }

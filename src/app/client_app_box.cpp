@@ -588,7 +588,11 @@ void ClientApp::update_box_windows(Clock::time_point now) {
     if (remote && box_remote_draw_.sync(*remote)) core::ui_revision::request_refresh_by(now); // (a texture: repaint)
     // The box's chat layout: its tabs and routing are the display's chat windows' while it is shown (the box owns the
     // chat settings; what the display changes meanwhile is not saved, and the box's next layout replaces it).
-    if (const BoxCopy* copy = box_copies_->attached(); copy && ui_api_ && copy->chat_layouts() != box_chat_layouts_) {
+    // Wait until the character's layout is loaded: load_layout() resets tab serials and restores disk history, and
+    // calling take_chat_layout() before it left the box's ring lines forced onto Main Chat (before_layout = true) with
+    // no second call to re-route them.
+    if (const BoxCopy* copy = box_copies_->attached();
+        copy && ui_api_ && !layout_for_.empty() && copy->chat_layouts() != box_chat_layouts_) {
         box_chat_layouts_ = copy->chat_layouts();
         if (!copy->chat_layout().empty()) ui_api_->take_chat_layout(copy->chat_layout());
     }
