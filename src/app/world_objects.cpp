@@ -96,17 +96,26 @@ std::optional<assets::Mesh> mds_mesh(std::span<const std::byte> data, const std:
 WorldObjects::WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir)
     : game_(game), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
 
+WorldObjects::WorldObjects(const GameDir& game) : game_(game) {}
+
 WorldObjects::~WorldObjects() = default;
 
 void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const assets::CharacterLibrary> items) {
     zone_ = zone;
     items_ = std::move(items);
     // Models read the old zone's archives. The object and shadow pipelines stay valid across zones.
-    renderer_->clear_models();
+    if (renderer_) renderer_->clear_models();
     models_.clear();
     zone_assets_.clear();
     zone_assets_loaded_ = false;
     reset_view();
+}
+
+void WorldObjects::release_zone_sources() {
+    zone_ = nullptr;
+    items_.reset();
+    zone_assets_.clear();
+    zone_assets_loaded_ = false;
 }
 
 void WorldObjects::reset_view() {
@@ -300,7 +309,7 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
     if (base.ends_with("_ACTORDEF")) base.resize(base.size() - 9);
     if (auto it = models_.find(base); it != models_.end()) return it->second.get();
     ModelSource source;
-    resolve_model(base, source, false);
+    resolve_model(base, source, !renderer_); // (without a renderer: the geometry alone)
     const auto* mesh = source.mesh;
     const auto collision_hull = source.collision_hull;
     const auto& points = source.points;
@@ -328,7 +337,7 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
     }
     model->plant = assets::is_plant(base, *mesh);
     model->fire = !model->plant && assets::is_fire_object(base, *mesh);
-    if (!model->plant) {
+    if (!model->plant && renderer_) {
         // The grass's cover as the zone's own objects give it (assets::append_object_cover): its opaque surfaces,
         // and for a fire everything it draws, for its size.
         assets::cover_triangles(*mesh, nullptr, true, model->cover_surfaces);
@@ -340,7 +349,8 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         resolve_model(base, retry, true);
         return retry.mesh ? retry.take() : assets::Mesh{};
     };
-    model->gpu = renderer_->stream_model(source.take(), std::move(source.read), model->shape.radius, std::move(reload));
+    if (renderer_)
+        model->gpu = renderer_->stream_model(source.take(), std::move(source.read), model->shape.radius, std::move(reload));
     if (!source.node_emitters.empty()) {
         model->emitters = std::make_unique<assets::CharacterMesh>();
         model->emitters->emitters = std::move(source.node_emitters);
@@ -498,8 +508,8 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         return gone;
     });
 
-    // Ground objects.
-    for (const auto& o : conn.ground_objects()) {
+    // Ground objects (skipped headless: they do not collide with movement).
+    if (renderer_) for (const auto& o : conn.ground_objects()) {
         if (hidden && hidden->hidden(o)) continue;
         auto [it, fresh] = objects_.try_emplace(o.drop_id);
         PlacedObject& p = it->second;
@@ -729,6 +739,7 @@ void WorldObjects::add_object_emitters(Placed& placed) {
         placed.emitter_actor = ++next_object_actor_;
     }
     const MissileActor actor{placed.emitter_actor, placed.model->emitters.get(), instances_.size() - 1};
+    if (!renderer_) return;
     if (renderer_->drawable(placed.model->gpu)) object_actors_.push_back(actor);
     else pending_object_emitters_.push_back({placed.model->gpu, actor});
     object_transforms_.emplace_back(placed.emitter_actor, placed.transform);
@@ -784,6 +795,7 @@ void WorldObjects::set_missiles(const std::vector<game::Missile>& missiles,
         if (model->emitters) {
             const std::uint32_t id = kMissileActorBit | m.serial;
             const MissileActor actor{id, model->emitters.get(), instances_.size() - 1};
+            if (!renderer_) continue;
             if (renderer_->drawable(model->gpu)) missile_actors_.push_back(actor);
             else pending_missile_emitters_.push_back({model->gpu, actor});
             missile_transforms_[id] = t;
@@ -800,6 +812,7 @@ bool WorldObjects::missile_transform(std::uint32_t id, glm::mat4& world) const {
 
 void WorldObjects::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                         const game::ViewDistance& view, render::ObjectPhase phase) {
+    if (!renderer_) return;
     // Both phases use the same recording lane and the same instance transforms.
     if (phase != render::ObjectPhase::Translucent && !prepared_) prepare(frame, &view_proj);
     renderer_->draw_prepared(frame, view_proj, camera_pos, view, phase);
@@ -807,6 +820,7 @@ void WorldObjects::draw(const render::FrameInfo& frame, const glm::mat4& view_pr
 }
 
 void WorldObjects::prepare(const render::FrameInfo& frame, const glm::mat4* view_proj) {
+    if (!renderer_) return;
     renderer_->prepare(frame, instances_, view_proj);
     const auto publish = [&](auto& pending, auto& actors) {
         for (const auto& p : pending)
@@ -831,12 +845,18 @@ void WorldObjects::prepare(const render::FrameInfo& frame, const glm::mat4* view
 }
 
 void WorldObjects::draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade) {
-    renderer_->draw_shadow(frame, cascade);
+    if (renderer_) renderer_->draw_shadow(frame, cascade);
 }
 
-void WorldObjects::set_brightness(float b) { renderer_->set_brightness(b); }
-void WorldObjects::set_time(double seconds) { renderer_->set_time(seconds); }
-void WorldObjects::set_lighting(const render::SceneLighting& lighting) { renderer_->set_lighting(lighting); }
+void WorldObjects::set_brightness(float b) {
+    if (renderer_) renderer_->set_brightness(b);
+}
+void WorldObjects::set_time(double seconds) {
+    if (renderer_) renderer_->set_time(seconds);
+}
+void WorldObjects::set_lighting(const render::SceneLighting& lighting) {
+    if (renderer_) renderer_->set_lighting(lighting);
+}
 
 bool WorldObjects::line_of_sight(const glm::vec3& a, const glm::vec3& b,
                                  const std::function<bool(const glm::vec3&)>& ignore_hit) const {
@@ -959,7 +979,7 @@ void WorldObjects::pick_actors(std::vector<game::PickActor>& actors, std::vector
     auto add = [&](const Placed& p, PickSource source, std::uint32_t id) {
         if (!p.model) return;
         // Camera sweeps and movement use collision immediately. Mouse selection follows the visual.
-        if (include_passable && !renderer_->drawable(p.model->gpu)) return;
+        if (include_passable && renderer_ && !renderer_->drawable(p.model->gpu)) return;
         // The DLL's actor pick tests a model's passable triangles too, whatever the actor is (passes 1 and 2,
         // docs/mechanics.md "The four passes"); here only for a door or ground object with no solid triangle
         // (docs/unknowns.md).
@@ -1014,7 +1034,7 @@ std::optional<std::uint8_t> WorldObjects::nearest_door(const glm::vec3& at, floa
     float best_d = range;
     glm::vec2 facing(std::cos(yaw), std::sin(yaw));
     for (const auto& [id, p] : doors_) {
-        if (!p.model || !p.visible || !renderer_->drawable(p.model->gpu)) continue;
+        if (!p.model || !p.visible || (renderer_ && !renderer_->drawable(p.model->gpu))) continue;
         glm::vec3 c = p.transform * glm::vec4(p.model->door_center.value_or(glm::vec3(0.0f)), 1.0f);
         glm::vec2 to = glm::vec2(c) - glm::vec2(at);
         float d = glm::length(to);

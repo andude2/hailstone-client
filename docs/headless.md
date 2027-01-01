@@ -307,21 +307,14 @@ are not replayed. Authoritative client-side state (stand state, vitals, extended
 releases keep movement, inventory, and automation in sync. A character logged in for hours in one zone therefore
 attaches with a bounded snapshot.
 
-The UCS (chat-server) connection is not one of the leased world/zone sessions. While a viewer drives, the headless
-keeps pumping it (`pump_chat_server`), so channel chat, tells and mail still arrive, and on release it is moved to the
-successor connection (`transfer_chat_server`) rather than logged out and back in. Outgoing `/1`../`/10` and `/join`
-from the viewer go through the lent zone (`OP_ChannelMessage` channel 20), so the viewer needs no UCS session. A relay
-add-on can forward other characters' chat into the window with `/crew relay <text>`, which appends a system line to
-the current character's chat.
+The graphical client's `/crew` window offers two ways to drive a `control=1` file:
 
-The relay and its mock-server test are in (`src/app/drive_control.*`, `tests/drive_control_test.cpp`). The
-graphical client's `/crew` window offers two ways to drive a `control=1` file:
-
-- **Control** shows the lease in this window. **Release** (or switching away) sends the state back. This window's
-  character is parked, as with View: its scene is unloaded until the `CharacterView` refactor.
+- **Control** drives the headless character in this window via `DriveObserveServer`/`DriveClient`. **Release** (or
+  switching away) detaches cleanly. This window's character is parked, as with View: its scene is unloaded until the
+  `CharacterView` refactor.
 - **New window** starts `hailstone --drive-file <that file>` as a window of its own (through the box set's
-  `ChildProcesses`). This window's character is untouched and keeps playing; the drive window is a normal
-  `ClientApp` on the lease and hands it back on `/quit`, a dropped link or close, so the headless resumes.
+  `ChildProcesses`). This window's character is untouched and keeps playing; the drive window detaches on `/quit`,
+  a dropped pipe or close, and the headless keeps running.
 
 Plugins and scripts can inspect `${Hailstone.Headless}` (`TRUE` under `hailstone_headless`, `FALSE` in the graphical
 client) and `${Hailstone.ViewerConnected}` (`TRUE` while a graphical viewer is attached to the headless client).

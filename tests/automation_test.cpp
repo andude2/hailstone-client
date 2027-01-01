@@ -931,10 +931,24 @@ TEST_CASE("Automation: hailstone.item exposes stats, flags, augment sockets, and
     gear.effects[net::kEffectWorn].effect = 3333;
     gear.effects[net::kEffectWorn].name = "Worn Test";
     A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotPrimary), gear);
+    // Lore via lore_group without a leading '*' in lore text, and a bag holding an augmented item at sub-slot 0.
+    net::Item lore_item;
+    lore_item.name = "Lore Group Blade";
+    lore_item.id = 7778;
+    lore_item.lore_group = -1;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(net::kSlotSecondary), lore_item);
+    net::Item pack;
+    pack.name = "Pack of Testing";
+    pack.id = 7779;
+    pack.item_class = 1;
+    pack.bag_slots = 8;
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(23), pack);
+    A::inventory(*h.world.conn).put(net::ItemSlot::possessions(23, 0), gear);
     h.automation->frame();
     h.write("gear.lua", R"lua(
 local hs = require('hailstone')
 local it = hs.item(13)
+local lg = hs.item(14)
 print(string.format('[stats] %d %d %d %d %d %d %d', it.ac, it.hp, it.mana, it.str, it.heroic_str, it.sv_magic, it.heroic_sv_magic))
 print(string.format('[meta] %s %s %s %.1f %d %d %d', tostring(it.no_drop), tostring(it.lore), tostring(it.tradeskills),
   it.weight, it.value, it.tribute, it.equip_slots))
@@ -944,7 +958,12 @@ print(string.format('[card] %s %d %d %d %d %d %d:%s [%s]', tostring(it.magic), i
   it.purity, it.proc_spell, it.proc_spell_name, tostring(it.aug_slots[1].type_name)))
 local aug0 = hs.item{type = 0, slot = 13, sub = -1, aug = 0}
 local aug1 = hs.item{type = 0, slot = 13, sub = -1, aug = 1}
-print(string.format('[aug0] %d %s %d %s', aug0.id, aug0.name, aug0.ac, tostring(aug1)))
+local out = hs.item{type = 0, slot = 13, sub = -1, aug = 6}
+local nested = hs.item{type = 0, slot = 13, sub = 0, aug = 0}
+local bag_aug = hs.item{type = 0, slot = 23, sub = -1, aug = 0}
+local bagged_aug = hs.item{type = 0, slot = 23, sub = 0, aug = 0}
+print(string.format('[aug0] %d %s %d %s %s %s', aug0.id, aug0.name, aug0.ac, tostring(aug1), tostring(out), tostring(nested)))
+print(string.format('[bag_aug] %s %s %s', tostring(lg.lore), tostring(bag_aug), bagged_aug and bagged_aug.name or 'nil'))
 print(string.format('[spells] %d:%s %d:%s', it.focus_spell, it.focus_spell_name, it.worn_spell, it.worn_spell_name))
 )lua");
     REQUIRE(h.automation->scripts().run("gear", {}));
@@ -956,7 +975,8 @@ print(string.format('[spells] %d:%s %d:%s', it.focus_spell, it.focus_spell_name,
     CHECK(has("[augs] 4 true 7 false"));
     // No game strings in the test world: the socket's database name is empty, the fields are the item's.
     CHECK(has("[card] true 2 7 8 9 25 4444:Proc Test []"));
-    CHECK(has("[aug0] 8888 Gem of Testing 10 nil"));
+    CHECK(has("[aug0] 8888 Gem of Testing 10 nil nil nil"));
+    CHECK(has("[bag_aug] true nil Gem of Testing"));
     CHECK(has("[spells] 2222:Focus Test 3333:Worn Test"));
 }
 

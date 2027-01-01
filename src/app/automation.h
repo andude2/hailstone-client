@@ -116,7 +116,7 @@ struct AutomationEnv {
     // (NativeEnv::with_imgui_frame). Empty on the GUI client.
     std::function<void(std::function<void()>)> with_imgui_frame;
     // A_SpellIcons texture lookup for plugin OnUpdateImGui (PluginHostApi::spell_icon); in hailstone_headless returns
-    // a synthetic sheet ID (ui::encode_remote_spell_sheet_tex_id) resolved by the attached GUI's UiTextures.
+    // a synthetic sheet ID (ui::encode_remote_*_sheet_tex_id) resolved by the attached GUI's UiTextures.
     std::function<bool(std::uint32_t icon, std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1)>
         spell_icon;
     // Named UI animation or icon-grid cell for Lua scripts (mq.FindTextureAnimation / ImGui.DrawTextureAnimation).

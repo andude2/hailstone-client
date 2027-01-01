@@ -112,10 +112,10 @@ its value is NULL, so `mq.TLO.Target.Name` still resolves with no target.
 | `Spell` | id or exact name | `spell` | a spell from the spell file |
 | `Cursor` | | `item` | the item on the cursor |
 | `InvSlot` | MQ's slot number or name | `invslot` | a slot: 0..33 the player's (`pack1`..`pack10`, `cursor` and the worn slots' names), 262.. the slots in the packs (ten a pack), 2000.. the bank (`bank1`..), 2032.. the slots in its bags, 2500.. the shared bank (`sharedbank1`..), 2532.. the slots in its bags; an unknown name is 0 |
-| `FindItem` | name, `=exact name`, or item id | `item` | the first carried item whose name contains the text, or with that id (worn, general slots, bags, cursor) |
-| `FindItemCount` | name, `=exact name`, or item id | int | how many such items are carried, stacks counted |
-| `FindItemBank` | name, `=exact name`, or item id | `item` | the first such item in the bank, then the shared bank, bags included (known with no banker open) |
-| `FindItemBankCount` | name, `=exact name`, or item id | int | how many such items are banked there, stacks counted |
+| `FindItem` | name, `=exact name`, or item id | `item` | the first carried item whose name contains the text, or with that id: the cursor first, then worn and general slots, with bags' contents and the augments in any of them |
+| `FindItemCount` | name, `=exact name`, or item id | int | how many such items are carried, augments in other items included, stacks counted |
+| `FindItemBank` | name, `=exact name`, or item id | `item` | the first such item in the bank, then the shared bank, with bags' contents and augments (known with no banker open) |
+| `FindItemBankCount` | name, `=exact name`, or item id | int | how many such items are banked there, augments in other items included, stacks counted |
 | `AltAbility` | name, or ability (group) id | `altability` | any AA the AA table holds, owned or not (`Me.AltAbility`: only the player's). By name, the player's own rank when they have one, else its first rank; by id, its first rank |
 | `Window` | window name | `window` | a window, to ask whether it is open |
 | `Plugin` | plugin name | `plugin` | a compiled plugin, to ask whether it is loaded |
@@ -300,7 +300,7 @@ character's name.
 | `GroupSize` | int | the player included |
 | `XTarget[n]` | `xtarget` | the spawn in extended target slot n; with no index, how many slots hold a spawn |
 | `XTargetSlots` | int | the extended target list's slots |
-| `ItemReady[name\|id]` | bool | a carried item (by id, `=exact name` or part of it) has a click effect that is ready |
+| `ItemReady[name\|id]` | bool | the carried item `FindItem` finds (by id, `=exact name` or part of it; an augment too) has a click effect that is ready |
 | `Inventory[slot]` | `item` | the item in a slot, by [name or number](#inventory-slots) |
 | `Bank[n]` | `item` | the item in bank slot n (1-based) within the slots the account has; 25 and 26 the shared bank's. The bank need not be open |
 | `SharedBank[n]` | `item` | the item in shared bank slot n (1 or 2) |

@@ -12,6 +12,7 @@
 #include "mock_server/harness.h"
 #include "net/petition_packets.h"
 #include "net/soulmark_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -108,6 +109,30 @@ TEST_CASE("petition packet: validate reminder and checkout encodings") {
     CHECK_FALSE(encode_petition_action(PetitionAction::CheckIn, kPetitionId, 3));
     CHECK_FALSE(encode_petition_action(PetitionAction::CheckIn, kPetitionId, 1, 0, std::string(1024, 'a')));
     CHECK_FALSE(encode_petition_action(PetitionAction::CheckIn, kPetitionId, 1, 0, std::string_view("A\0B", 3)));
+}
+
+TEST_CASE("petition queue: a guide's staff commands leave the other short forms to added commands") {
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    int beeps = 0, warnings = 0;
+    const auto owner = hooks.new_owner("test");
+    hooks.add_command(owner, "/beep", [&](std::string_view) { ++beeps; });
+    hooks.add_command(owner, "/warnzztest", [&](std::string_view) { ++warnings; });
+    REQUIRE(rig.to_zone());
+    CHECK_FALSE(rig.conn.reads_staff_command("/warn Player login"));
+    rig.server.zone.send_reliable(queue_row(kTimeSent, kTimeSent));
+    REQUIRE(rig.until([&] { return rig.conn.can_use_petitions(); }));
+    REQUIRE_FALSE(rig.conn.player_is_gm());
+    // The soulmark commands are the guide's, their short forms too; the GM's others (/becomenpc) are not.
+    CHECK(rig.conn.reads_staff_command("/warn Player login"));
+    CHECK(rig.conn.reads_staff_command("  /inq Player login"));
+    CHECK_FALSE(rig.conn.reads_staff_command("/be"));
+    rig.conn.send_command("/be");
+    CHECK(beeps == 1);
+    rig.conn.send_command("/warn");
+    CHECK(warnings == 0);
 }
 
 TEST_CASE("petition queue: guide access and server-confirmed checkout and check-in") {

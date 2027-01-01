@@ -897,7 +897,9 @@ typedef struct HailstoneHooks {
      * says why). */
     int (*before_use_skill)(uint32_t skill, int* allowed);
     /* A typed or scripted command line before the client runs it (after MacroQuest's ${} parsing): a line in its
-     * place, or NULL to keep it. */
+     * place, or NULL to keep it. The short form of an added command is written whole already ("/makemevis" comes as
+     * "/makemevisible"). A line in its place names an added command by its whole name: a short form is not looked up
+     * again. */
     const char* (*command_line)(const char* line);
     /* The game's maps (the map window, the minimap, the zone map), which on their own show only the group: nonzero
      * shows the spawn as *out says (filled with the defaults first). Asked for every spawn but the player's, each
@@ -1320,8 +1322,9 @@ typedef struct PluginHostApi {
     /* Whether a typed "/name" would run a command, looked up as the line would be: HAILSTONE_COMMAND_ADDED when a
      * plugin, a script or the client itself added it (AddCommand; these come first), else HAILSTONE_COMMAND_GAME when
      * it is one of the game's own (whose table takes any prefix of its names, and its GM commands only for a GM),
-     * else HAILSTONE_COMMAND_NONE. The leading '/' is optional; a name with a space is none. Needs no capability; 0
-     * off the main thread. Added later in ABI 3: test HAILSTONE_HOST_HAS(host, command_exists) first. */
+     * else HAILSTONE_COMMAND_ADDED again for the start of an added command's name, else HAILSTONE_COMMAND_NONE. The
+     * leading '/' is optional; a name with a space is none. Needs no capability; 0 off the main thread. Added later
+     * in ABI 3: test HAILSTONE_HOST_HAS(host, command_exists) first. */
     int (*command_exists)(void* host, const char* name);
     /* Lends the client's thread to the plugin's own threads, for a plugin whose callback waits while a thread of its
      * own does the work: a script runtime whose script thread runs while OnPulse blocks, as MQ2Mono's C# scripts do.

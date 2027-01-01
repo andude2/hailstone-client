@@ -22,6 +22,8 @@
 
 #include "net/packet.h"
 
+namespace hailstone::game { class EqStrings; }
+
 namespace hailstone::plugin {
 
 enum class Stream : std::uint8_t { World, Zone };
@@ -115,6 +117,11 @@ public:
     // line was taken, including a denial, so a denied registration cannot fall through to an RoF2 abbreviation.
     // `line` holds the rewritten text when it was not taken.
     bool command(std::string& line, const std::function<bool(std::string_view name)>& allow = {});
+    // The line with a shortened added command written whole ("/makemevis" -> "/makemevisible"), else as it is. A
+    // whole name and the game's own abbreviations keep their meaning. For a line before command(): the line filters
+    // and the permission checks then see the command that will run. command() itself takes whole names only, so a
+    // filter's rewrite cannot reach a command by a short form nobody checked.
+    std::string with_whole_command(std::string_view line, bool gm, const game::EqStrings* strings) const;
     bool has_command(std::string_view name) const;
     // The owner of the latest live registration of `name`, and whether it is a guest (a plugin's or script's).
     std::optional<Owner> command_owner(std::string_view name) const;

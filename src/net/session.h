@@ -22,6 +22,8 @@
 
 #include "net/packet.h"
 
+namespace hailstone::core { class LoopWake; }
+
 namespace hailstone::net {
 
 enum class SessionState : std::uint8_t {
@@ -80,6 +82,12 @@ struct SessionOptions {
     // Optional packet trace for debugging tools: every protocol packet as
     // sent (before the encode passes and CRC) and as received (after them).
     std::function<void(bool sent, std::span<const std::byte> packet)> trace;
+    // Optional wakeup latch notified when a received packet is queued onto an empty queue (one wake per batch),
+    // so an event-driven host loop can block on LoopWake instead of sleeping on a fixed timer.
+    std::shared_ptr<core::LoopWake> wake;
+    // When true, the service thread waits on the UDP socket (UdpSocket::wait_readable) up to service_interval
+    // instead of sleeping unconditionally, cutting inbound packet latency while keeping timers on service_interval.
+    bool event_driven = false;
 };
 
 // Passive gameplay HUD measurements. Epoch is zero outside an active connection.

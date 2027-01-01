@@ -80,7 +80,7 @@ void GameConnection::open_merchant(std::uint32_t npc_id) {
     // Opening a merchant stops attacking (eqstr 1466 "Auto attack is off.").
     if (auto_attack_) {
         set_auto_attack(false);
-        chat(ChatEvent::Kind::System, strings_.format(1466, std::vector<std::string>{}));
+        chat(ChatEvent::Kind::System, files_->strings.format(1466, std::vector<std::string>{}));
     }
     merchant_ = MerchantSession{};
     merchant_->serial = ++npc_session_serial_;
@@ -210,7 +210,7 @@ void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t qua
     auto it = merchant_->items.find(merchant_slot);
     if (it == merchant_->items.end()) return;
     if (inventory_.cursor()) {
-        chat(ChatEvent::Kind::System, strings_.format(8548, std::vector<std::string>{})); // not with an item on the cursor
+        chat(ChatEvent::Kind::System, files_->strings.format(8548, std::vector<std::string>{})); // not with an item on the cursor
         return;
     }
     const Item& item = it->second;
@@ -222,10 +222,10 @@ void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t qua
         // A player trader: RequestGetItem's own check (12060 / 12061 with the trader's name), then OP_TraderShop 10.
         if (game::total_copper(coins_) < cost) {
             if (quantity == 1)
-                chat(ChatEvent::Kind::System, strings_.format(12060, std::vector<std::string>{merchant_->name, item.name}), 0, 275);
+                chat(ChatEvent::Kind::System, files_->strings.format(12060, std::vector<std::string>{merchant_->name, item.name}), 0, 275);
             else
                 chat(ChatEvent::Kind::System,
-                     strings_.format(12061, std::vector<std::string>{merchant_->name, game::money_words(cost),
+                     files_->strings.format(12061, std::vector<std::string>{merchant_->name, game::money_words(cost),
                                                                      std::to_string(quantity), item.name}),
                      0, 275); // the Merchants filter
             return;
@@ -235,10 +235,10 @@ void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t qua
     }
     if (game::total_copper(coins_) < cost) {
         if (quantity == 1)
-            chat(ChatEvent::Kind::System, strings_.format(12060, std::vector<std::string>{merchant_->name, item.name}), 0, 275);
+            chat(ChatEvent::Kind::System, files_->strings.format(12060, std::vector<std::string>{merchant_->name, item.name}), 0, 275);
         else
             chat(ChatEvent::Kind::System,
-                 strings_.format(12061, std::vector<std::string>{merchant_->name, game::money_words(cost),
+                 files_->strings.format(12061, std::vector<std::string>{merchant_->name, game::money_words(cost),
                                                                  std::to_string(quantity), item.name}),
                  0, 275);
         return;
@@ -283,11 +283,11 @@ void GameConnection::merchant_sell(const ItemSlot& slot, std::uint32_t quantity)
     if (!item) return;
     if (refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
     if (merchant_->pending > 0) {
-        chat(ChatEvent::Kind::System, strings_.format(12063, std::vector<std::string>{merchant_->name})); // one thing at a time
+        chat(ChatEvent::Kind::System, files_->strings.format(12063, std::vector<std::string>{merchant_->name})); // one thing at a time
         return;
     }
     if (std::uint32_t refusal = game::sell_refusal(*item)) {
-        chat(ChatEvent::Kind::System, strings_.format(refusal, std::vector<std::string>{merchant_->name}));
+        chat(ChatEvent::Kind::System, files_->strings.format(refusal, std::vector<std::string>{merchant_->name}));
         return;
     }
     MerchantSell s;
@@ -455,9 +455,9 @@ void GameConnection::hail() {
     std::string text;
     auto it = world_.spawns.find(world_.target_id);
     if (world_.target_id && it != world_.spawns.end())
-        text = strings_.format(13085, std::vector<std::string>{game::display_name(it->second.name)});
+        text = files_->strings.format(13085, std::vector<std::string>{game::display_name(it->second.name)});
     else
-        text = strings_.format(13084, std::vector<std::string>{});
+        text = files_->strings.format(13084, std::vector<std::string>{});
     say(text);
 }
 
@@ -481,19 +481,19 @@ void GameConnection::give_to(std::uint32_t spawn_id) {
     // The existing trade gets the item above. A new trade passes IsOkToTransact's camp check (@0x53332e).
     if (spawn_id == world_.player_id || trade_ || state_ == ConnectionState::Camping) return;
     if (game::refuses_direct_items(sp)) {
-        chat(ChatEvent::Kind::System, strings_.format(8505, std::vector<std::string>{}));
+        chat(ChatEvent::Kind::System, files_->strings.format(8505, std::vector<std::string>{}));
         return;
     }
     // Within the partner's AvatarHeight + 20 (eqstr 12294).
     const glm::vec3 at = motion_known_ ? position_ : me->position;
     if (trade_distance(at, sp) > sp.heights.avatar_height + kInteractRange) {
-        chat(ChatEvent::Kind::System, strings_.format(12294, std::vector<std::string>{game::display_name(sp.name)}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12294, std::vector<std::string>{game::display_name(sp.name)}));
         return;
     }
     // A player partner needs a tradeable cursor item (CanDrop).
     if (!sp.is_npc) {
         if (const Item* held = inventory_.cursor(); held && !game::is_droppable(*held)) {
-            chat(ChatEvent::Kind::System, strings_.format(12921, std::vector<std::string>{held->name}));
+            chat(ChatEvent::Kind::System, files_->strings.format(12921, std::vector<std::string>{held->name}));
             return;
         }
     }
@@ -514,7 +514,7 @@ void GameConnection::trade_drop_cursor(std::optional<std::int16_t> clicked_slot)
     if (!held) return;
     if (refuse_kept(held, trade_->with_npc ? "give" : "trade")) return; // Hailstone: game/kept_items.h
     if (!trade_->with_npc && !game::is_droppable(*held)) {
-        chat(ChatEvent::Kind::System, strings_.format(12921, std::vector<std::string>{held->name}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12921, std::vector<std::string>{held->name}));
         return;
     }
     // CInvSlot::HandleLButtonUp @0x6963d2 uses the clicked Give slot only if it is empty.
@@ -546,7 +546,7 @@ void GameConnection::trade_drop_cursor(std::optional<std::int16_t> clicked_slot)
         move_item(cursor, trade_slot(n), 0);
         return;
     }
-    chat(ChatEvent::Kind::System, strings_.format(12319, std::vector<std::string>{})); // All your trade slots are full!
+    chat(ChatEvent::Kind::System, files_->strings.format(12319, std::vector<std::string>{})); // All your trade slots are full!
 }
 
 void GameConnection::trade_drop_cursor_coin() {
@@ -849,7 +849,7 @@ void GameConnection::commerce_item(std::uint32_t packet_type, Item item) {
         at->second.stack_count = item.stack_count;
     } else {
         const std::array args{trade_->partner_name, game::make_item_link(item, server_ext().wide_item_links(*this))};
-        chat(ChatEvent::Kind::System, strings_.format(9028, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(9028, args));
         trade_->theirs[item.slot.slot] = std::move(item);
     }
     trade_->my_ready = trade_->their_ready = false;
@@ -857,7 +857,7 @@ void GameConnection::commerce_item(std::uint32_t packet_type, Item item) {
 
 void GameConnection::handle_commerce(Op op, const AppPacket& p) {
     auto say_str = [&](std::uint32_t id, std::vector<std::string> args = {}, std::uint32_t color = 0) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args), 0, color);
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args), 0, color);
     };
     auto spawn_name = [&](std::uint32_t id) -> std::string {
         auto it = world_.spawns.find(id);
@@ -932,7 +932,7 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
         // sold count leaves the stack (a whole item goes).
         if (auto s = decode_merchant_sell(p)) {
             if (merchant_ && merchant_->pending > 0) --merchant_->pending;
-            std::string who = merchant_ ? merchant_->name : strings_.format(1365, std::vector<std::string>{});
+            std::string who = merchant_ ? merchant_->name : files_->strings.format(1365, std::vector<std::string>{});
             if (s->slot == -1) {
                 say_str(1364, {who}, kMerchantRefusalColour);
                 break;
@@ -1044,7 +1044,7 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
                     ChannelMessage m;
                     m.sender = character_;
                     m.target = from.name;
-                    const auto text = strings_.format(1446, std::vector<std::string>{character_});
+                    const auto text = files_->strings.format(1446, std::vector<std::string>{character_});
                     m.message = game::encode_chat_percents(text, kChannelMessageMaxText);
                     m.channel = 7;
                     m.language = chat_language_;
@@ -1238,7 +1238,7 @@ void GameConnection::point_merchant_purchase(std::uint32_t item_id) {
     if (!item) return;
     Confirmation c;
     c.id = kConfirmPointBuy;
-    c.text = strings_.format(game::kStrAltPurchaseOne,
+    c.text = files_->strings.format(game::kStrAltPurchaseOne,
                              std::vector<std::string>{std::to_string(item->cost), std::format("Currency {}", point_merchant_.list.currency), item->name});
     c.data = item_id;
     ask(std::move(c));
@@ -1361,7 +1361,7 @@ void GameConnection::adventure_merchant_purchase(std::uint32_t item_id) {
     }
     Confirmation c;
     c.id = kConfirmAdventureBuy;
-    c.text = strings_.format(question, std::vector<std::string>{std::to_string(item->cost), item->name});
+    c.text = files_->strings.format(question, std::vector<std::string>{std::to_string(item->cost), item->name});
     c.data = item_id;
     ask(std::move(c));
 }

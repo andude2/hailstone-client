@@ -20,6 +20,7 @@
 
 #include "assets/animation_packs.h"
 #include "assets/gltf_character.h"
+#include "core/worker_pool.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -893,4 +894,169 @@ TEST_CASE("Animation packs: a sealed file plays with its pack's key, and a plain
     CHECK(applied() == 3);
     set_animation_packs({});
     set_animation_pack_keys({});
+}
+
+TEST_CASE("Animation packs: a file's clips are kept for the next model of its code, until something changes") {
+    test::ScratchDir dir("animation_packs_kept");
+    const std::filesystem::path pack = dir.path() / "test";
+    std::filesystem::create_directories(pack);
+    auto write_pack = [&](const std::vector<std::string>& codes) {
+        CharacterModel file = model(0.0f);
+        for (const auto& code : codes) file.clips[code] = two_frames(50);
+        write_bytes(pack / "TST.glb", write_character_glb(file, mesh(), {}));
+    };
+    auto built = [](float hip_rest_degrees) {
+        CharacterModel m = model(hip_rest_degrees);
+        apply_animation_packs(m);
+        m.compact_animations(); // as CharacterLibrary::build does
+        return m;
+    };
+    // The keys of the hip's track, which moves: shared by every model given the same kept clip.
+    auto keys = [](const CharacterModel& m) { return m.clips.at("L03").tracks[1].storage_id(); };
+    write_pack({"L03"});
+    set_animation_packs({pack});
+    CHECK(kept_pack_clips().files == 0);
+    std::optional<CharacterModel> first = built(0.0f);
+    const void* const read_first = keys(*first);
+    CHECK(kept_pack_clips().files == 1);
+    CHECK(kept_pack_clips().clips == 1);
+    CHECK(kept_pack_clips().bytes > 0);
+
+    SUBCASE("the model gone, the next one takes the same clip") {
+        first.reset();
+        const CharacterModel next = built(0.0f);
+        CHECK(keys(next) == read_first);
+        CHECK(next.clips.at("L03").from_pack);
+        CHECK(next.clips.at("L03").frame_count == 2);
+        CHECK(same(next.clips.at("L03").tracks[1][1].rotation,
+                   glm::angleAxis(glm::radians(50.0f), glm::vec3(0, 1, 0))));
+    }
+    SUBCASE("another skeleton of the same code is read for itself") {
+        const CharacterModel turned = built(30.0f);
+        CHECK(keys(turned) != read_first);
+        CHECK(kept_pack_clips().files == 1); // the last one read
+    }
+    SUBCASE("a changed file is read again") {
+        write_pack({"L03", "L04"});
+        const CharacterModel next = built(0.0f);
+        CHECK(keys(next) != read_first);
+        CHECK(next.clips.contains("L04"));
+    }
+    SUBCASE("a reload reads from the disk") {
+        CharacterModel again = *first;
+        CHECK(reapply_animation_packs(again) == 1);
+        CHECK(keys(again) != read_first);
+    }
+    SUBCASE("other packs or keys drop them") {
+        set_animation_packs({pack}); // the same: kept
+        CHECK(kept_pack_clips().files == 1);
+        SUBCASE("packs") { set_animation_packs({}); }
+        SUBCASE("keys") { set_animation_pack_keys({{pack, PackKey{}}}); }
+        CHECK(kept_pack_clips().files == 0);
+    }
+    set_animation_packs({});
+    set_animation_pack_keys({});
+}
+
+TEST_CASE("Animation packs: a donor's animations its borrower has already are not converted") {
+    test::ScratchDir dir("animation_packs_covered");
+    const std::filesystem::path pack = dir.path() / "test";
+    std::filesystem::create_directories(pack);
+    auto coded = [](const std::string& code) {
+        CharacterModel m = model(0.0f);
+        m.code = code;
+        m.bone_names = {code + "_TRACK", code + "PE_TRACK", code + "R_POINT_TRACK"};
+        return m;
+    };
+    auto write_pack = [&](const std::string& code, const std::vector<std::string>& names) {
+        CharacterModel file = coded(code);
+        for (const auto& name : names) file.clips[name] = two_frames(50);
+        write_bytes(pack / (code + ".glb"), write_character_glb(file, mesh(), {}));
+    };
+    CharacterModel dam = coded("DAM");
+    dam.animation_donor = "ELM";
+    write_pack("DAM", {"L03", "L04"});
+
+    SUBCASE("read_pack_clips lists what it left out") {
+        const auto glb = write_character_glb(
+            [&] {
+                CharacterModel file = coded("DAM");
+                file.clips["L03"] = two_frames(50);
+                file.clips["L04"] = two_frames(50);
+                return file;
+            }(),
+            mesh(), {});
+        const PackClips read =
+            read_pack_clips(bytes(glb), dam, {}, {}, [](std::string_view name) { return name == "L03"; });
+        CHECK(read.covered == std::vector<std::string>{"L03"});
+        CHECK_FALSE(read.clips.contains("L03"));
+        CHECK(read.clips.contains("L04"));
+        CHECK(read.log.empty());
+    }
+    SUBCASE("the same clips: none converted") {
+        write_pack("ELM", {"L03", "L04"});
+        set_animation_packs({pack});
+        CHECK(apply_animation_packs(dam) == 2);
+        CHECK(kept_pack_clips().files == 2);
+        CHECK(kept_pack_clips().clips == 2); // the model's own two
+    }
+    SUBCASE("one more: that one alone") {
+        write_pack("ELM", {"L03", "L04", "L05"});
+        set_animation_packs({pack});
+        CHECK(apply_animation_packs(dam) == 3);
+        CHECK(kept_pack_clips().clips == 3);
+        CHECK(dam.clips.at("L05").from_pack);
+    }
+    SUBCASE("covered for one model, wanted by the next of its code: read again") {
+        write_pack("ELM", {"P01_X"});
+        {
+            std::ofstream ini(pack / "ELM.ini");
+            ini << "[P01]\ndefault -> P01_X\n";
+        }
+        set_animation_packs({pack});
+        CharacterModel has_it = dam;
+        AnimationClip own;
+        own.frame_count = 7;
+        has_it.clips["P01_X"] = own;
+        apply_animation_packs(has_it);
+        CHECK(has_it.clips.at("P01_X").frame_count == 7);
+        apply_animation_packs(dam);
+        REQUIRE(dam.clips.contains("P01_X"));
+        CHECK(dam.clips.at("P01_X").frame_count == 2);
+    }
+    set_animation_packs({});
+}
+
+TEST_CASE("Animation packs: a file converted on the workers gives the clips one thread gives") {
+    CharacterModel file = model(0.0f);
+    for (int i = 0; i < 40; ++i) {
+        const std::string number = std::to_string(i);
+        file.clips[(i < 10 ? "C0" : "C") + number] = two_frames(static_cast<float>(i) * 4.0f);
+    }
+    const auto glb = write_character_glb(file, mesh(), {});
+    const CharacterModel mo = model(0.0f);
+    const PackClips one = read_pack_clips(bytes(glb), mo);
+    core::WorkerPool pool(3);
+    core::WorkerPool* const previous = core::workers();
+    core::set_workers(&pool);
+    const PackClips many = read_pack_clips(bytes(glb), mo, {}, {}, {}, true);
+    core::set_workers(previous);
+    REQUIRE(one.clips.size() == 40);
+    REQUIRE(many.clips.size() == one.clips.size());
+    CHECK(many.log == one.log);
+    for (const auto& [name, clip] : one.clips) {
+        CAPTURE(name);
+        REQUIRE(many.clips.contains(name));
+        const AnimationClip& other = many.clips.find(name)->second;
+        CHECK(other.frame_ms == clip.frame_ms);
+        REQUIRE(other.frame_count == clip.frame_count);
+        REQUIRE(other.tracks.size() == clip.tracks.size());
+        for (std::size_t b = 0; b < clip.tracks.size(); ++b) {
+            REQUIRE(other.tracks[b].size() == clip.tracks[b].size());
+            for (std::size_t f = 0; f < clip.tracks[b].size(); ++f) {
+                CHECK(other.tracks[b][f].rotation == clip.tracks[b][f].rotation);
+                CHECK(other.tracks[b][f].translation == clip.tracks[b][f].translation);
+            }
+        }
+    }
 }

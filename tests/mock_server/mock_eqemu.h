@@ -90,6 +90,12 @@ struct MockConfig {
     soe::SessionParams zone_params = SoeEndpoint::default_params();
     std::uint32_t own_spawn_id = 7;
     std::int32_t server_status = 0; // login-list flags: 1 down, 4 locked; admission still uses play_error
+    // The program (mock_server_main.cpp): the login server at a port of its own (0: any), every account and password
+    // let in, and none of the logs below kept (it runs for hours).
+    std::uint16_t login_port = 0;
+    std::uint16_t world_port = 0; // the client connects to world at net::kWorldPort (9000), whatever the login says
+    bool any_login = false;
+    bool keep_logs = true;
 
     // One character (Gennro, a human warrior in qeynos2 with two NPCs, a guard and a zone line into qeynos) and
     // two zones.
@@ -121,7 +127,9 @@ public:
     std::vector<net::AppPacket> ucs_log;
     std::vector<net::LoginInfo> login_infos; // OP_SendLoginInfo of each world session
     std::vector<net::ClientPositionUpdate> client_updates; // decoded OP_ClientUpdate, in order
+    std::optional<net::ClientPositionUpdate> last_client_update; // the latest, kept whatever keep_logs says
     int zone_entries = 0;                    // OP_ZoneEntry received
+    bool client_ready = false;               // OP_ClientReady received since the last OP_ZoneEntry (in the zone)
     int camp_requests = 0;                   // OP_Camp received
     int logouts = 0;                         // OP_Logout received
     int kick_requests = 0;                   // the login server's kick request (0x16) received

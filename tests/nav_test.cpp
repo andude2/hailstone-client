@@ -19,6 +19,7 @@
 #include "assets/zone.h"
 #include "core/atomic_file.h"
 #include "core/log.h"
+#include "core/shared_file_cache.h"
 #include "game/collision.h"
 #include "game/doors.h"
 #include "game/coords.h"
@@ -1259,11 +1260,14 @@ struct StickHarness {
         e.spawn = [this](std::uint32_t id) -> const game::Spawn* { return id == mob.id ? &mob : nullptr; };
         e.interaction_context = [this] { return context; };
         e.melee_range = [](std::uint32_t) -> std::optional<float> { return 8.0f; };
-        e.line_of_sight = [this](const glm::vec3& a, const glm::vec3& b) { return collision.line_of_sight(a, b); };
+        e.line_of_sight = [this](const glm::vec3& a, const glm::vec3& b) {
+            return los && collision.line_of_sight(a, b);
+        };
         return e;
     }()};
     glm::vec3 feet{20, 20, 0};
     double now = 0.0;
+    bool los = true;
     bool sitting = false; // the player sits: it cannot move until it stands (SteerOutput::stand)
     StickHarness() {
         mob.id = 7;
@@ -1627,6 +1631,40 @@ struct Route {
     }
 };
 } // namespace
+
+TEST_CASE("nav: /stick maintain backs out facing the spawn even over the mesh fallback") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    wait_for_mesh_of(h.nav, h.feet);
+    h.feet = {20, 20, 0};
+    h.mob.position = {27, 20, 0}; // 7 away from player, spot is at (5, 20)
+    // Force the straight-line check to fail so stick_frame takes the mesh walk path.
+    h.los = false;
+    nav::StickOptions opt;
+    opt.distance = 15.0f;
+    opt.maintain = true;
+    REQUIRE(h.nav.stick(7, opt).empty());
+    const nav::SteerOutput o = h.frame();
+    CHECK(o.active);
+    CHECK_FALSE(o.forward);
+    CHECK(o.back);
+    CHECK(o.yaw == doctest::Approx(0.0f).epsilon(0.05f)); // still facing +x toward the spawn
+
+    // Standing directly on the spawn's center also backs out instead of turning away.
+    StickHarness h2;
+    h2.nav.zone_loaded(h2.collision, nullptr, {});
+    wait_for_mesh_of(h2.nav, h2.feet);
+    h2.feet = {20, 20, 0};
+    h2.mob.position = {20, 20, 0};
+    h2.mob.heading = 128.0f; // facing +y (yaw pi/2), so spot is at (20, 5)
+    h2.los = false;
+    REQUIRE(h2.nav.stick(7, opt).empty());
+    const nav::SteerOutput o2 = h2.frame();
+    CHECK(o2.active);
+    CHECK_FALSE(o2.forward);
+    CHECK(o2.back);
+    CHECK(o2.yaw == doctest::Approx(game::heading_to_yaw(h2.mob.heading)).epsilon(0.05f));
+}
 
 TEST_CASE("nav: /afollow walks the spawn's trail round the wall, holds near it, and goes on as it moves") {
     StickHarness h;
@@ -4133,4 +4171,51 @@ TEST_CASE("nav: real zones: up the ladders out of Qeynos's well, Oggok's water a
         walk_real_zone(*game, "oggok", {166.6f, -4.8f, -63.0f}, {183.4f, 2.7f, -11.0f});
         walk_real_zone(*game, "blackburrow", {-64.4f, 295.9f, -169.9f}, {-59.7f, 303.0f, -127.9f});
     }
+}
+
+TEST_CASE("nav: rebuild from a mapped CollisionMesh matches unmapped geometry and rejects corrupt blobs") {
+    test::ScratchDir dir("nav_mapped_colmesh");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    const Scene scene = walled_room();
+    const game::CollisionMesh private_mesh = scene.collision();
+    std::vector<std::byte> flat = private_mesh.serialize_flat();
+    REQUIRE_FALSE(flat.empty());
+
+    // Corrupt a triangle index past tri_count and verify from_flat rejects it.
+    std::vector<std::byte> corrupt = flat;
+    REQUIRE(corrupt.size() >= 4);
+    corrupt[corrupt.size() - 1] = std::byte{0xff};
+    corrupt[corrupt.size() - 2] = std::byte{0xff};
+    corrupt[corrupt.size() - 3] = std::byte{0xff};
+    corrupt[corrupt.size() - 4] = std::byte{0xff};
+    CHECK_FALSE(game::CollisionMesh::from_flat(ImmutableFileBytes::owned(std::move(corrupt))).has_value());
+
+    // Store through SharedFileCache and map back.
+    SharedFileCache::Options opts;
+    opts.directory = cache_path;
+    opts.budget_bytes = 1024 * 1024;
+    opts.wait_timeout = std::chrono::seconds(5);
+    opts.item_locks = true;
+    SharedFileCache cache(opts);
+    auto stored = cache.store(std::move(flat));
+    REQUIRE(stored.mapped());
+    auto mapped = game::CollisionMesh::from_flat(std::move(stored));
+    REQUIRE(mapped.has_value());
+    CHECK(mapped->mapped());
+    CHECK(mapped->triangle_count() == private_mesh.triangle_count());
+    CHECK(mapped->triangles().empty());
+
+    // InputGeometry::from_collision and ZoneNav build identically from the mapped mesh.
+    const auto geo_priv = nav::InputGeometry::from_collision(private_mesh, nav::BuildParams{});
+    const auto geo_map = nav::InputGeometry::from_collision(*mapped, nav::BuildParams{});
+    REQUIRE(geo_priv);
+    REQUIRE(geo_map);
+    CHECK(geo_map->triangle_count() == geo_priv->triangle_count());
+    CHECK(geo_map->triangle_count() > 0);
+
+    nav::ZoneNav::Config cfg;
+    cfg.threads = 2;
+    nav::ZoneNav nav(geo_map, cfg, ground);
+    nav.finish();
+    CHECK(nav.tiles_done() > 0);
 }

@@ -4,6 +4,7 @@
 
 #include "app/headless_app.h"
 #include "core/character_files.h"
+#include "core/loop_wake.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "net/game_connection.h"
@@ -14,6 +15,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 using namespace hailstone;
 
@@ -370,4 +372,19 @@ TEST_CASE("headless: seed_headless_imgui_ini migrates legacy file, seeds from GU
         std::string content((std::istreambuf_iterator<char>(in)), {});
         CHECK(content.find("Pos=2205,347") != std::string::npos);
     }
+}
+
+TEST_CASE("headless: LoopWake retains early notify, wakes across threads, and times out") {
+    core::LoopWake wake;
+    // Notify before wait must not be lost.
+    wake.notify();
+    CHECK(wake.wait_for(std::chrono::milliseconds(0)));
+    // Second wait without another notify times out.
+    CHECK_FALSE(wake.wait_for(std::chrono::milliseconds(0)));
+    // Expired wait_until returns false immediately.
+    CHECK_FALSE(wake.wait_until(std::chrono::steady_clock::now() - std::chrono::milliseconds(1)));
+    // Cross-thread notify wakes a waiting thread.
+    std::thread notifier([&wake] { wake.notify(); });
+    CHECK(wake.wait_for(std::chrono::seconds(2)));
+    notifier.join();
 }

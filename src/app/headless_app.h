@@ -66,7 +66,7 @@ struct HeadlessOptions {
     // its endpoint and token to a new private file for the viewer to read.
     bool drive_observe = false;
     bool drive_interact = false;
-    // --drive-control: freeze this character and lend its live sessions to a control viewer (app::DriveRelay).
+    // --drive-control: serve full interactive control over this character's live connection (app::DriveObserveServer).
     bool drive_control = false;
     std::string drive_file;
     bool box_child = false; // --box-child: publish Cache/box status and honor quit commands

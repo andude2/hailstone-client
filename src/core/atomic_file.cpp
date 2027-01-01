@@ -10,6 +10,7 @@
 #include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "platform/process.h"
 #include "platform/durable_file.h"
 
 namespace hailstone {
@@ -20,11 +21,14 @@ AtomicCreate save_file_atomic(const std::filesystem::path& path, std::string_vie
     core::note_file_write(path); // (the guard: a save still made on the frame's thread)
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-    // A name no other writer (another thread, a second client) picks at the same time.
+    // A name no other writer (another thread, a second client) picks at the
+    // same time: the serial alone is per-process, so the pid belongs in it
+    // too -- a box set launching together otherwise shares temp names.
     static std::atomic<unsigned> serial{0};
     auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     fs::path tmp = path;
-    tmp += ".tmp-" + std::to_string(stamp) + "-" + std::to_string(serial++);
+    tmp += ".tmp-" + std::to_string(platform::process_id()) + "-" + std::to_string(stamp) + "-" +
+           std::to_string(serial++);
     // On the disk before the rename (platform/durable_file.h): a power cut must leave the old file or the new one,
     // never an empty one the rename reached the disk before.
     if (!platform::write_file_synced(tmp, text)) {

@@ -761,6 +761,10 @@ again, and downloaded again when it no longer matches. A record from an older cl
 once. Files are hashed on the file thread (`core/file_writer.h`), never on the frame. The loading screen shows
 **Checking server files** with the MB hashed.
 
+On a server without Hailstone's server-files script, set `check_server_files=0` under `[Server]` in that server's
+`servers/<id>/server.ini` to skip the first zone-in check and its timeout wait while keeping the profile folder for
+per-server settings.
+
 #### On a live asset folder
 
 On a live asset folder a RoF2 server's `client_files/` needs the RoF2 files live lacks or changed (above):

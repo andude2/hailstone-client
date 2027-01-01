@@ -114,6 +114,38 @@ TEST_CASE("hooks: the command catalog changes when add-on commands come and go")
     CHECK(hooks.commands().empty());
 }
 
+TEST_CASE("hooks: a shortened added command is written whole, after whole names and the game's abbreviations") {
+    Hooks h;
+    const auto client = h.new_owner("mq");
+    const auto run = [](std::string_view) {};
+    for (const char* name : {"/makemevisible", "/echo", "/click", "/destroy", "/debug_hudstats"}) h.add_command(client, name, run);
+    const auto whole = [&](std::string_view line) { return h.with_whole_command(line, false, nullptr); };
+    CHECK(whole("/makemevis") == "/makemevisible");
+    CHECK(whole("  /MakeMeV  now  ") == "  /makemevisible  now  "); // the rest of the line stays
+    CHECK(whole("/ech ${Me.Name}") == "/echo ${Me.Name}");
+    CHECK(whole("/came orbit") == "/camera orbit"); // answered by the connection, not a hook
+    // The game's table keeps its abbreviations, and a whole name is itself.
+    for (const char* line : {"/mak", "/wh", "/click", "/clickt", "/echo hi", "/advi", "/zonesafe", "/gmfind", "/timer",
+                             "/nosuchcommand", "/", "", "hello", "'ech", "/ech\tho", "/ech;"})
+        CHECK_MESSAGE(whole(line) == line, line);
+    // Not by a short form: what loses an item, and the debug commands.
+    for (const char* line : {"/de", "/des", "/destro", "/destroyc", "/debug", "/debug_hud"})
+        CHECK_MESSAGE(whole(line) == line, line);
+    // The first by the alphabet; a whole name another starts with stays its own.
+    const auto guest = h.new_guest("plugin:DanNet");
+    for (const char* name : {"/dgtell", "/dgexecute", "/dgaexecute", "/dexecute", "/dexecuteall"}) REQUIRE(h.add_command(guest, name, run));
+    CHECK(whole("/dg") == "/dgaexecute");
+    CHECK(whole("/dgt") == "/dgtell");
+    CHECK(whole("/dexecute") == "/dexecute");
+    // A GM command hides an added command's short form only for a GM.
+    REQUIRE(h.add_command(guest, "/beep", run));
+    CHECK(whole("/be") == "/beep");
+    CHECK(h.with_whole_command("/be", true, nullptr) == "/be");
+    // command() itself takes whole names only (a line filter's rewrite is not looked up again).
+    std::string short_line = "/makemevis";
+    CHECK_FALSE(h.command(short_line));
+}
+
 TEST_CASE("hooks: /gems belongs to the plugin only while loaded") {
     Hooks h;
     auto owner = h.new_guest("plugin:gems");

@@ -56,7 +56,7 @@ using net::GameConnection;
 struct Types {
     const Type *spawn, *character, *cls, *race, *heading, *spell, *buff, *timestamp, *item, *zone, *group, *member,
         *everquest, *macroquest, *hailstone, *window, *plugin, *time, *gametime, *navigation, *stick, *debuff, *moveto, *moveutils,
-        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *mercenary, *aura, *lua, *luainfo, *skill, *cursor_attachment, *itemspell, *deity, *luascript;
+        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *mercenary, *aura, *lua, *luainfo, *skill, *cursor_attachment, *itemspell, *deity, *cast, *luascript;
 };
 
 Types g; // set once by register_game_tlos (the types live in the registry that registered them)
@@ -342,15 +342,35 @@ V item_value(const Context& c, const net::ItemSlot& s) {
     return c.conn && c.conn->inventory().at(s) ? V::object(g.item, pack_slot(s)) : V::nil();
 }
 
-// The player's carried items (worn, general slots and their bags, the cursor), in slot order.
+// The item in a top slot, then what it holds, each item before its own contents (MQ's ItemContainer::FindItem and
+// VisitItems with no depth limit): a bag's items and their augments, or a common item's augments. True once `fn` is.
+// A top item's augment is given one level down (`sub`), as MQ's ItemIndex has it; a bagged item's in `aug`.
+template <typename F> bool each_in_slot(std::int16_t type, std::int16_t slot, const net::Item& it, F& fn) {
+    net::ItemSlot at{type, slot, -1, -1, 0, 0};
+    if (fn(at, it)) return true;
+    for (const auto& b : it.contents) {
+        at.sub = static_cast<std::int16_t>(b.index);
+        at.aug = -1;
+        if (fn(at, b.item)) return true;
+        if (b.item.item_class != 0) continue; // only a common item has augments (item_of)
+        for (const auto& aug : b.item.contents) {
+            at.aug = static_cast<std::int16_t>(aug.index);
+            if (fn(at, aug.item)) return true;
+        }
+    }
+    return false;
+}
+
+// The player's carried items, bags' contents and augments included: the cursor first (MQ's FindItem), then the worn
+// and general slots in slot order.
 template <typename F> void each_carried(const Context& c, F&& fn) {
     if (!c.conn) return;
-    for (const auto& [key, it] : c.conn->inventory().items()) {
-        if (key.first != net::kInvPossessions) continue;
-        net::ItemSlot top = net::ItemSlot::possessions(key.second);
-        if (fn(top, it)) return;
-        for (const auto& b : it.contents)
-            if (fn(net::ItemSlot::possessions(key.second, static_cast<std::int16_t>(b.index)), b.item)) return;
+    const auto& items = c.conn->inventory().items();
+    const auto cursor = items.find(game::Inventory::Key{net::kInvPossessions, net::kSlotCursor});
+    if (cursor != items.end() && each_in_slot(net::kInvPossessions, net::kSlotCursor, cursor->second, fn)) return;
+    for (const auto& [key, it] : items) {
+        if (key.first != net::kInvPossessions || key.second == net::kSlotCursor) continue;
+        if (each_in_slot(key.first, key.second, it, fn)) return;
     }
 }
 
@@ -360,15 +380,12 @@ bool item_name_matches(const net::Item& it, std::string_view query) {
 }
 
 // The bank's items, then the shared bank's (MQ's FindBankItem / CountBankItems: BankItems, then SharedBankItems),
-// each slot with its bag's contents after it. The client holds them whether or not a banker is open.
+// each slot with its bag's contents and augments after it. The client holds them whether or not a banker is open.
 template <typename F> void each_banked(const Context& c, F&& fn) {
     if (!c.conn) return;
     for (const std::int16_t type : {net::kInvBank, net::kInvSharedBank}) {
         for (const auto& [key, it] : c.conn->inventory().items()) {
-            if (key.first != type) continue;
-            if (fn(net::ItemSlot{type, key.second, -1, -1, 0, 0}, it)) return;
-            for (const auto& b : it.contents)
-                if (fn(net::ItemSlot{type, key.second, static_cast<std::int16_t>(b.index), -1, 0, 0}, b.item)) return;
+            if (key.first == type && each_in_slot(type, key.second, it, fn)) return;
         }
     }
 }
@@ -1939,6 +1956,72 @@ std::optional<std::int64_t> item_click_seconds(const Context& c, const net::Item
     return ready_at > now ? ready_at - now : 0;
 }
 
+// MQ2Cast's Cast type (MacroQuest plugins/MQ2Cast), Ready member only: the
+// plugin's other members (Active/Effect/Stored/Result/Return/Status/Timing/
+// Taken) report MQ2Cast's own cast pipeline, which this host does not have.
+// Ready follows MQ2Cast::SpellReady: a numeric index is a gem; "M" is the
+// bard-twist probe (no Twist type here, so never twisting); otherwise an
+// AA, then a spellbook spell, then a carried item is located (a "name|type"
+// suffix restricts to alt/gem/numeric types, as MQ), and the answer is
+// whether that source's reuse timer has run out. The member gates on being
+// in zone, alive and not stunned, as MQ's Ready does; MQ's remaining gates
+// (cast-pipeline flags, pause, spellbook window open) have no host-state
+// equivalent in this layer.
+void register_cast() {
+    add(g.cast, "Ready", [](const Context& c, const Value&, std::string_view index) -> V {
+        if (!c.conn || !c.conn->in_zone() || c.conn->player_status().dead || c.conn->stunned())
+            return V::boolean(false);
+        const auto bar = index.find('|');
+        const std::string_view name = index.substr(0, bar);
+        const std::string_view type =
+            bar == std::string_view::npos ? std::string_view{} : index.substr(bar + 1);
+        if (name.empty()) return V::boolean(true);
+        const auto& state = c.conn->spell_state();
+        const auto gem_ready = [&state](int gem) {
+            return gem >= 0 && gem < game::kSpellGems &&
+                   state.gems[static_cast<std::size_t>(gem)].spell != game::kNoSpell &&
+                   state.gem_castable(gem, GameConnection::eq_time());
+        };
+        std::int64_t n = 0;
+        if (parse_int(name, n)) {
+            if (n >= 1 && n <= game::kSpellGems) return V::boolean(gem_ready(static_cast<int>(n) - 1));
+            return V::boolean(false);
+        }
+        if (name == "M") return V::boolean(true);
+        const auto prefix3 = [](std::string_view s) { return s.substr(0, std::min<std::size_t>(3, s.size())); };
+        std::int64_t type_num = 0;
+        const bool type_ok_alt = type.empty() || iequals(prefix3(type), "alt");
+        const bool type_ok_spell =
+            type.empty() || iequals(prefix3(type), "gem") || parse_int(type, type_num);
+        if (type_ok_alt) {
+            if (auto a = ability(c, AbilityKind::AltAbility, name); a && a->id >= 0 && spell_data(c, a->id)) {
+                return V::boolean(a->ready);
+            }
+        }
+        if (type_ok_spell) {
+            const auto& book = state.book;
+            for (std::size_t i = 0; i < book.size(); ++i) {
+                const game::SpellData* s = spell_data(c, book[i]);
+                if (!s || !iequals(s->name, name)) continue;
+                for (int gem = 0; gem < game::kSpellGems; ++gem) {
+                    const game::SpellData* gs =
+                        spell_data(c, state.gems[static_cast<std::size_t>(gem)].spell);
+                    if (gs && iequals(gs->name, name)) return V::boolean(gem_ready(gem));
+                }
+                return V::boolean(false);  // in the spellbook but not memorized: not ready
+            }
+        }
+        if (auto slot = find_carried(c, name)) {
+            if (const net::Item* it = c.conn->inventory().at(*slot)) {
+                if (auto secs = item_click_seconds(c, *it)) return V::boolean(*secs == 0);
+            }
+        }
+        return V::boolean(false);
+    });
+    Type& ct = const_cast<Type&>(*g.cast);
+    ct.to_value = [](const Context&, const Value&) { return V::string("TRUE"); };
+}
+
 // Each item in the general slots and their bags (MQ's InvSlot_FirstBagSlot .. the last), for StackCount and FreeStack.
 template <typename F> void each_pack_item(const Context& c, F&& fn) {
     if (!c.conn) return;
@@ -2071,9 +2154,9 @@ void register_e3_members() {
         return V::object(g.timestamp, left);
     });
     // MQ's ItemReady: the carried item has a click effect whose timer has run out.
-    me_member("ItemReady", [](const Context& ctx, const GameConnection& c, std::string_view index) {
+    me_member("ItemReady", [](const Context& ctx, const GameConnection&, std::string_view index) {
         auto at = find_carried(ctx, index);
-        const net::Item* it = at ? c.inventory().at(*at) : nullptr;
+        const net::Item* it = at ? item_of(ctx, V::integer(pack_slot(*at))) : nullptr;
         auto secs = it ? item_click_seconds(ctx, *it) : std::nullopt;
         return V::boolean(secs && *secs == 0);
     });
@@ -5349,6 +5432,7 @@ void register_game_tlos(Registry& r) {
     g.luascript = &r.type("luascript");
     g.time = &r.type("time");
     g.gametime = &r.type("gametime");
+    g.cast = &r.type("cast");
     g.navigation = &r.type("navigation");
     g.stick = &r.type("stick");
     g.moveto = &r.type("moveto");
@@ -5381,6 +5465,7 @@ void register_game_tlos(Registry& r) {
     register_pet();
     register_character();
     register_abilities();
+    register_cast();
     register_small_types();
     register_spell();
     register_item();
@@ -5590,6 +5675,8 @@ void register_game_tlos(Registry& r) {
     r.add_tlo("GameTime", [](const Context& c, std::string_view) -> V {
         return c.conn && c.conn->time_of_day() ? V::object(g.gametime, 0) : V::nil();
     }, "The current in-game time.");
+    r.add_tlo("Cast", [](const Context&, std::string_view) -> V { return V::object(g.cast, 0); },
+        "Cast readiness by spell, AA or item name (MQ2Cast's Cast type).");
     r.add_tlo("EverQuest", [](const Context&, std::string_view) { return V::object(g.everquest, 0); },
               "Game state and client window information.");
     r.add_tlo("MacroQuest", [](const Context&, std::string_view) { return V::object(g.macroquest, 0); },

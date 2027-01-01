@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <type_traits>
 #include <unordered_set>
 #include <tuple>
@@ -1661,7 +1662,9 @@ int h_command_exists(void* h, const char* name) {
     if (n.size() < 2 || n.find_first_of(" \t") != std::string::npos) return HAILSTONE_COMMAND_NONE;
     if (l.host->env.hooks->has_command(n)) return HAILSTONE_COMMAND_ADDED;
     const net::GameConnection* c = connection_of(l);
-    if (game::find_slash_command(n, c && c->player_is_gm(), c ? &c->strings() : nullptr)) return HAILSTONE_COMMAND_GAME;
+    if (game::find_slash_command(n, c && c->reads_staff_command(n), c ? &c->strings() : nullptr))
+        return HAILSTONE_COMMAND_GAME;
+    if (added_command_for(n, l.host->env.hooks->commands())) return HAILSTONE_COMMAND_ADDED;
     return HAILSTONE_COMMAND_NONE;
 }
 
@@ -4468,10 +4471,21 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     std::error_code ec;
     fs::create_directories(m.env.cache_dir, ec);
     fs::path copy = m.env.cache_dir / (to_hex(hash).substr(0, 16) + "_" + file->filename().string());
-    auto cached = read_file(copy);
-    if (!cached || sha256(*cached) != hash) {
-        if (!write_file_atomic(copy, std::string_view(bytes->data(), bytes->size())))
-            return refuse("cannot write " + copy.string());
+    // A box set launching together races here: every process finds no usable
+    // copy, writes its own temp, and only one rename wins -- the losers then
+    // face a destination the winner has loaded, which Windows will not let
+    // anyone replace. The bytes are the same by construction (the name
+    // carries their hash), so a lost write race is success once the winner's
+    // copy verifies; re-read and use it instead of refusing the load.
+    const auto cache_ok = [&] {
+        auto cached = read_file(copy);
+        return cached && sha256(*cached) == hash;
+    };
+    if (!cache_ok()) {
+        (void)write_file_atomic(copy, std::string_view(bytes->data(), bytes->size()));
+        for (int attempt = 0; !cache_ok() && attempt < 8; ++attempt)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25 << std::min(attempt, 4)));
+        if (!cache_ok()) return refuse("cannot write " + copy.string());
     }
     auto l = std::make_unique<Loaded>();
     Loaded& p = *l;

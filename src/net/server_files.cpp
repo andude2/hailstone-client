@@ -382,8 +382,8 @@ void ServerFileSync::start(Clock::time_point now) {
     list_.clear();
     list_id_ = total_ = 0;
     last_reply_ = now;
-    std::error_code ec;
-    list_timeout_ = fs::exists(record_file(), ec) ? Clock::duration(kKnownListTimeout) : Clock::duration(kListTimeout);
+    load_record();
+    list_timeout_ = record_.empty() ? Clock::duration(kListTimeout) : Clock::duration(kKnownListTimeout);
     send_(encode_server_files_list_request(0));
 }
 
@@ -577,6 +577,11 @@ void ServerFileSync::load_record() {
 }
 
 void ServerFileSync::save_record() const {
+    std::error_code ec;
+    if (record_.empty()) {
+        fs::remove(record_file(), ec);
+        return;
+    }
     fs::path tmp = record_file();
     tmp += ".tmp";
     {
@@ -586,7 +591,6 @@ void ServerFileSync::save_record() const {
         for (const auto& [key, r] : record_)
             out << to_hex(r.sha256) << ' ' << r.size << ' ' << r.time << ' ' << r.path << '\n';
     }
-    std::error_code ec;
     fs::rename(tmp, record_file(), ec);
     if (ec) log::warn("server files: could not write {}: {}", path_utf8(record_file()), ec.message());
 }

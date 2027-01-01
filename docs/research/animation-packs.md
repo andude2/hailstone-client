@@ -593,6 +593,19 @@ speed = 1.1
   pass, overridden codes are replaced from the stack and `held_aliases` recomputed for them. The model caches drop
   and rebuild on a generation change, as the item models and dresses do at `check_item_pack`
   ([shared-asset-memory.md](shared-asset-memory.md)).
+- Built: what a file gave a model is kept after the model goes (`apply_animation_packs`). The models' shared cache
+  drops one that nobody wore in the last zone, and converting its files again (every bone, for every frame of every
+  animation) was most of a zone-in's "Dressing characters".
+  - Kept by the file and the model's code. Used while the file's size and time, its manifest's names and the
+    model's bones and rest pose are the same; dropped when the pack list or a key changes, and at a reload.
+  - The models share the kept clips' keys, so a clip in use is in memory once. No limit is set: a pack covers at
+    most a few dozen models. The zone-in logs their size (`memory animation packs: ...`).
+  - One file's animations are converted on the frame's workers (`core::parallel_for_nested`), beside the thread that
+    builds the model and holds the library's lock. A reload converts on the reader's thread alone, which can outlive
+    the workers.
+  - An animation an earlier file already gave (a model's own before its donor's) is not converted. The donor's file
+    is still opened to see which animations it holds.
+  - The log line of each file says how: `(read in N ms)`, with `M covered already`, or `(kept from before)`.
 - A manifest's animations join the model's clip map under their own names, and each slot keeps its rules beside
   it. Styled clips without a manifest join under theirs (`L01_2H`), which cannot meet an EQG track's
   (`WALK_2H_1`). `CharacterModel::clip(code, holding)` gains the spawn's situation (style, class, combat,

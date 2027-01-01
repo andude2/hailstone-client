@@ -3582,6 +3582,10 @@ TEST_CASE("native plugins: command_exists answers as a typed line would run") {
     // The game's own, a prefix too ("/wh" runs /who).
     CHECK(answer("sit") == "[Probe] command 'sit' 2");
     CHECK(answer("/wh") == "[Probe] command '/wh' 2");
+    // An added command's short form runs it, unless the game's table takes the word.
+    CHECK(answer("/probecomm") == "[Probe] command '/probecomm' 1");
+    CHECK(answer("/ech") == "[Probe] command '/ech' 1");
+    CHECK(answer("/destro") == "[Probe] command '/destro' 0"); // (whole name only)
     // None: unknown, "/" alone (a prefix of everything), a word with a space.
     CHECK(answer("/nosuchcommandhere") == "[Probe] command '/nosuchcommandhere' 0");
     CHECK(answer("/") == "[Probe] command '/' 0");

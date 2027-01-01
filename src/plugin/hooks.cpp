@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/ui_revision.h"
 #include "game/slash_commands.h"
+#include "plugin/policy.h"
 
 namespace hailstone::plugin {
 
@@ -341,6 +342,17 @@ bool Hooks::command(std::string& line, const std::function<bool(std::string_view
     // kept windows draw again (ui/lua/window_replay.h).
     core::ui_revision::bump(core::ui_revision::Source::Ui);
     return true;
+}
+
+std::string Hooks::with_whole_command(std::string_view line, bool gm, const game::EqStrings* strings) const {
+    const std::size_t start = line.find_first_not_of(' ');
+    if (start == std::string_view::npos || line[start] != '/') return std::string(line);
+    const std::size_t end = std::min(line.find(' ', start), line.size());
+    const std::string_view word = line.substr(start, end - start);
+    if (has_command(word) || game::find_slash_command(word, gm, strings)) return std::string(line);
+    const auto whole = added_command_for(word, commands());
+    if (!whole) return std::string(line);
+    return std::string(line.substr(0, start)) + *whole + std::string(line.substr(end));
 }
 
 bool Hooks::has_command(std::string_view name) const {

@@ -134,8 +134,7 @@ void Navigator::zone_loaded(const game::CollisionMesh& collision, const assets::
     if (env_.prebuild || (!cache_file_.empty() && std::filesystem::exists(cache_file_, ec))) ensure_zone();
 }
 
-void Navigator::ensure_zone() {
-    if (zone_ || !collision_) return;
+void Navigator::build_geometry() {
     // The regions' water: water surfaces join the mesh (swum on) and are marked Water.
     nav::InputGeometry::WaterTest water;
     if (regions_) water = [regions = regions_](const glm::vec3& p) { return regions->lookup(p).is_water(); };
@@ -151,6 +150,12 @@ void Navigator::ensure_zone() {
             boxes.push_back({c.lo, c.hi + glm::vec3(0.0f, 0.0f, 10.0f), nav::Area::ZoneLine});
     }
     geo_ = nav::InputGeometry::from_collision(*collision_, nav::BuildParams{}, water, std::move(boxes));
+    ladder_links_ = geo_ ? geo_->ladder_links() : std::vector<nav::LadderLink>{};
+}
+
+void Navigator::ensure_zone() {
+    if (zone_ || !collision_) return;
+    build_geometry();
     start_zone(true);
 }
 
@@ -166,6 +171,7 @@ void Navigator::start_zone(bool use_cache) {
     cfg.cache_file = cache_file_;
     const assets::ZoneRegions* regions = regions_;
     zone_ = std::make_unique<nav::ZoneNav>(geo_, cfg, [regions](const glm::vec3& p) { return classify(regions, p); });
+    if (zone_ && zone_->from_cache()) geo_.reset(); // keep only ladder_links_ once cached tiles are loaded
 }
 
 void Navigator::zone_unloaded() {
@@ -173,6 +179,7 @@ void Navigator::zone_unloaded() {
     end_follow();
     zone_.reset();
     geo_.reset();
+    ladder_links_.clear();
     collision_ = nullptr;
     regions_ = nullptr;
 }
@@ -180,8 +187,9 @@ void Navigator::zone_unloaded() {
 void Navigator::rebuild() {
     if (goal_.kind != GoalKind::None) stop("");
     if (!geo_) {
-        ensure_zone();
-        if (zone_ && zone_->from_cache()) start_zone(false);
+        if (!collision_) return;
+        build_geometry();
+        start_zone(false);
         return;
     }
     start_zone(false);
@@ -828,11 +836,11 @@ void Navigator::trace_frame(const Frame& f, const nav::SteerOutput& out) {
                             c.z - f.feet.z, wet_point(c), along.z - f.feet.z, follower_.arrive_distance(),
                             kStates[static_cast<std::size_t>(follower_.state())], follower_.stuck() ? " stuck" : "");
     }
-    line += std::format(" | steer active={:d} yaw={:.0f} pitch={} fwd={:d} vonly={:d} down={:d} jump={:d} strafe={} "
+    line += std::format(" | steer active={:d} yaw={:.0f} pitch={} fwd={:d} back={:d} vonly={:d} down={:d} jump={:d} strafe={} "
                         "over={:d}",
                         out.active, glm::degrees(out.yaw),
                         out.pitch ? std::format("{:.0f}", glm::degrees(*out.pitch)) : "-",
-                        out.forward, out.vertical_only, out.move_down, out.jump, out.strafe, out.over_point);
+                        out.forward, out.back, out.vertical_only, out.move_down, out.jump, out.strafe, out.over_point);
     log::info("{}", line);
 }
 
@@ -922,6 +930,24 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
         if (!part) return true;
         return (1.0f - *part) * glm::length(to_spot) <= want;
     };
+    auto back_out_if_near = [&](nav::SteerOutput& o) {
+        if (!maintain || !o.active || !o.forward || away >= want - reach) return;
+        const glm::vec2 move_dir(std::cos(o.yaw), std::sin(o.yaw));
+        if (away <= 0.01f) {
+            // Standing on the spawn's center: back out along the walk instead of turning away from it.
+            o.yaw = std::atan2(-move_dir.y, -move_dir.x);
+            o.forward = false;
+            o.back = true;
+            return;
+        }
+        if (glm::dot(move_dir, to_me / away) >= std::cos(glm::radians(45.0f))) {
+            // Too near, and moving out along the player's own bearing: back out to the ring still facing
+            // the spawn (MQ2MoveUtils' moveback), instead of turning away from it to walk there.
+            o.yaw = std::atan2(-to_me.y, -to_me.x);
+            o.forward = false;
+            o.back = true;
+        }
+    };
     if (glm::length(to_spot) <= kStickStraight && env_.line_of_sight && env_.line_of_sight(f.feet + eye, spot + eye) &&
         mesh_clear()) {
         if (goal_.kind != GoalKind::None) {
@@ -931,15 +957,11 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
         out.active = true;
         out.yaw = std::atan2(to_spot.y, to_spot.x);
         out.forward = glm::length(to_spot) > reach;
-        if (maintain && out.forward && away > 0.01f && glm::length(to_spot) > 0.01f &&
-            away < want - reach && glm::dot(to_spot / glm::length(to_spot), to_me / away) >= std::cos(glm::radians(45.0f))) {
-            // Too near, and the spot is out along the player's own bearing: back out to the ring still facing
-            // the spawn (MQ2MoveUtils' moveback), instead of turning away from it to walk there.
+        if (out.forward) {
+            back_out_if_near(out);
+        } else {
             out.yaw = std::atan2(-to_me.y, -to_me.x);
-            out.forward = false;
-            out.back = true;
         }
-        if (!out.forward && !out.back) out.yaw = std::atan2(-to_me.y, -to_me.x);
         return out;
     }
     // Further, or round a corner: over the mesh (straight without one, as MQ2MoveUtils walks), the path found
@@ -967,6 +989,7 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
     last_finish_.clear();
     out = walk_frame(f);
     if (goal_.kind == GoalKind::None && !last_finish_.empty()) stick_.reset(); // no path, stuck: said already
+    back_out_if_near(out);
     return out;
 }
 
@@ -1637,7 +1660,7 @@ bool Navigator::shore_ahead(const nav::PathFollower& path, const glm::vec3& feet
 }
 
 int Navigator::ladder_leg(const glm::vec3& feet, nav::LadderLink* which) const {
-    if (!geo_ || geo_->ladder_links().empty()) return 0;
+    if (ladder_links_.empty()) return 0;
     const auto& pts = follower_.points();
     const std::size_t next = follower_.next();
     if (next == 0 || next >= pts.size()) return 0;
@@ -1648,7 +1671,7 @@ int Navigator::ladder_leg(const glm::vec3& feet, nav::LadderLink* which) const {
         return glm::length(glm::vec2(a - b)) <= nav::kLadderSnap + 0.1f && std::abs(a.z - b.z) <= 4.5f;
     };
     auto flat = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(glm::vec2(a - b)); };
-    for (const nav::LadderLink& l : geo_->ladder_links()) {
+    for (const nav::LadderLink& l : ladder_links_) {
         // The leg from one end to the other; or, with a path found on the way (from where the walk stood), the
         // other end next and the walk still near the ladder.
         int leg = 0;

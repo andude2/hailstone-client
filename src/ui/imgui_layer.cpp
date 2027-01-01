@@ -459,7 +459,7 @@ struct ImGuiLayer::RemoteState {
         if (enabled && frame && external_texture_resolver) {
             for (const RemoteDrawList& dl : frame->lists) {
                 for (const RemoteDrawCmd& sc : dl.cmds) {
-                    if (decode_remote_spell_sheet_tex_id(sc.tex_id) <= 0) continue;
+                    if (!is_remote_external_tex_id(sc.tex_id)) continue;
                     if (resolved_external_textures.contains(sc.tex_id)) continue;
                     if (void* tex = external_texture_resolver(sc.tex_id))
                         resolved_external_textures.emplace(sc.tex_id, tex);
@@ -498,7 +498,7 @@ struct ImGuiLayer::RemoteState {
         std::vector<Op> ops;
         ops.reserve(uploads.size());
         for (const auto& u : uploads) {
-            if ((u.id & kRemoteSpellSheetTexBase) != 0u) continue;
+            if (is_remote_external_tex_id(u.id)) continue;
             if (u.destroy) {
                 if (auto it = textures.find(u.id); it != textures.end()) {
                     retire(it->second);

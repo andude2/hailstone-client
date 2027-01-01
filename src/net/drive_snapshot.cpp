@@ -190,9 +190,37 @@ std::string read_string(ByteReader& r) {
 
 } // namespace
 
+std::optional<std::uint32_t> spawn_key_of(const AppPacket& p, Op op) {
+    switch (op) {
+    case Op::ClientUpdate:
+        if (auto u = decode_spawn_position_update(p)) return u->spawn_id;
+        return std::nullopt;
+    case Op::NPCMoveUpdate:
+        if (auto u = decode_npc_move_update(p)) return u->spawn_id;
+        return std::nullopt;
+    case Op::HPUpdate:
+        if (auto h = decode_hp_update(p)) return static_cast<std::uint16_t>(h->spawn_id);
+        return std::nullopt;
+    case Op::SpawnAppearance:
+        if (auto a = decode_spawn_appearance(p)) return a->spawn_id;
+        return std::nullopt;
+    case Op::Buff:
+        if (auto b = decode_buff(p)) return b->entity_id;
+        return std::nullopt;
+    case Op::Death:
+        if (auto d = decode_death(p)) return d->spawn_id;
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
+}
+
 std::vector<AppPacket> compact_journal_packets(std::vector<AppPacket> packets) {
     std::unordered_map<std::uint64_t, std::size_t> latest;
     latest.reserve(packets.size() / 4 + 1);
+    // Latest DeleteSpawn index per spawn id: per-spawn updates and buff packets before it belong to a gone spawn and
+    // can be pruned while keeping DeleteSpawn itself (the spawn may have arrived in a ZoneSpawns batch).
+    std::unordered_map<std::uint32_t, std::size_t> latest_despawn;
     // BuffCreate / TargetBuffs / PetBuffWindow carry either a full list (all_buffs == true) or a delta for specific
     // slots (all_buffs == false). Track the latest full list per (opcode, entity_id), and collapse single-slot deltas
     // after it per (opcode, entity_id, slot) so incremental updates never wipe out earlier buffs.
@@ -207,6 +235,10 @@ std::vector<AppPacket> compact_journal_packets(std::vector<AppPacket> packets) {
     };
     for (std::size_t i = 0; i < packets.size(); ++i) {
         const Op op = from_wire(packets[i].opcode);
+        if (op == Op::DeleteSpawn) {
+            if (auto id = decode_delete_spawn(packets[i])) latest_despawn[*id] = i;
+            continue;
+        }
         if (is_buff_icons_op(op)) {
             if (auto bi = decode_buff_icons(packets[i])) {
                 if (bi->all_buffs) latest_full_buff[buff_entity_key(packets[i].opcode, bi->entity_id)] = i;
@@ -218,12 +250,17 @@ std::vector<AppPacket> compact_journal_packets(std::vector<AppPacket> packets) {
         if (journal_policy(op) != JournalPolicy::Latest) continue;
         if (auto key = journal_key(packets[i], op)) latest[*key] = i;
     }
+    const auto despawned_after = [&latest_despawn](std::uint32_t spawn_id, std::size_t index) {
+        auto it = latest_despawn.find(spawn_id);
+        return it != latest_despawn.end() && index < it->second;
+    };
     std::vector<AppPacket> kept;
     kept.reserve(latest.size() + 64);
     for (std::size_t i = 0; i < packets.size(); ++i) {
         const Op op = from_wire(packets[i].opcode);
         if (is_buff_icons_op(op)) {
             if (auto bi = decode_buff_icons(packets[i])) {
+                if (despawned_after(bi->entity_id, i)) continue;
                 const auto ek = buff_entity_key(packets[i].opcode, bi->entity_id);
                 if (auto it = latest_full_buff.find(ek); it != latest_full_buff.end() && i < it->second) continue;
                 if (!bi->all_buffs && bi->entries.size() == 1) {
@@ -237,6 +274,7 @@ std::vector<AppPacket> compact_journal_packets(std::vector<AppPacket> packets) {
         const JournalPolicy policy = journal_policy(op);
         if (policy == JournalPolicy::Drop || drop_transient_item_packet(packets[i], op)) continue;
         if (policy == JournalPolicy::Latest) {
+            if (auto sid = spawn_key_of(packets[i], op); sid && despawned_after(*sid, i)) continue;
             if (auto key = journal_key(packets[i], op); key && latest[*key] != i) continue;
         }
         kept.push_back(std::move(packets[i]));

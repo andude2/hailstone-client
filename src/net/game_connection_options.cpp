@@ -81,9 +81,9 @@ bool GameConnection::option_command(std::string_view h, const std::string& args)
     if (h == "Cmd_trackplayers") {
         // Cmd_trackplayers @0x4e5410: on / off / group (13148), 13140..13143; the window refiltered either way.
         std::optional<int> v;
-        if (game::same_no_case(args, word(strings_, 12947))) v = 1;
-        else if (game::same_no_case(args, word(strings_, 12946))) v = 0;
-        else if (game::same_no_case(args, word(strings_, 13148))) v = 2;
+        if (game::same_no_case(args, word(files_->strings, 12947))) v = 1;
+        else if (game::same_no_case(args, word(files_->strings, 12946))) v = 0;
+        else if (game::same_no_case(args, word(files_->strings, 13148))) v = 2;
         if (v) {
             client_options_.set(O::TrackPlayers, *v);
             system(*v == 1 ? 13140 : *v == 0 ? 13141 : 13142);
@@ -106,7 +106,7 @@ bool GameConnection::option_command(std::string_view h, const std::string& args)
         // Rangers only (13155); nothing without the character (no local PcClient).
         if (!profile_) return true;
         if (rules_class() != 4) return system(game::kStrRangersOnly), true;
-        auto eqstr = [this](std::uint32_t id) { return word(strings_, id); };
+        auto eqstr = [this](std::uint32_t id) { return word(files_->strings, id); };
         if (h == "Cmd_trackfilter") {
             // Cmd_trackfilter @0x4f4cd0: one con colour's bit toggled (not saved), "You will (NOT) see %1 NPCs when
             // tracking." (13163 / 13164); an unknown colour 13162. The window is refiltered either way.
@@ -115,7 +115,7 @@ bool GameConnection::option_command(std::string_view h, const std::string& args)
                 bool was = (mask & c->bit) != 0;
                 mask = was ? mask & ~c->bit : mask | c->bit;
                 client_options_.set(O::TrackFilterType, static_cast<int>(mask));
-                system(was ? 13163 : 13164, {word(strings_, c->name)});
+                system(was ? 13163 : 13164, {word(files_->strings, c->name)});
             } else {
                 system(13162);
             }
@@ -154,8 +154,8 @@ void GameConnection::track_toggle_command(game::ClientOption id, const std::stri
     // window refiltered either way.
     const bool pets = id == game::ClientOption::TrackPets;
     std::optional<int> v;
-    if (game::same_no_case(args, word(strings_, 12947))) v = 1;
-    else if (game::same_no_case(args, word(strings_, 12946))) v = 0;
+    if (game::same_no_case(args, word(files_->strings, 12947))) v = 1;
+    else if (game::same_no_case(args, word(files_->strings, 12946))) v = 0;
     if (v) {
         client_options_.set(id, *v);
         system(pets ? (*v ? 4108 : 4109) : (*v ? 4112 : 4113));
@@ -199,7 +199,7 @@ void GameConnection::log_command(const std::string& args) {
     // Cmd_log @0x4fc230: the name back to "eqlog", then on / off / toggle; starting takes the second word as the
     // name. The file is <name>_<character>_<server>.txt in the character's folder (the original's .\Logs\); Log is
     // saved (TRUE / FALSE). Colour 0x111.
-    auto c = game::log_command(args, word(strings_, 12946), word(strings_, 12947),
+    auto c = game::log_command(args, word(files_->strings, 12946), word(files_->strings, 12947),
                                client_options_.on(game::ClientOption::Log));
     const std::filesystem::path was = chat_log_path_;
     client_options_.set(game::ClientOption::Log, c.on ? 1 : 0);

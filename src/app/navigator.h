@@ -328,6 +328,7 @@ private:
     // A point (a path corner, a spawn's feet) in the water: water over it (the bottom) or just under it (the surface).
     bool wet_point(const glm::vec3& p) const;
     void ensure_zone(); // the mesh is being read or built
+    void build_geometry();
     void retire_server_path();
 
     Env env_;
@@ -402,6 +403,7 @@ private:
     const game::CollisionMesh* collision_ = nullptr;
     std::unique_ptr<nav::ZoneNav> zone_;
     std::shared_ptr<const nav::InputGeometry> geo_;
+    std::vector<nav::LadderLink> ladder_links_;
     const assets::ZoneRegions* regions_ = nullptr;
     std::filesystem::path cache_file_;
 };

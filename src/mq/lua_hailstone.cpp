@@ -184,7 +184,7 @@ void push_item(lua_State* L, const net::Item& it, const net::GameConnection* c =
     set_int(L, "size", it.size); // 0 tiny .. 4 giant
     set_bool(L, "no_drop", it.no_drop == 0);
     set_bool(L, "no_rent", it.no_rent == 0);
-    set_bool(L, "lore", !it.lore.empty() && it.lore[0] == '*');
+    set_bool(L, "lore", it.is_lore() || (!it.lore.empty() && it.lore[0] == '*'));
     set_bool(L, "attuneable", it.attuneable != 0);
     set_bool(L, "tradeskills", it.tradeskills != 0);
     set_int(L, "value", it.value);
@@ -193,12 +193,12 @@ void push_item(lua_State* L, const net::Item& it, const net::GameConnection* c =
     set_int(L, "aug_type", it.aug_type);
     lua_createtable(L, 6, 0);
     for (std::size_t i = 0; i < it.aug_sockets.size(); ++i) {
+        const std::uint32_t socket_type = it.item_class == 0 ? it.aug_sockets[i].type : 0;
         lua_createtable(L, 0, 3);
-        set_int(L, "type", it.aug_sockets[i].type);
+        set_int(L, "type", socket_type);
         // The socket type's database name (dbstr kind 16, "24 HP"), as the item display's socket rows write it.
-        set_str(L, "type_name",
-                c ? c->strings().db_string(static_cast<std::uint32_t>(it.aug_sockets[i].type), 16) : std::string());
-        set_bool(L, "visible", it.aug_sockets[i].visible != 0);
+        set_str(L, "type_name", c && socket_type ? c->strings().db_string(socket_type, 16) : std::string());
+        set_bool(L, "visible", it.item_class == 0 && it.aug_sockets[i].visible != 0);
         lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
     }
     lua_setfield(L, -2, "aug_slots");
@@ -1629,8 +1629,14 @@ int l_item(lua_State* L) {
                                           static_cast<std::int16_t>(luaL_optinteger(L, 2, -1)));
     }
     const net::GameConnection* c = readable(Script::of(L));
-    const net::Item* it = c ? c->inventory().at(slot) : nullptr;
-    if (it && slot.aug >= 0) it = it->content(static_cast<std::uint32_t>(slot.aug));
+    const net::Item* top = c ? c->inventory().at(net::ItemSlot{slot.type, slot.slot, -1, -1, 0, 0}) : nullptr;
+    const net::Item* it =
+        slot.sub < 0 ? top : (top && (top->is_bag() || slot.aug < 0) ? c->inventory().at(slot) : nullptr);
+    if (it && slot.aug >= 0) {
+        it = it->item_class == 0 && static_cast<std::size_t>(slot.aug) < it->aug_sockets.size()
+                 ? it->content(static_cast<std::uint32_t>(slot.aug))
+                 : nullptr;
+    }
     if (!it) return 0;
     push_item(L, *it, c);
     return 1;

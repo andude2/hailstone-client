@@ -110,7 +110,7 @@ void GameConnection::process_cursor_queue() {
         cue.spell = 0x8a;
         sound_cues_.push_back(cue);
         std::vector<std::string> args{game::coin_amounts_text(split.platinum, split.gold, split.silver, split.copper)};
-        chat(ChatEvent::Kind::System, strings_.format(0x2f27, args), 0, 285); // the Money Splits filter
+        chat(ChatEvent::Kind::System, files_->strings.format(0x2f27, args), 0, 285); // the Money Splits filter
         split = {};
     }
     if (inventory_.at(cursor_slot())) return;
@@ -138,7 +138,7 @@ void GameConnection::process_cursor_queue() {
 
 void GameConnection::handle_item(Op op, const AppPacket& p) {
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     switch (op) {
     case Op::EvolveItem: {
@@ -712,7 +712,7 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
     Item* held = inventory_.at(cursor);
     Item* there = inventory_.at(slot);
     auto say = [&](std::uint32_t id, std::vector<std::string> args) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     if (!held) {
         // Pick up (step 4).
@@ -765,7 +765,7 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
         // A worn slot and an Attuneable item whose NoDrop flag is clear: ConfirmationDialog type 0x7a with eqstr
         // 5912 "Are you sure you wish to Attune your %1 to your character?"; nothing moves until the answer.
         if (held->attuneable && held->attuned == 0) {
-            ask(Confirmation{kConfirmAttune, strings_.format(5912, std::vector<std::string>{held->name}),
+            ask(Confirmation{kConfirmAttune, files_->strings.format(5912, std::vector<std::string>{held->name}),
                              cursor_selection(slot), slot});
             return;
         }
@@ -989,8 +989,8 @@ void GameConnection::destroy_held(bool always_ask) {
         Confirmation c;
         c.id = kConfirmDestroy;
         c.value = cursor_selection(c.slot);
-        c.text = r.eqstr == game::kStrDestroyMoney ? strings_.format(r.eqstr, std::vector<std::string>{})
-                                                   : strings_.format(r.eqstr, std::vector<std::string>{held->name});
+        c.text = r.eqstr == game::kStrDestroyMoney ? files_->strings.format(r.eqstr, std::vector<std::string>{})
+                                                   : files_->strings.format(r.eqstr, std::vector<std::string>{held->name});
         c.timeout_ms = game::kDestroyConfirmMs;
         ask(std::move(c));
         return;
@@ -1185,7 +1185,7 @@ bool GameConnection::move_into_bag(const ItemSlot& to, bool force_bag) {
     const Item* bag = inventory_.at(to);
     if (!held || !bag || !bag->is_bag()) return false;
     auto say = [&](std::uint32_t id, std::vector<std::string> args) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     if (bag->placeable_flags() != 0 || (held->is_bag() && held->placeable_flags() != 0)) {
         say(5311, {bag->placeable ? bag->name : held->name});
@@ -1306,7 +1306,7 @@ void GameConnection::apply_server_move(const MoveItem& m) {
         // the cursor (a merge, a swap) is not known.
         mark_cursor_origin(m.from.type == kInvLimbo ? CursorOrigin::Server : CursorOrigin::Unknown);
     }
-    if (!ok) chat(ChatEvent::Kind::System, strings_.format(game::kEqstrMoveItemFailed, std::vector<std::string>{}));
+    if (!ok) chat(ChatEvent::Kind::System, files_->strings.format(game::kEqstrMoveItemFailed, std::vector<std::string>{}));
     if (from.location == kInvPossessions && is_worn(m.from)) refresh_worn_slot(m.from.slot);
     if (to.location == kInvPossessions && game::global_index_valid(to) && is_worn(m.to)) refresh_worn_slot(m.to.slot);
 }
@@ -1629,7 +1629,7 @@ void GameConnection::loot_all() {
         return;
     Confirmation c;
     c.id = kConfirmLootAll;
-    c.text = strings_.format(game::kStrLootAllConfirm, std::vector<std::string>{});
+    c.text = files_->strings.format(game::kStrLootAllConfirm, std::vector<std::string>{});
     c.timeout_ms = game::kLootConfirmMs;
     ask(std::move(c));
 }

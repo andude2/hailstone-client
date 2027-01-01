@@ -181,8 +181,8 @@ MockConfig MockConfig::standard() {
 // ---------------------------------------------------------------- the server
 
 MockEqServer::MockEqServer(MockConfig cfg)
-    : login(SoeEndpoint::default_params()),
-      world(SoeEndpoint::default_params()),
+    : login(SoeEndpoint::default_params(), 2, cfg.login_port),
+      world(SoeEndpoint::default_params(), 2, cfg.world_port),
       zone(cfg.zone_params),
       ucs(SoeEndpoint::default_params(), 1),
       config(std::move(cfg)) {
@@ -223,16 +223,17 @@ void MockEqServer::poll() {
     while (auto p = login.take()) on_login_packet(*p);
     world.poll();
     while (auto p = world.take()) {
-        world_log.push_back(*p);
+        if (config.keep_logs) world_log.push_back(*p);
         on_world_packet(*p);
     }
     zone.poll();
     while (auto p = zone.take()) {
-        zone_log.push_back(*p);
+        if (config.keep_logs) zone_log.push_back(*p);
         on_zone_packet(*p);
     }
     ucs.poll();
-    while (auto p = ucs.take()) ucs_log.push_back(*p);
+    while (auto p = ucs.take())
+        if (config.keep_logs) ucs_log.push_back(*p);
 }
 
 // ---------------------------------------------------------------- login server
@@ -281,7 +282,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
         login_token_mode = token_mode;
         const bool ok = valid && (token_mode
             ? user.empty() && password.empty() && !config.login_token.empty() && token == config.login_token
-            : token.empty() && user == config.account && password == config.password);
+            : token.empty() && (config.any_login || (user == config.account && password == config.password)));
         if (!config.reply_to_login) break;
         // EQEmu's PlayerLoginReply, 58 bytes, encrypted into an 80-byte body.
         ByteWriter r;
@@ -450,7 +451,7 @@ void MockEqServer::on_world_packet(const AppPacket& p) {
     case Op::SendLoginInfo: {
         auto info = decode_login_info(p);
         if (!info) break;
-        login_infos.push_back(*info);
+        if (config.keep_logs) login_infos.push_back(*info);
         // CheckAuth(account id, key): a mismatch gets the connection dropped.
         if (info->account_id != std::to_string(config.account_id) || info->session_key != config.session_key) {
             world.send_disconnect();
@@ -528,6 +529,7 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     switch (from_wire(p.opcode)) {
     case Op::ZoneEntry: {
         ++zone_entries;
+        client_ready = false;
         auto req = decode_zone_entry_request(p);
         const MockCharacter* c = req ? character(req->name) : nullptr;
         if (!c) {
@@ -555,6 +557,7 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
         break;
     }
     case Op::ClientReady: {
+        client_ready = true;
         // CompleteConnect finishes with an HP update.
         if (const MockCharacter* c = character(zone_char_))
             zone.send_reliable(encode(HpUpdate{static_cast<std::int16_t>(config.own_spawn_id), c->hp,
@@ -563,7 +566,8 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     }
     case Op::ClientUpdate: {
         if (auto u = decode_client_position_update(p)) {
-            client_updates.push_back(*u);
+            if (config.keep_logs) client_updates.push_back(*u);
+            last_client_update = *u;
             if (echo_client_updates_as) {
                 SpawnPositionUpdate s;
                 s.spawn_id = *echo_client_updates_as;

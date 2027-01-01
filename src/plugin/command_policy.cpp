@@ -235,6 +235,26 @@ bool known_extended_command(std::string_view name) {
     return entry != c.entries.end() && entry->second.origin == CommandOrigin::Extended;
 }
 
+std::optional<std::string> added_command_for(std::string_view word, std::span<const std::string> registered) {
+    // Whole names GameConnection::send_command answers that are in no table.
+    static constexpr std::string_view kUnlisted[] = {"/emoteworldpacket", "/gmfind", "/petitionqueue", "/zonesafe"};
+    const std::string typed = normalized_name(word);
+    if (typed.size() < 2 || typed.front() != '/') return std::nullopt;
+    const auto& c = catalog();
+    if (c.entries.contains(typed) || c.aliases.contains(typed) ||
+        std::find(std::begin(kUnlisted), std::end(kUnlisted), typed) != std::end(kUnlisted) || in_list(registered, typed))
+        return std::nullopt;
+    std::string_view best;
+    const auto consider = [&](std::string_view name) {
+        if (name.starts_with("/debug_") || name == "/destroy" || name == "/destroycursor") return;
+        if (name.starts_with(typed) && (best.empty() || name < best)) best = name;
+    };
+    for (const auto& entry : kExtended) consider(entry.name);
+    for (const auto& name : registered) consider(name);
+    if (best.empty()) return std::nullopt;
+    return std::string(best);
+}
+
 bool known_command_group(std::string_view name) {
     return name == kNonRof2 || name == kMovement || name == kHelpers || name == kAddons;
 }

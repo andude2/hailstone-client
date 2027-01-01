@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/byte_io.h"
+#include "core/loop_wake.h"
 #include "core/log.h"
 #include "net/reliable_channel.h"
 #include "net/session_codec.h"
@@ -169,11 +170,13 @@ public:
 
     void disconnect() override {
         bool join = false;
+        bool close_after_join = false;
         {
             std::lock_guard lock(mutex_);
             if (state_ == SessionState::Connecting) {
                 state_ = SessionState::Disconnected;
-                socket_.close();
+                if (opt_.event_driven) close_after_join = true;
+                else socket_.close();
                 join = true;
             } else if (state_ == SessionState::Connected) {
                 state_ = SessionState::Disconnecting;
@@ -181,6 +184,10 @@ public:
             }
         }
         if (join) stop_thread();
+        if (close_after_join) {
+            std::lock_guard lock(mutex_);
+            socket_.close();
+        }
     }
 
 private:
@@ -225,18 +232,49 @@ private:
     Clock::time_point now_() const { return opt_.clock ? opt_.clock() : Clock::now(); }
 
     // UdpManagerThread: service the session every service_interval until it closes.
+    // In event_driven mode, wait on the UDP socket up to service_interval so incoming datagrams wake at once.
     void service_loop() {
         platform::CrashStack crash_stack;
         std::unique_lock lock(mutex_);
         while (!stop_ && state_ != SessionState::Disconnected) {
             service();
-            wake_.wait_for(lock, opt_.service_interval, [this] { return stop_.load(); });
+            if (stop_ || state_ == SessionState::Disconnected) break;
+            if (opt_.event_driven && socket_.is_open()) {
+                lock.unlock();
+                socket_.wait_readable(opt_.service_interval);
+                lock.lock();
+            } else {
+                wake_.wait_for(lock, opt_.service_interval, [this] { return stop_.load(); });
+            }
         }
     }
 
     void stop_thread() {
         if (!thread_.joinable()) return;
         stop_ = true;
+        if (opt_.event_driven) {
+            std::optional<platform::Endpoint> self;
+            {
+                std::lock_guard lock(mutex_);
+                if (socket_.is_open()) self = socket_.local_endpoint();
+            }
+            if (self) {
+                // Send a 1-byte loopback datagram to unblock wait_readable immediately instead of waiting out
+                // service_interval; service_loop() checks stop_ before processing anything.
+                platform::Endpoint target = *self;
+                if (target.family == platform::Endpoint::Family::V4) {
+                    const bool any_v4 = target.address[0] == 0 && target.address[1] == 0 && target.address[2] == 0 &&
+                                        target.address[3] == 0;
+                    if (any_v4) target = platform::Endpoint::v4(127, 0, 0, 1, target.port);
+                }
+                platform::UdpSocket kicker;
+                std::string ignored;
+                if (kicker.open(target.family, ignored)) {
+                    const std::byte ping{0};
+                    kicker.send_to(target, std::span<const std::byte>(&ping, 1));
+                }
+            }
+        }
         wake_.notify_all();
         thread_.join();
     }
@@ -809,8 +847,10 @@ private:
             return fail(std::format("too much received data waiting to be read ({} packets, {} bytes)",
                                     received_.size() + 1, received_bytes_ + size));
         }
+        const bool was_empty = received_.empty();
         received_bytes_ += size;
         received_.push_back(std::move(app));
+        if (was_empty && opt_.wake) opt_.wake->notify();
     }
 
     Bytes make_stat_request(Clock::time_point now) {

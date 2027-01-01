@@ -59,7 +59,6 @@ Graphical viewer / controller (same-window /crew or standalone hailstone --drive
 | Host loop, options, crew supervisor | `src/app/headless_app.cpp`, `src/app/headless_app.h` |
 | Drive protocol and headless server | `src/app/drive_observe.cpp`, `src/app/drive_observe.h` |
 | Drive client and mirror session | `src/app/drive_client.cpp`, `src/app/drive_client.h` |
-| Earlier D3 control lease (dormant; see 4.6) | `src/app/drive_control.cpp`, `src/app/drive_control.h` |
 | GUI swap/park/release, resnapshot | `src/app/client_app.cpp`, `src/app/client_app_internal.h`, `src/app/client_app_box.cpp` |
 | Parked teleport and motion correction | `src/app/parked_teleport.h` |
 | Sky clock sync across crew swaps/resnapshots | `src/app/sky_clock_sync.h` |
@@ -395,12 +394,11 @@ views, renderers) already reads a `GameConnection`. Building the viewer as an or
 `DriveMirrorSession` lets every existing window and renderer work unchanged, while `relay_drive_action` /
 `relay_control_action` and `drive_forward_allowed` route user intent back to the headless.
 
-**What happened to the earlier D3 lease.** `src/app/drive_control.*` (`DriveRelay` / `DriveControlClient`) and
-`tests/drive_control_test.cpp` implement the freeze/lend-and-snapshot design and remain built and tested, while
-`docs/research/drive-headless.md` still describes that plan as the control design. The shipped GUI `/crew`
+**What happened to the earlier D3 lease.** The earlier freeze/lend-and-snapshot prototype (`src/app/drive_control.*`,
+`tests/drive_control_test.cpp`, and `ClientApp::control_client_`) has been removed; the shipped GUI `/crew`
 **Control**, `BoxLauncher`, standalone `--drive-file`, and `--drive-control` all use `DriveObserveServer` (control
-mode) and `DriveClient` — the always-authority model above. `ClientApp::control_client_` is never assigned; the
-lease is dormant (section 6).
+mode) and `DriveClient` — the always-authority model above. `docs/research/drive-headless.md` still records the
+earlier lease design as history.
 
 ### 4.7 State moves as a snapshot of state, not of history
 
@@ -641,8 +639,6 @@ The branch prefers pure functions and mock-server integration over live tests:
   trip, viewer that closes before snapshot does not wedge later viewers, pipe concurrency, texture band math,
   spell-sheet id encoding, input coalescing, and that a viewer never answers a zoning request.
 - `tests/drive_client_test.cpp` (1): production `DriveClient` + mirror `GameConnection` follows the observe server.
-- `tests/drive_control_test.cpp` (6): the dormant D3 lease (session lend/take-back, large snapshots, extended
-  targets, inventory clicks, dropped pipe).
 - `tests/local_pipe_test.cpp` (3), `tests/mock_drive_pipe_test.cpp` (2), `tests/mock_drive_spike_test.cpp` (1):
   D0 transport proofs, including gameplay through a two-process pipe.
 - `tests/actors_test.cpp` (13, including 2 `Crew actors` tests): binary codecs, bounded decode rejection, and
@@ -724,14 +720,11 @@ private file; companion `.lock` held while the headless lives.
 3. **Live acceptance**: the todo's live checklist (full crew launch, heal/zone/camp, `/crew` on a display, aura
    check, pipe stress, long soak).
 4. **Documentation and code-comment debt**:
-   - `docs/research/drive-headless.md` still presents the frozen D3 lease as the control design.
-   - `src/app/drive_control.*` (`DriveRelay` / `DriveControlClient`) is dormant alongside `ClientApp::control_client_`.
-   - `docs/headless.md` still points at `drive_control.*` and carries D3 lent-session/UCS-transfer paragraphs next
-     to the always-headless Control section, still says standalone `hailstone --drive-file F` is read-only (it
-     honours `control=1`/`interactive=1`), and still says login-screen launches spawn `--crew` whereas they now
-     run via `BoxLauncher`.
-   - `src/app/headless_app.h` still has header comments claiming Ability Book accessors are unwired and
-     `--drive-control` freezes/lends via `DriveRelay`.
+   - `docs/research/drive-headless.md` still presents the removed D3 lease as the control design.
+   - `docs/headless.md` still says standalone `hailstone --drive-file F` is read-only (it honours
+     `control=1`/`interactive=1`), and still says login-screen launches spawn `--crew` whereas they now run via
+     `BoxLauncher`.
+   - `src/app/headless_app.h` still has header comments claiming Ability Book accessors are unwired.
    - `src/platform/local_pipe.h` still says `"Windows only for now"` (the loopback TCP backend is cross-platform).
    - `src/app/headless_main.cpp` usage omits `--drive-control`, `--box-child`, and `--port` even though
      `parse_headless_args` accepts them.

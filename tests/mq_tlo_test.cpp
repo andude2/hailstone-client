@@ -1201,6 +1201,24 @@ TEST_CASE("TLO: Me's endurance, AA points, auto fire, cast and gem timers, disci
     // Past int: no gem, not the one it wraps to (gem 1), nor INT_MIN - 1.
     CHECK(f.p("${Me.GemTimer[4294967297]}") == "NULL");
     CHECK(f.p("${Me.GemTimer[2147483648]}") == "NULL");
+    // Cast.Ready (MQ2Cast): the gem above is mid-recast, so neither its
+    // name nor its number is ready; an unknown name is not ready either.
+    CHECK(f.p("${Cast.Ready[Minor Healing]} ${Cast.Ready[1]} ${Cast.Ready[Missing Spell]}") ==
+          "FALSE FALSE FALSE");
+    sp.gems[0].ready = 0;
+    CHECK(f.p("${Cast.Ready[Minor Healing]} ${Cast.Ready[1]}") == "TRUE TRUE");
+    f.ctx.ability = [](mq::AbilityKind kind, std::string_view name) -> std::optional<mq::AbilityState> {
+        if (kind == mq::AbilityKind::Skill && name == "Mend") return mq::AbilityState{"Mend", true, 0, 6000, 35};
+        if (kind == mq::AbilityKind::Discipline && name == "Disciple's Aura")
+            return mq::AbilityState{"Disciple's Aura", false, 3000, 6000, 0};
+        if (kind == mq::AbilityKind::AltAbility && name == "Test AA")
+            return mq::AbilityState{"Test AA", true, 0, 6000, 200};
+        if (kind == mq::AbilityKind::AltAbility && name == "Tired AA")
+            return mq::AbilityState{"Tired AA", false, 3000, 6000, 200};
+        return std::nullopt;
+    };
+    CHECK(f.p("${Cast.Ready[Test AA]} ${Cast.Ready[Tired AA]} ${Cast.Ready[Test AA|gem]}") ==
+          "TRUE FALSE FALSE");
     // The active discipline: the last buff slot's.
     CHECK(f.p("${Me.ActiveDisc}") == "NULL");
     CHECK(f.p("${Bool[${Me.ActiveDisc.ID}]}") == "FALSE");
@@ -1296,6 +1314,71 @@ TEST_CASE("TLO: FindItemBank and FindItemBankCount search the bank and the share
     CHECK(f.p("${FindItemBank[=Bone Chips]} ${FindItemBank[=Bone Chips].ItemSlot}") == "Bone Chips 3");
     CHECK(f.p("${FindItemBank[skin]} ${FindItemBank[13074].ID}") == "Zombie Skin 13074");
     CHECK(f.p("${Bool[${FindItemBank[=Bone Chips of the Ages]}]} ${FindItemBank[]}") == "FALSE NULL");
+}
+
+// MQ's FindItem and its count walk ItemContainer with no depth limit, so an augment is found wherever its item is.
+TEST_CASE("TLO: FindItem and FindItemBank find augments in worn, bagged and banked items") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& inv = A::inventory(*f.world.conn);
+    auto make = [](std::uint32_t id, const char* name) {
+        net::Item it;
+        it.id = id;
+        it.name = name;
+        return it;
+    };
+    net::Item emblem = make(6201, "Test Emblem");
+    emblem.effects[net::kEffectClick].effect = 200; // Minor Healing
+    emblem.effects[net::kEffectClick].type = 4;
+    net::Item charm = make(6200, "Test Charm");
+    charm.aug_sockets[1] = {7, 1, 0};
+    charm.contents.push_back({1, emblem});
+    net::Item bag = make(17005, "Large Sack");
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+
+    // In the charm slot: one level down.
+    const net::ItemSlot worn = net::ItemSlot::possessions(net::kSlotCharm);
+    REQUIRE(inv.put(worn, charm));
+    CHECK(f.p("${FindItem[=Test Emblem]} ${FindItem[6201].ID} ${FindItemCount[=Test Emblem]}") == "Test Emblem 6201 1");
+    CHECK(f.p("${Me.ItemReady[=Test Emblem]}") == "TRUE");
+    REQUIRE(inv.take(worn).has_value());
+    CHECK(f.p("${FindItem[=Test Emblem]} ${FindItemCount[=Test Emblem]}") == "NULL 0");
+
+    // The charm in a bag: two levels down. The place is the charm's; the item is the augment.
+    const std::int16_t pack5 = net::kSlotGeneral1 + 4;
+    REQUIRE(inv.put(net::ItemSlot::possessions(pack5), bag));
+    REQUIRE(inv.put(net::ItemSlot::possessions(pack5, 2), charm));
+    CHECK(f.p("${FindItem[=Test Emblem]} ${FindItem[emblem].Name} ${FindItem[6201].ID}") == "Test Emblem Test Emblem 6201");
+    CHECK(f.p("${FindItem[=Test Emblem].ItemSlot} ${FindItem[=Test Emblem].ItemSlot2}") == "27 2");
+    CHECK(f.p("${FindItemCount[=Test Emblem]} ${FindItemCount[6201]} ${FindItemCount[=Test Charm]}") == "1 1 1");
+    // In headless, net::item_click_source resolves a clickable augment on the charm itself too.
+    CHECK(f.p("${Me.ItemReady[=Test Emblem]} ${Me.ItemReady[6201]} ${Me.ItemReady[=Test Charm]}") == "TRUE TRUE TRUE");
+    CHECK(f.p("${FindItemBank[=Test Emblem]} ${FindItemBankCount[=Test Emblem]}") == "NULL 0");
+
+    // The same in the bank and the shared bank, each in a bag.
+    for (const std::int16_t type : {net::kInvBank, net::kInvSharedBank}) {
+        REQUIRE(inv.put(net::ItemSlot{type, 1, -1, -1, 0, 0}, bag));
+        REQUIRE(inv.put(net::ItemSlot{type, 1, 3, -1, 0, 0}, charm));
+    }
+    CHECK(f.p("${FindItemBank[=Test Emblem]} ${FindItemBank[6201].ID} ${FindItemBank[emblem].ItemSlot2}") == "Test Emblem 6201 3");
+    CHECK(f.p("${FindItemBankCount[=Test Emblem]} ${FindItemBankCount[6201]}") == "2 2");
+    CHECK(f.p("${FindItemCount[=Test Emblem]}") == "1"); // the bank's are not carried
+}
+
+TEST_CASE("TLO: FindItem looks at the cursor first, as MQ's") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& inv = A::inventory(*f.world.conn);
+    net::Item held;
+    held.id = 5002;
+    held.name = "Greater Healing Potion";
+    held.stack_count = 3;
+    CHECK(f.p("${FindItem[healing potion].ID}") == "5001"); // the fixture's, in General1
+    REQUIRE(inv.put(net::ItemSlot::possessions(net::kSlotCursor), held));
+    CHECK(f.p("${FindItem[healing potion].ID} ${FindItem[healing potion].ItemSlot}") == "5002 33");
+    CHECK(f.p("${FindItem[=Healing Potion].ID}") == "5001");
+    CHECK(f.p("${FindItemCount[healing potion]}") == "10"); // 7 carried + 3 held, the cursor counted once
 }
 
 TEST_CASE("TLO: Item.Spell is the first of the click, scroll, proc, focus and worn effects (MQ's order)") {

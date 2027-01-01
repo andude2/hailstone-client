@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "core/log.h"
 #include "core/pack_seal.h"
 #include "core/path_utf8.h"
+#include "core/worker_pool.h"
 
 namespace hailstone::assets {
 namespace {
@@ -181,6 +183,15 @@ std::array<float, 4> sample(const Channel& c, float t) {
     return out;
 }
 
+// The model's rest pose: the "" clip's first frame.
+std::vector<BonePose> rest_frame(const CharacterModel& model) {
+    std::vector<BonePose> rest(model.bone_names.size());
+    if (const auto it = model.clips.find(""); it != model.clips.end())
+        for (std::size_t b = 0; b < rest.size() && b < it->second.tracks.size(); ++b)
+            if (!it->second.tracks[b].empty()) rest[b] = it->second.tracks[b].front();
+    return rest;
+}
+
 } // namespace
 
 bool pack_clip_code_name(std::string_view name) {
@@ -197,7 +208,8 @@ bool pack_clip_code_name(std::string_view name) {
 }
 
 PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& model,
-                          const std::function<bool(std::string_view)>& wanted, std::string_view file_code) {
+                          const std::function<bool(std::string_view)>& wanted, std::string_view file_code,
+                          const std::function<bool(std::string_view)>& covered, bool use_workers) {
     PackClips out;
     auto refuse = [&](std::string why) {
         out.clips.clear();
@@ -254,23 +266,33 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
         const cgltf_node* p = data->nodes[n].parent;
         return p ? static_cast<int>(p - data->nodes) : -1;
     };
-    auto world_of = [&](const std::vector<glm::mat4>& local) {
-        std::vector<glm::mat4> world(nodes);
-        std::vector<char> done(nodes, 0);
-        std::function<const glm::mat4&(std::size_t)> get = [&](std::size_t n) -> const glm::mat4& {
-            if (!done[n]) {
-                const int p = parent_of(n);
-                world[n] = p >= 0 ? get(static_cast<std::size_t>(p)) * local[n] : local[n];
-                done[n] = 1;
+    // Parents before children, once for the file: a pose is composed for every frame of every clip.
+    std::vector<std::size_t> node_order;
+    node_order.reserve(nodes);
+    {
+        std::vector<char> placed(nodes, 0);
+        std::vector<std::size_t> up;
+        for (std::size_t n = 0; n < nodes; ++n) {
+            for (int p = static_cast<int>(n); p >= 0 && !placed[static_cast<std::size_t>(p)];
+                 p = parent_of(static_cast<std::size_t>(p))) {
+                placed[static_cast<std::size_t>(p)] = 1;
+                up.push_back(static_cast<std::size_t>(p));
             }
-            return world[n];
-        };
-        for (std::size_t n = 0; n < nodes; ++n) get(n);
-        return world;
+            node_order.insert(node_order.end(), up.rbegin(), up.rend());
+            up.clear();
+        }
+    }
+    auto world_of = [&](const std::vector<glm::mat4>& local, std::vector<glm::mat4>& world) {
+        world.resize(nodes);
+        for (const std::size_t n : node_order) {
+            const int p = parent_of(n);
+            world[n] = p >= 0 ? world[static_cast<std::size_t>(p)] * local[n] : local[n];
+        }
     };
     std::vector<glm::mat4> rest_local(nodes);
     for (std::size_t n = 0; n < nodes; ++n) rest_local[n] = trs(rest_pose[n].t, rest_pose[n].r, rest_pose[n].s);
-    std::vector<glm::mat4> file_rest = world_of(rest_local);
+    std::vector<glm::mat4> file_rest;
+    world_of(rest_local, file_rest);
     if (data->skins_count > 0 && data->skins[0].inverse_bind_matrices) {
         const cgltf_skin& skin = data->skins[0];
         for (cgltf_size j = 0; j < skin.joints_count; ++j) {
@@ -283,11 +305,7 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
     for (const auto& m : file_rest)
         if (!finite(m)) return refuse("the file's rest pose is not finite");
 
-    // The model's rest pose: the "" clip's first frame.
-    std::vector<BonePose> eq_rest(bones);
-    if (const auto it = model.clips.find(""); it != model.clips.end())
-        for (std::size_t b = 0; b < bones && b < it->second.tracks.size(); ++b)
-            if (!it->second.tracks[b].empty()) eq_rest[b] = it->second.tracks[b].front();
+    const std::vector<BonePose> eq_rest = rest_frame(model);
     std::vector<glm::mat4> eq_rest_model;
     model.compose(eq_rest, eq_rest_model);
     eq_rest_model.resize(bones, glm::mat4(1.0f));
@@ -318,11 +336,20 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
         }
     }
 
-    std::set<std::string> unknown_joints;
     // A clip the manifest does not name (an alternative left out of its picks, say): skipped, and listed in one
     // debug line (--verbose), not a line each in the normal log.
     std::vector<std::string> unnamed;
-    bool logged_scale = false;
+    // One animation to convert, and what came of it: each is converted by itself, on any thread, and laid into `out`
+    // in the file's order afterwards.
+    struct Conversion {
+        const cgltf_animation* animation = nullptr;
+        std::string name;
+        AnimationClip clip;
+        std::string skipped; // why there is no clip; empty: there is one
+        std::vector<std::string> unknown_joints;
+        bool scaled = false; // it has a scale channel
+    };
+    std::vector<Conversion> conversions;
     for (cgltf_size a = 0; a < data->animations_count; ++a) {
         const cgltf_animation& anim = data->animations[a];
         std::string name = anim.name ? anim.name : "";
@@ -331,6 +358,17 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
             unnamed.push_back(std::move(name));
             continue;
         }
+        if (covered && covered(name)) {
+            out.covered.push_back(std::move(name));
+            continue;
+        }
+        Conversion& c = conversions.emplace_back();
+        c.animation = &anim;
+        c.name = std::move(name);
+    }
+    // Reads the file, the model and what was worked out above; writes `to` alone.
+    auto convert = [&](Conversion& to) {
+        const cgltf_animation& anim = *to.animation;
         // Each node's rotation and translation channels.
         std::vector<Channel> rot(nodes), tra(nodes);
         std::vector<char> has_rot(nodes, 0), has_tra(nodes, 0);
@@ -340,7 +378,7 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
             if (!ch.target_node || !ch.sampler) continue;
             const std::size_t n = static_cast<std::size_t>(ch.target_node - data->nodes);
             if (bone_of[n] < 0) {
-                if (ch.target_node->name) unknown_joints.insert(ch.target_node->name);
+                if (ch.target_node->name) to.unknown_joints.emplace_back(ch.target_node->name);
                 continue;
             }
             if (ch.target_path == cgltf_animation_path_type_rotation) {
@@ -349,14 +387,13 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
             } else if (ch.target_path == cgltf_animation_path_type_translation) {
                 bad = !read_channel(*ch.sampler, 3, tra[n]);
                 has_tra[n] = 1;
-            } else if (ch.target_path == cgltf_animation_path_type_scale && !logged_scale) {
-                out.log.push_back("scale channels are ignored: a pack moves bones, it does not resize them");
-                logged_scale = true;
+            } else if (ch.target_path == cgltf_animation_path_type_scale) {
+                to.scaled = true;
             }
         }
         if (bad) {
-            out.log.push_back("animation \"" + name + "\" skipped: a channel is unreadable or not finite");
-            continue;
+            to.skipped = "a channel is unreadable or not finite";
+            return;
         }
         // The grid: the smallest key interval in whole ms (at least 1); one key everywhere is a 100 ms pose.
         float end = 0.0f, step = std::numeric_limits<float>::max();
@@ -376,7 +413,7 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
             clip.frame_count = static_cast<std::uint32_t>(std::lround(end * 1000.0f / static_cast<float>(clip.frame_ms))) + 1;
         }
         std::vector<std::vector<BonePose>> keys(bones, std::vector<BonePose>(clip.frame_count));
-        std::vector<glm::mat4> local(nodes);
+        std::vector<glm::mat4> local(nodes), world;
         std::vector<glm::mat4> full(bones);
         std::vector<glm::quat> model_rot(bones);
         for (std::uint32_t f = 0; f < clip.frame_count && !bad; ++f) {
@@ -393,7 +430,7 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
                 }
                 local[n] = trs(p.t, p.r, p.s);
             }
-            const std::vector<glm::mat4> world = world_of(local);
+            world_of(local, world);
             for (const std::uint32_t b : model.order) {
                 const int parent = model.parents[b];
                 const int n = node_of[b];
@@ -418,12 +455,32 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
             }
         }
         if (bad) {
-            out.log.push_back("animation \"" + name + "\" skipped: its poses are not finite");
-            continue;
+            to.skipped = "its poses are not finite";
+            return;
         }
         clip.tracks.reserve(bones);
         for (auto& k : keys) clip.tracks.emplace_back(BoneFrames(std::move(k)));
-        out.clips[name] = std::move(clip);
+        // Compacted here, as the model's own compaction would do it: the models then share these tracks as they are,
+        // and a clip kept for the next zone does not hold a second, longer copy of a still bone.
+        CharacterModel alone;
+        alone.clips.emplace(to.name, std::move(clip));
+        alone.compact_animations();
+        to.clip = std::move(alone.clips.begin()->second);
+    };
+    auto convert_range = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) convert(conversions[i]);
+    };
+    // One at a time to a worker: a clip takes about a millisecond, and a frame may be waiting for the same workers.
+    if (use_workers) core::parallel_for_nested(conversions.size(), 1, convert_range);
+    else convert_range(0, conversions.size());
+    std::set<std::string> unknown_joints;
+    bool logged_scale = false;
+    for (Conversion& c : conversions) {
+        unknown_joints.insert(c.unknown_joints.begin(), c.unknown_joints.end());
+        if (c.scaled && !std::exchange(logged_scale, true))
+            out.log.push_back("scale channels are ignored: a pack moves bones, it does not resize them");
+        if (!c.skipped.empty()) out.log.push_back("animation \"" + c.name + "\" skipped: " + c.skipped);
+        else out.clips[c.name] = std::move(c.clip);
     }
     if (!unnamed.empty()) {
         std::string line = std::to_string(unnamed.size()) +
@@ -729,11 +786,88 @@ std::optional<std::vector<std::byte>> read_pack_model_file(const std::filesystem
     if (!open) *why = "sealed, and it " + *why;
     return open;
 }
+
+// What tells a file from the one read before under its name.
+struct FileStamp {
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type written{};
+    bool operator==(const FileStamp&) const = default;
+};
+std::optional<FileStamp> file_stamp(const std::filesystem::path& file) {
+    std::error_code size_error, time_error;
+    FileStamp stamp{std::filesystem::file_size(file, size_error), std::filesystem::last_write_time(file, time_error)};
+    if (size_error || time_error) return std::nullopt;
+    return stamp;
+}
+
+// All that read_pack_clips takes from a model: two models of one code can differ (a zone's own archive).
+struct ReadSkeleton {
+    std::vector<std::string> bone_names;
+    std::vector<std::int32_t> parents;
+    std::vector<std::uint32_t> order;
+    std::vector<BonePose> rest;
+
+    explicit ReadSkeleton(const CharacterModel& model)
+        : bone_names(model.bone_names), parents(model.parents), order(model.order), rest(rest_frame(model)) {}
+    bool operator==(const ReadSkeleton& o) const {
+        return bone_names == o.bone_names && parents == o.parents && order == o.order &&
+               std::equal(rest.begin(), rest.end(), o.rest.begin(), o.rest.end(),
+                          [](const BonePose& a, const BonePose& b) {
+                              return a.rotation == b.rotation && a.translation == b.translation && a.scale == b.scale;
+                          });
+    }
+};
+
+// The clips the packs' files gave the models built so far (apply_animation_packs), by the file and the model's code.
+// Converting a file takes a few hundred milliseconds of processor time, and a model goes at the second zone change
+// after it was last worn (SharedCharacterCache::next_zone), so without this most of a crowd's files were converted
+// again on the way back.
+struct KeptFile {
+    FileStamp stamp;
+    std::set<std::string, std::less<>> named; // the manifest's names it was read with
+    ReadSkeleton skeleton;
+    std::shared_ptr<const PackClips> read;
+    std::size_t bytes = 0; // its tracks' keys
+};
+using KeptFiles = std::map<std::pair<std::filesystem::path, std::string>, KeptFile>;
+std::mutex g_kept_mutex;
+KeptFiles g_kept;
+std::uint64_t g_kept_generation = 0; // moves on with each drop: a read begun before it is not kept
+
+void drop_kept_clips() {
+    KeptFiles old; // freed once the mutex is let go
+    std::lock_guard lock(g_kept_mutex);
+    old.swap(g_kept);
+    ++g_kept_generation;
+}
+
+std::size_t track_bytes(const PackClips& read) {
+    AnimationTrack::StorageSet seen;
+    std::size_t bytes = 0;
+    for (const auto& [name, clip] : read.clips)
+        for (const auto& track : clip.tracks) bytes += track.storage_bytes(seen);
+    return bytes;
+}
 } // namespace
 
+KeptPackClips kept_pack_clips() {
+    KeptPackClips out;
+    std::lock_guard lock(g_kept_mutex);
+    for (const auto& [key, kept] : g_kept) {
+        ++out.files;
+        out.clips += kept.read->clips.size();
+        out.bytes += kept.bytes;
+    }
+    return out;
+}
+
 void set_animation_packs(std::vector<std::filesystem::path> folders) {
-    std::lock_guard lock(g_packs_mutex);
-    g_packs = std::move(folders);
+    {
+        std::lock_guard lock(g_packs_mutex);
+        if (g_packs == folders) return;
+        g_packs = std::move(folders);
+    }
+    drop_kept_clips();
 }
 
 std::vector<std::filesystem::path> animation_packs() {
@@ -752,8 +886,12 @@ std::filesystem::path folder_key(const std::filesystem::path& folder) {
 
 void set_animation_pack_keys(std::vector<std::pair<std::filesystem::path, PackKey>> keys) {
     for (auto& [folder, key] : keys) folder = folder_key(folder);
-    std::lock_guard lock(g_packs_mutex);
-    g_pack_keys = std::move(keys);
+    {
+        std::lock_guard lock(g_packs_mutex);
+        if (g_pack_keys == keys) return;
+        g_pack_keys = std::move(keys);
+    }
+    drop_kept_clips();
 }
 
 std::optional<PackKey> animation_pack_key(const std::filesystem::path& folder) {
@@ -783,7 +921,51 @@ std::optional<bool> debug_anipack_switch(std::string_view args, bool now) {
     return std::nullopt;
 }
 
-std::size_t apply_animation_packs(CharacterModel& model) {
+namespace {
+// The clips `glb` (pack_model_file's, for the model `file`) gives `model`: those kept from the last time, unless
+// `reread`, else read, converted and kept. Null with *why when the file cannot be read. *how: for the log.
+std::shared_ptr<const PackClips> pack_clips_for(const CharacterModel& model, const std::filesystem::path& pack,
+                                                const std::filesystem::path& glb, const std::string& file,
+                                                const std::set<std::string, std::less<>>& named,
+                                                const std::function<bool(std::string_view)>& covered, bool reread,
+                                                std::string* why, std::string* how) {
+    const auto start = std::chrono::steady_clock::now();
+    // Before the bytes are read: a file replaced meanwhile then no longer matches, and is read again.
+    const std::optional<FileStamp> stamp = file_stamp(glb);
+    ReadSkeleton skeleton(model);
+    const std::pair key(glb, model.code);
+    std::uint64_t generation = 0;
+    {
+        std::lock_guard lock(g_kept_mutex);
+        generation = g_kept_generation;
+        if (const auto it = g_kept.find(key); !reread && stamp && it != g_kept.end()) {
+            const KeptFile& kept = it->second;
+            // One left out as covered then, and wanted now: the file is read again.
+            if (kept.stamp == *stamp && kept.named == named && kept.skeleton == skeleton &&
+                std::all_of(kept.read->covered.begin(), kept.read->covered.end(), covered)) {
+                *how = "kept from before";
+                return kept.read;
+            }
+        }
+    }
+    const auto bytes = read_pack_model_file(pack, glb, file, why);
+    if (!bytes) return nullptr;
+    const auto read = std::make_shared<const PackClips>(read_pack_clips(
+        *bytes, model, [&](std::string_view n) { return named.contains(n); }, file, covered, !reread));
+    const std::size_t held = track_bytes(*read);
+    if (stamp) {
+        std::lock_guard lock(g_kept_mutex);
+        if (generation == g_kept_generation)
+            g_kept.insert_or_assign(key, KeptFile{*stamp, named, std::move(skeleton), read, held});
+    }
+    const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
+    *how = "read in " + std::to_string(std::lround(took.count())) + " ms";
+    if (!read->covered.empty()) *how += ", " + std::to_string(read->covered.size()) + " covered already";
+    return read;
+}
+
+// apply_animation_packs; `reread`: from the disk whatever was kept, and on this thread alone.
+std::size_t apply_packs(CharacterModel& model, bool reread) {
     const std::vector<std::filesystem::path> packs = animation_packs();
     if (packs.empty()) return 0;
     std::set<std::string, std::less<>> done; // clip codes a pack has already given
@@ -810,14 +992,23 @@ std::size_t apply_animation_packs(CharacterModel& model) {
                 for (const auto& n : set.combo)
                     if (!n.starts_with(kPackGamePrefix)) named.insert(n);
             }
-            std::string why;
-            const auto bytes = read_pack_model_file(pack, glb, file, &why);
-            if (!bytes) {
+            auto direct_code = [](std::string_view name) {
+                return pack_clip_code_name(name) && name.find('_') == std::string_view::npos;
+            };
+            // Whether the loops below would leave the file's animation `name` alone: an earlier file's (a model's own
+            // before its donor's) is in its place. A donor's file made with the same clips gives nothing at all.
+            auto covered = [&](std::string_view name) {
+                const bool by_name = named.contains(name) && !model.clips.contains(name);
+                const bool by_code = direct_code(name) && !done.contains(name);
+                return !by_name && !by_code;
+            };
+            std::string why, how;
+            const auto clips = pack_clips_for(model, pack, glb, file, named, covered, reread, &why, &how);
+            if (!clips) {
                 log::warn("animation pack {}: {}", path_utf8(glb), why);
                 continue;
             }
-            PackClips read =
-                read_pack_clips(*bytes, model, [&](std::string_view n) { return named.contains(n); }, file);
+            const PackClips& read = *clips;
             if (read.other_skeleton) continue; // a classic model meeting a Luclin file: not this model's, said nowhere
             for (const auto& line : manifest.log) log::info("animation pack {}: {}", path_utf8(pack / (file + ".ini")), line);
             for (const auto& line : read.log) log::info("animation pack {} for {}: {}", path_utf8(glb), model.code, line);
@@ -840,9 +1031,6 @@ std::size_t apply_animation_packs(CharacterModel& model) {
                 done.insert(slot);
                 ++given;
             }
-            auto direct_code = [](std::string_view name) {
-                return pack_clip_code_name(name) && name.find('_') == std::string_view::npos;
-            };
             for (const auto& [name, clip] : read.clips) {
                 if (!named.contains(name)) continue;
                 const auto [it, added] = model.clips.try_emplace(name, clip);
@@ -885,7 +1073,7 @@ std::size_t apply_animation_packs(CharacterModel& model) {
                 if (direct_code(name)) give(name, clip, name);
             for (const auto& [take, clip, settings_name] : takes)
                 if (!read.clips.contains(take) && !manifest.slots.contains(take)) give(take, *clip, settings_name);
-            log::info("animation pack {}: {} clips for {}", path_utf8(glb), given, model.code);
+            log::info("animation pack {}: {} clips for {} ({})", path_utf8(glb), given, model.code, how);
         }
     }
     // A game clip a pack gives settings: a copy of what `game:<code>` plays (its tracks shared, not copied), under
@@ -912,6 +1100,9 @@ std::size_t apply_animation_packs(CharacterModel& model) {
     }
     return done.size();
 }
+} // namespace
+
+std::size_t apply_animation_packs(CharacterModel& model) { return apply_packs(model, false); }
 
 std::vector<std::string> pack_animation_names(std::span<const std::byte> glb) {
     std::vector<std::string> out;
@@ -1037,7 +1228,7 @@ std::size_t reapply_animation_packs(CharacterModel& model) {
     model.pack_rules.clear();
     model.pack_sets.clear();
     model.pack_originals.clear();
-    return apply_animation_packs(model);
+    return apply_packs(model, true);
 }
 
 void merge_pack_reload(CharacterModel& target, CharacterModel&& fresh) {
@@ -1100,6 +1291,7 @@ bool start_animation_pack_reload() {
         for (const auto& n : g_noted)
             if (auto m = n.model.lock()) models.emplace_back(std::move(m), n.mutex.lock());
     }
+    drop_kept_clips(); // the models not built now are read again too when they next are
     g_reload = core::file_writer().read([models = std::move(models)] {
         const auto packs = animation_packs();
         std::vector<ReloadedModel> out;

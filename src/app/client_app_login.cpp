@@ -1413,6 +1413,7 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     // A saved server's client files come at the first zone-in, into its assets/ (net/server_files.h).
     if (!server_profile_.id.empty()) {
         copts.server_files_dir = profile_dir(server_profile_.id, login_view_.servers_dir);
+        copts.check_server_files = server_profile_.check_server_files;
         // A server file the asset folder already has, byte for byte, is read from there instead of downloaded.
         copts.server_files_asset_folder = [this](std::string_view name) { return game_.find_below_overlay(name); };
         // The asset folder's hashes, shared by every server (one that differs from a server's is not hashed again).
@@ -1659,7 +1660,7 @@ void ClientApp::update_connection() {
     if (!connection_frontend(*conn_, pending_ui_pack_,
         [this](const std::string& skin) { use_ui_pack(skin, std::exchange(ui_reload_pending_, false)); },
         [this](net::GameConnection::QuitRequest request) {
-            if (drive_mode_ && (control_client_ || drive_client_)) {
+            if (drive_mode_ && drive_client_) {
                 release_drive_lease();
                 quit_ = true;
                 return;
@@ -1673,7 +1674,7 @@ void ClientApp::update_connection() {
             quit_ = true;
         },
         [this] {
-            if (drive_mode_ && (control_client_ || drive_client_)) {
+            if (drive_mode_ && drive_client_) {
                 release_drive_lease();
                 quit_ = true;
                 return;

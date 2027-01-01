@@ -189,7 +189,7 @@ struct Automation::Impl {
         if (net::GameConnection* c = conn()) {
             c->send_command(line);
         } else {
-            std::string l = line;
+            std::string l = hooks.with_whole_command(line, false, nullptr);
             hooks.command(l);
         }
     }

@@ -554,7 +554,7 @@ TEST_CASE("remote imgui: texture band sizing never truncates to zero on narrow g
     CHECK(ui::remote_texture_band_rows(4096, 4096) == 256);
 }
 
-TEST_CASE("remote imgui: spell icon sheet tex_ids encode, decode and survive frame wire round-trip") {
+TEST_CASE("remote imgui: spell, item and gem icon sheet tex_ids encode, decode and survive frame wire round-trip") {
     CHECK(ui::encode_remote_spell_sheet_tex_id(0) == 0u);
     CHECK(ui::encode_remote_spell_sheet_tex_id(-1) == 0u);
     CHECK(ui::encode_remote_spell_sheet_tex_id(8) == 0u);
@@ -563,6 +563,26 @@ TEST_CASE("remote imgui: spell icon sheet tex_ids encode, decode and survive fra
     CHECK(ui::decode_remote_spell_sheet_tex_id(7u) == 0);
     CHECK(ui::decode_remote_spell_sheet_tex_id(ui::kRemoteSpellSheetTexBase) == 0);
     CHECK(ui::decode_remote_spell_sheet_tex_id(ui::kRemoteSpellSheetTexBase | 8u) == 0);
+
+    CHECK(ui::encode_remote_item_sheet_tex_id(0) == 0u);
+    CHECK(ui::encode_remote_item_sheet_tex_id(-1) == 0u);
+    CHECK(ui::encode_remote_item_sheet_tex_id(static_cast<int>(ui::kRemoteItemSheetMax) + 1) == 0u);
+    CHECK(ui::decode_remote_item_sheet_tex_id(ui::kRemoteItemSheetTexBase) == 0);
+    CHECK(ui::decode_remote_item_sheet_tex_id(ui::encode_remote_spell_sheet_tex_id(1)) == 0);
+    CHECK(ui::decode_remote_item_sheet_tex_id(ui::encode_remote_gem_sheet_tex_id(1)) == 0);
+
+    CHECK(ui::encode_remote_gem_sheet_tex_id(0) == 0u);
+    CHECK(ui::encode_remote_gem_sheet_tex_id(-1) == 0u);
+    CHECK(ui::encode_remote_gem_sheet_tex_id(static_cast<int>(ui::kRemoteGemSheetMax) + 1) == 0u);
+    CHECK(ui::decode_remote_gem_sheet_tex_id(ui::kRemoteGemSheetTexBase) == 0);
+    CHECK(ui::decode_remote_gem_sheet_tex_id(ui::encode_remote_spell_sheet_tex_id(1)) == 0);
+    CHECK(ui::decode_remote_gem_sheet_tex_id(ui::encode_remote_item_sheet_tex_id(1)) == 0);
+
+    CHECK_FALSE(ui::is_remote_external_tex_id(0u));
+    CHECK_FALSE(ui::is_remote_external_tex_id(123u));
+    CHECK(ui::is_remote_external_tex_id(ui::encode_remote_spell_sheet_tex_id(1)));
+    CHECK(ui::is_remote_external_tex_id(ui::encode_remote_item_sheet_tex_id(1)));
+    CHECK(ui::is_remote_external_tex_id(ui::encode_remote_gem_sheet_tex_id(1)));
 
     ui::RemoteImGuiFrame frame;
     frame.display_w = 1280.0f;
@@ -576,19 +596,38 @@ TEST_CASE("remote imgui: spell icon sheet tex_ids encode, decode and survive fra
         const std::uint32_t encoded = ui::encode_remote_spell_sheet_tex_id(sheet);
         CHECK((encoded & ui::kRemoteSpellSheetTexBase) != 0u);
         CHECK(ui::decode_remote_spell_sheet_tex_id(encoded) == sheet);
+        CHECK(ui::decode_remote_item_sheet_tex_id(encoded) == 0);
+        CHECK(ui::decode_remote_gem_sheet_tex_id(encoded) == 0);
         dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, encoded, 0u, 0u, 3u});
     }
+    const std::uint32_t item_1 = ui::encode_remote_item_sheet_tex_id(1);
+    const std::uint32_t item_42 = ui::encode_remote_item_sheet_tex_id(42);
+    const std::uint32_t item_max = ui::encode_remote_item_sheet_tex_id(static_cast<int>(ui::kRemoteItemSheetMax));
+    const std::uint32_t gem_1 = ui::encode_remote_gem_sheet_tex_id(1);
+    const std::uint32_t gem_3 = ui::encode_remote_gem_sheet_tex_id(3);
+    dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, item_1, 0u, 0u, 3u});
+    dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, item_42, 0u, 0u, 3u});
+    dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, item_max, 0u, 0u, 3u});
+    dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, gem_1, 0u, 0u, 3u});
+    dl.cmds.push_back({0.0f, 0.0f, 100.0f, 100.0f, gem_3, 0u, 0u, 3u});
     frame.lists.push_back(std::move(dl));
 
     const auto wire = app::encode_drive_imgui_frame(frame);
     const auto decoded = app::decode_drive_imgui_frame(wire);
     REQUIRE(decoded);
     REQUIRE(decoded->lists.size() == 1u);
-    REQUIRE(decoded->lists[0].cmds.size() == ui::kRemoteSpellSheetMax);
+    REQUIRE(decoded->lists[0].cmds.size() == ui::kRemoteSpellSheetMax + 5u);
     for (std::size_t i = 0; i < ui::kRemoteSpellSheetMax; ++i) {
         const int expected = static_cast<int>(i) + 1;
         CHECK(ui::decode_remote_spell_sheet_tex_id(decoded->lists[0].cmds[i].tex_id) == expected);
     }
+    const std::size_t base = ui::kRemoteSpellSheetMax;
+    CHECK(ui::decode_remote_item_sheet_tex_id(decoded->lists[0].cmds[base + 0].tex_id) == 1);
+    CHECK(ui::decode_remote_item_sheet_tex_id(decoded->lists[0].cmds[base + 1].tex_id) == 42);
+    CHECK(ui::decode_remote_item_sheet_tex_id(decoded->lists[0].cmds[base + 2].tex_id) ==
+          static_cast<int>(ui::kRemoteItemSheetMax));
+    CHECK(ui::decode_remote_gem_sheet_tex_id(decoded->lists[0].cmds[base + 3].tex_id) == 1);
+    CHECK(ui::decode_remote_gem_sheet_tex_id(decoded->lists[0].cmds[base + 4].tex_id) == 3);
 }
 
 TEST_CASE("drive observe: coalesced remote imgui input preserves edges and latest mouse_down_mask") {

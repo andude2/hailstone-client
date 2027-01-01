@@ -2027,6 +2027,22 @@ TEST_CASE("Lua socials: a dry run lists the commands and waits without sending a
     CHECK(d.ok);
     REQUIRE(d.lines.size() == 1);
     CHECK(d.lines[0] == "/cast 1    (blocked: needs 'actions')");
+    d = h.scripts->dry_run_button(press("mq.cmd('/stowc 5')"));
+    REQUIRE(d.lines.size() == 1);
+    CHECK(d.lines[0] == "/stowc 5    (blocked: needs 'actions')");
+    // Hook-registered commands report their own required capability, by short form too.
+    const auto hook_owner = h.hooks.new_owner("test");
+    h.hooks.add_command(hook_owner, "/zzdrymove", [](std::string_view) {}, plugin::kCapMove);
+    d = h.scripts->dry_run_button(press("mq.cmd('/zzdrym')"));
+    REQUIRE(d.lines.size() == 1);
+    CHECK(d.lines[0] == "/zzdrym    (blocked: needs 'move')");
+    h.hooks.remove(hook_owner);
+    // A shortened /noparse keeps its ${...}, as when it runs.
+    allow_buttons(h, plugin::ButtonMode::Press, plugin::kCapAll, 0);
+    d = h.scripts->dry_run_button(press("mq.cmd('/nopar /echo ${Me.Level}') mq.cmd('/ech ${Me.Level}')"));
+    REQUIRE(d.lines.size() == 2);
+    CHECK(d.lines[0] == "/nopar /echo ${Me.Level}");
+    CHECK(d.lines[1] == "/ech 50");
     d = h.scripts->dry_run_button(press("error('boom')"));
     CHECK_FALSE(d.ok);
     CHECK(d.error.find("boom") != std::string::npos);

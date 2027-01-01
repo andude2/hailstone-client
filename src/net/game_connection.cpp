@@ -146,7 +146,7 @@ GameConnection::GameConnection(const GameDir& game, ConnectionOptions options) :
     if (options_.plugins) ext_chain_.add(options_.plugins);
     load_chat_filters();
     load_client_options();
-    reload_game_files();
+    use_game_files(options_.files ? options_.files : GameFiles::load(game_));
 }
 
 namespace {
@@ -174,38 +174,55 @@ void GameConnection::set_own_hp_items(std::int64_t cur, std::int64_t max) {
     if (pstatus_.max_hp > 0) set_own_spawn_hp();
 }
 
-void GameConnection::reload_game_files() {
-    strings_.load(game_);
-    tables_.reset();
-    // Load skill caps before inventory clicks can need them.
-    if (game_.exists("Resources/SkillCaps.txt")) (void)tables();
-    auto table = std::make_shared<game::SpellTable>();
-    if (!table->load(game_)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
-    invalidate_character();
-    if (spell_table_ != file_spell_table_) {
-        file_spell_table_ = std::make_shared<game::SpellTable>(*table);
-        table->copy_definitions_from(*spell_table_);
-        spell_table_ = std::move(table);
-    } else {
-        spell_table_ = file_spell_table_ = std::move(table);
-    }
-    if (spell_id_limit_ > game::kRof2StockMaxSpellId && !spell_data_ready())
-        log::warn("Reloaded spells_us.txt does not support the current zone's spell ID limit {}", spell_id_limit_);
-    // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
+std::shared_ptr<const GameFiles> GameFiles::load(const GameDir& game) {
+    auto f = std::make_shared<GameFiles>();
+    f->strings.load(game);
+    auto spells = std::make_shared<game::SpellTable>();
+    if (!spells->load(game)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
+    f->spells = std::move(spells);
+    // SkillCaps and BaseData: the training, the character's rules. (A connection loaded them on first use; they are
+    // made here with the rest, as the connection did whenever SkillCaps.txt was there.)
+    auto tables = std::make_shared<game::mechanics::GameTables>();
+    if (!tables->load(game) && game.exists("Resources/SkillCaps.txt"))
+        log::warn("training: SkillCaps / BaseData not found in the game directory");
+    f->tables = std::move(tables);
     auto text = [&](std::string_view file) {
-        auto bytes = game_.read(file);
+        auto bytes = game.read(file);
         return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string();
     };
-    npc_tint_count_ = game::ColorTable::parse(text("Resources/npct.ini")).values.size();
+    // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
+    f->npc_tint_count = game::ColorTable::parse(text("Resources/npct.ini")).values.size();
     std::string racedata = text("racedata.txt");
     if (racedata.empty()) log::warn("racedata.txt not found; spawn heights use the defaults");
-    world_.height_tables =
+    f->heights =
         std::make_shared<const game::HeightTables>(game::parse_height_tables(racedata, text("Resources/moddat.ini")));
-    character_property_sets_ = game::CharacterPropertySets::parse(text("Resources/CharacterPropertySets.txt"));
+    f->property_sets = game::CharacterPropertySets::parse(text("Resources/CharacterPropertySets.txt"));
     // CDisplay's UseLuclinElementals (game/world_state.h luclin_elementals), read once as the display starts.
     IniFile ini;
-    if (auto path = game_.find("eqclient.ini")) ini.load(*path);
-    world_.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
+    if (auto path = game.find("eqclient.ini")) ini.load(*path);
+    f->luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
+    return f;
+}
+
+void GameConnection::reload_game_files() {
+    use_game_files(GameFiles::load(game_));
+    if (spell_id_limit_ > game::kRof2StockMaxSpellId && !spell_data_ready())
+        log::warn("Reloaded spells_us.txt does not support the current zone's spell ID limit {}", spell_id_limit_);
+}
+
+void GameConnection::use_game_files(std::shared_ptr<const GameFiles> files) {
+    files_ = std::move(files);
+    invalidate_character();
+    if (spell_table_ != file_spell_table_) {
+        auto table = std::make_shared<game::SpellTable>(*files_->spells);
+        table->copy_definitions_from(*spell_table_);
+        file_spell_table_ = files_->spells;
+        spell_table_ = std::move(table);
+    } else {
+        spell_table_ = file_spell_table_ = files_->spells;
+    }
+    world_.height_tables = files_->heights;
+    world_.luclin_elementals = files_->luclin_elementals;
 }
 
 GameConnection::~GameConnection() {
@@ -1200,7 +1217,12 @@ void GameConnection::update() {
             // knows the client once it has OP_ZoneEntry, and keeps it connecting while the files come.
             const bool access_only = options_.server_files_dir.empty();
             const auto& files_dir = access_only ? options_.server_access_dir : options_.server_files_dir;
-            if (!files_dir.empty() && !server_files_) {
+            if (!options_.check_server_files) {
+                if (!server_rules_ || server_rules_->provisional) {
+                    log::info("server files: skipped (check_server_files=0)");
+                    update_server_rules();
+                }
+            } else if (!files_dir.empty() && !server_files_) {
                 server_files_ = std::make_unique<ServerFileSync>(
                     files_dir, [this](AppPacket p) { send_zone(std::move(p)); }, options_.server_files_limits,
                     access_only ? ServerFileSync::Scope::ConfigOnly : ServerFileSync::Scope::All);
@@ -1628,7 +1650,7 @@ bool GameConnection::handle_world_admission(const AppPacket& p) {
         if (p.data.empty()) {
             const bool level = p.opcode == kOpEntryLevelTooHigh;
             const std::uint32_t id = level ? 5122 : 5981;
-            reject_zone_admission(strings_.has(id) ? strings_.format(id, std::vector<std::string>{})
+            reject_zone_admission(files_->strings.has(id) ? files_->strings.format(id, std::vector<std::string>{})
                                   : level        ? std::string("Your character's level is too high to enter the world.")
                                                  : std::string("That character is inaccessible."));
         }
@@ -1636,7 +1658,7 @@ bool GameConnection::handle_world_admission(const AppPacket& p) {
     case kOpEntryRaceUnavailable:
         if (auto remaining = decode_selected_zone_unavailable(p)) {
             if (*remaining == 0)
-                reject_zone_admission(strings_.has(5118) ? strings_.format(5118, std::vector<std::string>{})
+                reject_zone_admission(files_->strings.has(5118) ? files_->strings.format(5118, std::vector<std::string>{})
                                                          : std::string("That character's race needs an expansion."));
             else if (state_ == ConnectionState::EnteringWorld) status_ = "Waiting for the selected zone";
         }
@@ -1884,7 +1906,7 @@ void GameConnection::handle_world(const AppPacket& p) {
                 std::uint32_t id = r == 2 ? 1591 : r == 3 ? 5502 : r == 4 ? 6862 : r == 5 ? 6863 : r == -1 ? 1576 : 1581;
                 Confirmation c;
                 c.id = kConfirmNameResult;
-                c.text = strings_.format(id, std::vector<std::string>{});
+                c.text = files_->strings.format(id, std::vector<std::string>{});
                 c.timeout_ms = 45000;
                 c.ok_only = true;
                 ask(std::move(c));
@@ -2437,7 +2459,7 @@ bool GameConnection::handle_movement_packet(const AppPacket& p) {
     case kOpPlayerControlRestored:
         if (active && world_.player() && !pstatus_.dead) {
             set_server_control_frozen(false);
-            if (strings_.has(1394)) system(1394, {}, 4);
+            if (files_->strings.has(1394)) system(1394, {}, 4);
             else chat(ChatEvent::Kind::System, "You have control of yourself again.", 0, 4);
         }
         return true;
@@ -3464,9 +3486,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
             // HandleWorldMessage @0x4c5747 (8 bytes: spawn ID, set ID) -> 0x59fb20 -> 0x8cfd90: the spawn's property
             // list is cleared, then filled with the set's members; an unknown set leaves it empty.
             // Hailstone: without the file (not a RoF2 install) the set ID is kept as the single property instead.
-            const auto members = character_property_sets_.find(update->set_id);
+            const auto members = files_->property_sets.find(update->set_id);
             if (!members.empty()) spawn.properties.assign(members.begin(), members.end());
-            else if (character_property_sets_.empty()) spawn.properties = {update->set_id};
+            else if (files_->property_sets.empty()) spawn.properties = {update->set_id};
             else spawn.properties.clear();
             // As for a spawn record, body_type is the list's first entry (0 for an empty list).
             spawn.body_type = spawn.properties.empty() ? 0 : spawn.properties.front();
@@ -3898,7 +3920,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // CTaskManager_HandleSharedTaskInvite @0x4803b0: the invitation id kept (+0x19c64c AddPlayerID), eqstr 8934
         // with the inviter (+0x48) and the task (+8), Yes / No without a time limit.
         if (auto i = decode_shared_task_invite(p))
-            ask(Confirmation{kConfirmSharedTask, strings_.format(8934, std::vector<std::string>{i->inviter, i->task}), {},
+            ask(Confirmation{kConfirmSharedTask, files_->strings.format(8934, std::vector<std::string>{i->inviter, i->task}), {},
                              ItemSlot::invalid(), p});
         break;
     case Op::Translocate: {
@@ -3927,7 +3949,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // check of its range or of the resurrection SPA). The text is quoted when the game folder lacks the string.
         const auto rezzer = game::display_name(offer->rezzer);
         const auto eq = [&](std::uint32_t id, std::string fallback, std::vector<std::string> args) {
-            return strings_.has(id) ? strings_.format(id, args) : std::move(fallback);
+            return files_->strings.has(id) ? files_->strings.format(id, args) : std::move(fallback);
         };
         std::string text;
         const auto* spell = spell_table_->get(offer->spell);
@@ -4043,12 +4065,12 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto m = decode_special_message(p)) handle_special_message(*m);
         break;
     case Op::SimpleMessage:
-        if (auto m = decode_simple_message(p)) chat(ChatEvent::Kind::System, strings_.format(m->string_id, {}), 0, m->color);
+        if (auto m = decode_simple_message(p)) chat(ChatEvent::Kind::System, files_->strings.format(m->string_id, {}), 0, m->color);
         break;
     case Op::FormattedMessage:
         if (auto m = decode_formatted_message(p)) {
             if (m->string_id == 1383) duel_decline_message(m->args); // EQEmu's DUEL_DECLINE
-            auto full = strings_.format(m->string_id, m->args);
+            auto full = files_->strings.format(m->string_id, m->args);
             std::optional<std::string> display;
             auto line = game::spell_message_hit_report(m->string_id, m->args);
             if (!line && m->string_id == 6688 && m->args.size() == 1)
@@ -4203,7 +4225,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
     if (d.type == 231) {
         // A spell hit: ReportSuccessfulHit's spell branch.
         if (const auto* sp = spell_table_->get(d.spell_id))
-            if (auto full = game::spell_hit_message(strings_, world_, *sp, d.target, d.damage)) {
+            if (auto full = game::spell_hit_message(files_->strings, world_, *sp, d.target, d.damage)) {
                 std::optional<std::string> display;
                 if (auto line = game::spell_damage_hit_report(world_, *sp, d.target, d.damage)) {
                     auto mode = spell_hit_modes_[static_cast<std::size_t>(line->kind)];
@@ -4223,7 +4245,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             in.spell = d.spell_id;
             in.zone_id = static_cast<std::int32_t>(zone_id());
             in.filter_mode = chat_filters_.mode(0x11);
-            game::EnvHit e = game::environment_hit(strings_, in);
+            game::EnvHit e = game::environment_hit(files_->strings, in);
             if (e.fall_hit_sound) {
                 SoundCue c;
                 c.kind = SoundCue::Kind::SpawnWave;
@@ -4243,7 +4265,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             }
         }
     } else {
-        if (auto r = game::damage_report(strings_, world_, d.target, d.source, d.type, d.damage, d.special)) {
+        if (auto r = game::damage_report(files_->strings, world_, d.target, d.source, d.type, d.damage, d.special)) {
             report_hit(*r, d.source, reported);
             last_hit_ = {d.target, d.source, d.damage, Clock::now()};
         }
@@ -4792,7 +4814,7 @@ bool GameConnection::allowed_to_attack(std::uint32_t target, std::int32_t spell)
 
 bool GameConnection::toggle_auto_attack() {
     if (!in_zone_before_exit() || pstatus_.dead) return false;
-    auto say = [&](std::uint32_t id) { chat(ChatEvent::Kind::System, strings_.format(id, {})); };
+    auto say = [&](std::uint32_t id) { chat(ChatEvent::Kind::System, files_->strings.format(id, {})); };
     // __ExecuteCmd case 10 (AUTOPRIM).
     if (pstatus_.stand_state == 100) {
         if (!auto_attack_ && world_.target_id == world_.player_id && world_.player_id) {
@@ -4824,7 +4846,7 @@ void GameConnection::attack_command(const std::string& args) {
         return;
     }
     if (world_.target_id == world_.player_id && world_.player_id) {
-        chat(ChatEvent::Kind::System, strings_.format(12696, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12696, {}));
         return;
     }
     set_auto_attack(true);
@@ -4840,14 +4862,14 @@ void GameConnection::consider(std::uint32_t spawn_id) {
     // Cmd_consider @0x4df830 prints its lines with dsp_chat_2 (colour 0x111, the default). With no target it is
     // 13063 "Consider whom?"; 12240 "Consider who?" is the reply handler's (CEverQuest::Consider @0x5239a0).
     if (it == world_.spawns.end()) {
-        chat(ChatEvent::Kind::System, strings_.format(13063, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(13063, {}));
         return;
     }
     // A living target (spawn type below 2) whose PlayerClient vftable slot +0x50 (PlayerClient_IsVehicleRace
     // @0x59e530: the race table's vehicle flag, ships and boats) is set gets 13064 "You can't consider that." and
     // no packet.
     if (!it->second.is_corpse && game::is_vehicle_race(it->second.race, it->second.gender)) {
-        chat(ChatEvent::Kind::System, strings_.format(13064, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(13064, {}));
         return;
     }
     Consider c;
@@ -4872,7 +4894,7 @@ void GameConnection::report_hit(const game::HitLine& line, std::uint32_t source,
     // their user colours: 265 your hits, 267 your misses, 266 / 268 you hit / missed, 279 / 280 others, 328 the pet's
     static constexpr std::uint32_t kColors[] = {265, 267, 266, 268, 279, 280};
     const bool others = line.kind == game::HitReport::OthersHits || line.kind == game::HitReport::OthersMisses;
-    if (auto text = game::report_hit_line(strings_, line, mode))
+    if (auto text = game::report_hit_line(files_->strings, line, mode))
         chat(ChatEvent::Kind::Combat, line.text, 0,
              others && by_my_pet ? 0x148u : kColors[static_cast<std::size_t>(line.kind)], {}, std::move(*text));
 }
@@ -4938,7 +4960,7 @@ void GameConnection::sit_toggle() {
     for (const auto& b : spells_.buffs) {
         if (b.empty()) continue;
         if (const auto* s = spell_table_->get(b.spell); s && s->has_effect(31)) {
-            chat(ChatEvent::Kind::System, strings_.format(12368, {}));
+            chat(ChatEvent::Kind::System, files_->strings.format(12368, {}));
             return;
         }
     }
@@ -5080,7 +5102,7 @@ bool GameConnection::handle_alternate_combat(const AppPacket& p) {
         const std::string name = caster == world_.spawns.end() ? "Someone" : caster->second.name;
         Confirmation prompt;
         prompt.id = kConfirmSacrifice;
-        prompt.text = strings_.has(9054) ? strings_.format(9054, std::array{name})
+        prompt.text = files_->strings.has(9054) ? files_->strings.format(9054, std::array{name})
             : std::format("{} offers to sacrifice you. Accepting will kill you and permanently cost experience. Accept?",
                           name);
         prompt.timeout_ms = 3600000;
@@ -5121,6 +5143,9 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 pstatus_.hp = static_cast<std::int32_t>(h->cur_hp);
                 pstatus_.max_hp = h->max_hp;
                 set_own_spawn_hp(); // the player's own: Cur_HP / Max_HP, the items' HP included (own_hp)
+                // Deliberate change from RoF2's 6 s DoPassageOfTime wait: recover from unconscious/hover as soon as
+                // an authoritative server HP update puts Cur_HP back above 0.
+                update_player_consciousness(false);
             } else if (auto* s = spawn(id)) {
                 s->hp_maximum = h->max_hp;
                 if (h->max_hp > 0) {
@@ -5182,13 +5207,13 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             // up. /consider sends OP_ConsiderCorpse for a corpse, so stock EQEmu never answers one here.
             const game::Spawn* t = spawn(c->target_id);
             if (!t) {
-                chat(ChatEvent::Kind::System, strings_.format(12240, {}));
+                chat(ChatEvent::Kind::System, files_->strings.format(12240, {}));
             } else if (t->is_corpse) {
-                chat(ChatEvent::Kind::System, strings_.format(12241, {}));
+                chat(ChatEvent::Kind::System, files_->strings.format(12241, {}));
             } else {
                 // BuildConsiderMessage colours by the client's own con level.
                 game::Con con = game::con_level(*t, pstatus_.level, pvp_rules_);
-                chat(ChatEvent::Kind::System, game::consider_message(strings_, *t, pstatus_.level, c->faction, 0, pvp_rules_),
+                chat(ChatEvent::Kind::System, game::consider_message(files_->strings, *t, pstatus_.level, c->faction, 0, pvp_rules_),
                      game::con_rgb(con));
             }
         }
@@ -5206,7 +5231,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                     pstatus_.hp -= d->damage;
                     if (pstatus_.max_hp > 0 && pstatus_.hp > pstatus_.max_hp) pstatus_.hp = pstatus_.max_hp;
                 }
-                update_player_consciousness(true);
+                update_player_consciousness(d->damage >= 0);
             }
             report_successful_hit(*d, hit_reported(d->target, d->source));
             record_auto_target_attack(*d);
@@ -5348,7 +5373,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 // is what the dress is rebuilt from, so an index the original would not
                 // apply is not stored: the tint on screen stays the same as in the original.
                 case 39:
-                    if (a->parameter != 0 && a->parameter <= npc_tint_count_ && game::is_new_style_model_race(s->race))
+                    if (a->parameter != 0 && a->parameter <= files_->npc_tint_count && game::is_new_style_model_race(s->race))
                         s->appearance.npc_tint = a->parameter;
                     break;
                 case 43: s->appearance.show_helm = a->parameter != 0; break;

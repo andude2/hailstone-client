@@ -519,8 +519,23 @@ int l_cmd(lua_State* L) {
     if (s.dry) {
         plugin::cxx_guard(L, [&] {
             std::string line(given, len);
-            if ((s.caps & plugin::kCapRead) && !lower(line).starts_with("/noparse")) line = parse_macro_data(ctx_of(L), line);
-            std::uint32_t needs = plugin::command_caps(line);
+            const auto& ctx = ctx_of(L);
+            const net::GameConnection* conn = ctx.conn;
+            // (A shortened command is read, and needs, as the whole one; the list shows it as given.)
+            const auto whole = [&] {
+                return s.host->env.hooks
+                           ? s.host->env.hooks->with_whole_command(line, conn && conn->reads_staff_command(line),
+                                                                   conn ? &conn->strings() : nullptr)
+                           : line;
+            };
+            if ((s.caps & plugin::kCapRead) && !lower(whole()).starts_with("/noparse")) line = parse_macro_data(ctx, line);
+            const std::string resolved = whole();
+            std::string_view word = resolved;
+            while (!word.empty() && word.front() == ' ') word.remove_prefix(1);
+            word = word.substr(0, word.find(' '));
+            const std::uint32_t needs = s.host->env.hooks && s.host->env.hooks->has_command(word)
+                                            ? s.host->env.hooks->command_required(word)
+                                            : plugin::command_caps(resolved, conn ? &conn->strings() : nullptr);
             if ((s.caps & needs) != needs) line += "    (blocked: needs '" + plugin::caps_text(needs & ~s.caps) + "')";
             s.dry->push_back(std::move(line));
         });

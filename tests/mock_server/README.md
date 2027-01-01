@@ -26,6 +26,30 @@ It does nothing by itself; `poll()` receives.
 
 Packets are made with the client's own `encode()` where it has one ("server direction, for tests"), so a layout bug shared with the encoder would not show here; `net_packets_test.cpp` pins those layouts byte for byte. The rest are built from `docs/protocol/rof2-packets.md`.
 
+## The program
+
+`hailstone_mock_server` (`mock_server_main.cpp`, built beside `hailstone_tests`, never released) runs the mock on its
+own, to check a box set and the display by hand without a real server or account:
+
+```sh
+build/hailstone_mock_server --zone poknowledge --character Mockbox,Mockalt
+```
+
+- Add a server at `127.0.0.1:15998` (`--port`) on the login screen; every account and password is let in, and each
+  lists the `--character` names.
+- The character stands in `--zone` at `--at X,Y,Z` (the server's x, y, z; `/loc` prints y, x, z). Without it, at a floor
+  near the zone's middle found in the game folder's collision (`--game-dir`, else `EQ_GAME_DIR`), or at 0, 0, 0. The
+  safe point a real server sends is its database's (EQEmu's zone table); no client file has it.
+- A few NPCs wander near it (`--npcs`), and a chat line comes every `--chat-every` seconds: say, ooc, shout, auction,
+  a tell and group in turn.
+- Its console takes `goto X Y Z` (a move in the zone, as a GM's `#goto`: OP_RequestClientZoneChange for the zone the
+  character is in), `zone NAME [X Y Z]`, `where`, `say`/`tell`/`ooc TEXT`, `chat S` and `quit`.
+- One client at a time (each server holds one session), and one mock per machine: the client always looks for the
+  world server at port 9000 (`net::kWorldPort`, as RoF2 does), so the mock's world listens there, and a real server's
+  world on the same machine is in its way. So one box at a time for now.
+- What the tests' scripts do not answer, it does not either ("Not scripted" below): no merchants, doors, combat or
+  chat server. The NPCs move in steps (positions alone, no velocity).
+
 ## Faults are scripted, not random
 
 - `script_outgoing({Fate::Drop, Fate::Duplicate, Fate::Hold, ...})` decides what happens to the next datagrams the server sends.

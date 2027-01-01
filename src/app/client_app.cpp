@@ -2380,7 +2380,6 @@ bool ClientApp::switch_to_crew(const std::filesystem::path& file, bool interact,
         if (!reuse_scene) unload_zone();
         conn_.reset();
         drive_client_.reset();
-        control_client_.reset();
         game_view_ = {};
         ui_character_dir_.clear();
         layout_for_.clear();
@@ -2475,7 +2474,6 @@ void ClientApp::release_observe() {
     last_remote_imgui_mouse_down_mask_ = 0;
     conn_.reset();
     drive_client_.reset();
-    control_client_.reset();
 
     conn_ = std::move(parked_conn_);
     game_view_ = std::move(parked_game_view_);

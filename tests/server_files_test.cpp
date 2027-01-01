@@ -280,6 +280,8 @@ blocked_message = "Ask a GM in #Support; mention %T."
     }
     rig.conn.send_command("/docommand /echo ${Window[InventoryWindow].DoOpen}");
     CHECK(window_actions == 1);
+    rig.conn.send_command("/docom /ech ${Window[InventoryWindow].DoOpen}");
+    CHECK(window_actions == 2);
 
     // A blocked extension cannot turn into a different command when its hook is absent.
     mq_commands.reset();
@@ -300,6 +302,60 @@ blocked_message = "Ask a GM in #Support; mention %T."
     }));
     for (const auto& packet : rig.server.zone_log)
         if (auto msg = net::decode_channel_message(packet)) CHECK(msg->message != "ordinary chat");
+}
+
+TEST_CASE("commands: a script needs the whole command's permission for its short form") {
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    mq::Registry registry;
+    mq::register_game_tlos(registry);
+    mq::Context context;
+    context.conn = &rig.conn;
+    context.registry = &registry;
+    std::vector<std::string> echoed;
+    int presses = 0;
+    mq::CommandEnv env;
+    env.hooks = &hooks;
+    env.registry = &registry;
+    env.context = [&]() -> const mq::Context& { return context; };
+    env.run = [&](const std::string& line) { rig.conn.send_command(line); };
+    env.echo = [&](std::string_view line) { echoed.emplace_back(line); };
+    const mq::Commands commands(std::move(env));
+    const auto owner = hooks.new_owner("test");
+    hooks.add_command(owner, "/zztestpress", [&](std::string_view) { ++presses; }, plugin::kCapActions);
+    REQUIRE(rig.to_zone());
+    {
+        plugin::CallerScope scope(plugin::kCapCommands, "script");
+        for (const char* line : {"/stowc 5", "/unequ ammo", "/zztestp"}) {
+            CAPTURE(line);
+            echoed.clear();
+            rig.conn.send_command(line);
+            REQUIRE(echoed.size() == 1);
+            CHECK(echoed[0].ends_with("needs the server's 'actions' permission"));
+        }
+    }
+    {
+        // One that only comes about as the line's ${...} is read is checked the same: the read line is sent anew.
+        plugin::CallerScope scope(plugin::kCapCommands | plugin::kCapRead, "script");
+        echoed.clear();
+        rig.conn.send_command("${If[1,/zztestp,/echo]} 5");
+        REQUIRE(echoed.size() == 1);
+        CHECK(echoed[0].ends_with("needs the server's 'actions' permission"));
+    }
+    CHECK(presses == 0);
+    // The player's own runs, typed or made by its ${...}.
+    rig.conn.send_command("/zztestp");
+    CHECK(presses == 1);
+    rig.conn.send_command("${If[1,/zztestp,/echo]} 5");
+    CHECK(presses == 2);
+    echoed.clear();
+    rig.conn.send_command("${If[1,/ech,/zztestp]} hi");
+    CHECK(echoed == std::vector<std::string>{"hi"});
+    plugin::CallerScope scope(plugin::kCapCommands | plugin::kCapActions, "script");
+    rig.conn.send_command("/zztestp");
+    CHECK(presses == 3);
 }
 
 TEST_CASE("server files: plain chat goes to say while /say is allowed") {

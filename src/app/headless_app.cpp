@@ -23,22 +23,27 @@
 #include "app/automation.h"
 #include "app/actions_ui.h"
 #include "app/ability_bulk.h"
-#include "app/drive_control.h"
 #include "app/drive_observe.h"
 #include "app/lua_ui.h"
 #include "core/config.h"
 #include "app/navigator.h"
 #include "app/player_movement.h"
 #include "app/spawn_interaction.h"
+#include "app/vehicle_hulls.h"
+#include "app/world_objects.h"
 #include "app/zone_move_world.h"
+#include "assets/character.h"
 #include "assets/texture.h"
 #include "assets/zone.h"
+#include "core/ascii_case.h"
 #include "core/box_status.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
+#include "core/loop_wake.h"
 #include "core/ini_file.h"
 #include "core/server_profile.h"
 #include "core/log.h"
+#include "core/shared_file_cache.h"
 #include "core/step_clock.h"
 #include "core/wipe.h"
 #include "game/collision.h"
@@ -62,8 +67,11 @@
 #include "platform/private_file.h"
 #include "platform/process.h"
 #include "ui/imgui_layer.h"
+#include "ui/item_windows.h"
 #include "ui/remote_imgui.h"
 #include "ui/spell_windows.h"
+#include "ui/texture_ids.h"
+#include "ui/ui_textures.h"
 
 namespace hailstone::app {
 namespace {
@@ -999,6 +1007,7 @@ int run_headless(HeadlessOptions options) {
     // world — as the graphical client's --account does. No password is
     // ever written to a file or a command line by this path.
     std::string saved_profile_id;
+    bool saved_check_server_files = true;
     std::vector<ServerProfile> saved_profiles;
     if (!options.server.empty() || !options.account.empty()) {
         saved_profiles = list_profiles();
@@ -1008,6 +1017,7 @@ int run_headless(HeadlessOptions options) {
             return 1;
         }
         saved_profile_id = saved.profile->id;
+        saved_check_server_files = saved.profile->check_server_files;
         options.host = saved.profile->host;
         options.port = static_cast<std::uint16_t>(saved.profile->port);
         if (saved.account) {
@@ -1138,8 +1148,12 @@ int run_headless(HeadlessOptions options) {
     log::info("headless: login ok, world {}:{}", ticket.world_host, ticket.world_port);
 
     std::unique_ptr<net::GameConnection> conn;
-    std::optional<assets::Zone> zone;
+    std::optional<assets::ZoneRegions> zone_regions;
+    std::optional<assets::Zone> objects_zone;
+    std::unique_ptr<WorldObjects> objects;
+    VehicleHulls vehicle_hulls;
     std::optional<game::CollisionMesh> collision;
+    std::shared_ptr<SharedFileCache> colmesh_cache;
     // The world this run plays on, as the login list named it: ${EverQuest.Server}
     // for the scripts and plugins (mq::Context::server_name). Automations key
     // real state on it — Sentinel scopes its broker heartbeat by it and finds
@@ -1185,41 +1199,85 @@ int run_headless(HeadlessOptions options) {
     env.face = [](double, bool) { stub_once("face"); };
     env.keypress = [](std::string_view, int) { stub_once("keypress"); return false; };
     env.raise_window = [] { log::info("headless: /foreground ignored (no window)"); };
-    struct HeadlessSpellSheetSize {
+    struct HeadlessSheetSize {
         bool probed = false;
         int width = 0;
         int height = 0;
     };
-    std::array<HeadlessSpellSheetSize, ui::kRemoteSpellSheetMax + 1> spell_sheet_sizes{};
-    // Return a synthetic sheet texture ID (resolved by the attached GUI via its local UiTextures) and the exact
-    // cell UVs from the game folder's A_SpellIcons sheet so plugins can render buff/song icons over remote ImGui
-    // without streaming TGA pixel bytes over the drive pipe.
-    env.spell_icon = [&game, &spell_sheet_sizes](std::uint32_t icon, std::uint64_t& tex, float& u0, float& v0,
-                                                 float& u1, float& v1) {
-        const auto cell = ui::spell_icon_cell(static_cast<std::int32_t>(icon));
-        if (!cell) return false;
-        const std::uint32_t encoded = ui::encode_remote_spell_sheet_tex_id(cell->sheet);
-        if (encoded == 0u) return false;
-        auto& sheet = spell_sheet_sizes[static_cast<std::size_t>(cell->sheet)];
+    std::unordered_map<std::string, HeadlessSheetSize> remote_sheet_sizes;
+    auto probe_remote_sheet = [&game, &remote_sheet_sizes](const std::string& file, int cell_x, int cell_y,
+                                                           int cell_size, float& u0, float& v0, float& u1,
+                                                           float& v1) -> bool {
+        auto& sheet = remote_sheet_sizes[file];
         if (!sheet.probed) {
             sheet.probed = true;
-            const std::string path = std::format("uifiles/default/spells{:02}.tga", cell->sheet);
+            const std::string path = "uifiles/default/" + file;
             if (auto data = game.read(path)) {
                 std::string error;
                 if (auto image = assets::decode_texture(*data, {}, &error)) {
                     sheet.width = static_cast<int>(image->width);
                     sheet.height = static_cast<int>(image->height);
                 } else {
-                    log::warn("headless spell icons: {}: {}", path, error);
+                    log::warn("headless ui icons: {}: {}", path, error);
                 }
             }
         }
         if (sheet.width <= 0 || sheet.height <= 0) return false;
+        u0 = static_cast<float>(cell_x) / static_cast<float>(sheet.width);
+        v0 = static_cast<float>(cell_y) / static_cast<float>(sheet.height);
+        u1 = static_cast<float>(cell_x + cell_size) / static_cast<float>(sheet.width);
+        v1 = static_cast<float>(cell_y + cell_size) / static_cast<float>(sheet.height);
+        return true;
+    };
+    // Return synthetic sheet texture IDs (resolved by the attached GUI via its local UiTextures) and the exact
+    // cell UVs from the game folder's icon sheets so plugins and Lua scripts render spell, item and gem icons over
+    // remote ImGui without streaming pixel bytes over the drive pipe.
+    env.spell_icon = [&probe_remote_sheet](std::uint32_t icon, std::uint64_t& tex, float& u0, float& v0,
+                                           float& u1, float& v1) {
+        const auto cell = ui::spell_icon_cell(static_cast<std::int32_t>(icon));
+        if (!cell) return false;
+        const std::uint32_t encoded = ui::encode_remote_spell_sheet_tex_id(cell->sheet);
+        if (encoded == 0u) return false;
+        if (!probe_remote_sheet(std::format("spells{:02}.tga", cell->sheet), cell->x, cell->y, 40, u0, v0, u1, v1))
+            return false;
         tex = encoded;
-        u0 = static_cast<float>(cell->x) / static_cast<float>(sheet.width);
-        v0 = static_cast<float>(cell->y) / static_cast<float>(sheet.height);
-        u1 = static_cast<float>(cell->x + 40) / static_cast<float>(sheet.width);
-        v1 = static_cast<float>(cell->y + 40) / static_cast<float>(sheet.height);
+        return true;
+    };
+    env.texture_animation = [&probe_remote_sheet](std::string_view name, int cell_idx, void*& tex,
+                                                  float& u0, float& v0, float& u1, float& v1) {
+        if (cell_idx < 0) return false;
+        std::uint32_t encoded = 0u;
+        std::string file;
+        int x = 0, y = 0, cell_size = 40;
+        if (iequals(name, "A_DragItem")) {
+            const auto cell = ui::icon_cell(static_cast<std::uint32_t>(cell_idx + 500));
+            if (!cell) return false;
+            encoded = ui::encode_remote_item_sheet_tex_id(cell->sheet);
+            file = std::format("dragitem{}.dds", cell->sheet);
+            x = cell->x;
+            y = cell->y;
+        } else if (iequals(name, "A_SpellIcons")) {
+            const auto cell = ui::spell_icon_cell(cell_idx);
+            if (!cell) return false;
+            encoded = ui::encode_remote_spell_sheet_tex_id(cell->sheet);
+            file = std::format("spells{:02}.tga", cell->sheet);
+            x = cell->x;
+            y = cell->y;
+        } else if (iequals(name, "A_SpellGems")) {
+            const auto cell = ui::gem_icon_cell(cell_idx);
+            if (!cell) return false;
+            encoded = ui::encode_remote_gem_sheet_tex_id(cell->sheet);
+            file = std::format("gemicons{:02}.tga", cell->sheet);
+            x = cell->x;
+            y = cell->y;
+            cell_size = 24;
+        } else {
+            return false;
+        }
+        if (encoded == 0u || !probe_remote_sheet(file, x, y, cell_size, u0, v0, u1, v1)) return false;
+        void* id = reinterpret_cast<void*>(static_cast<std::uintptr_t>(encoded));
+        ui::texture_id_added(id);
+        tex = id;
         return true;
     };
     env.line_of_sight = [&collision](const std::array<float, 3>& a, const std::array<float, 3>& b) -> std::optional<bool> {
@@ -1437,10 +1495,13 @@ int run_headless(HeadlessOptions options) {
     }
 
     std::uint32_t tap_zone_gen = 0;
+    auto loop_wake = std::make_shared<core::LoopWake>();
     net::ConnectionOptions copts;
     copts.hooks = &automation.hooks();
     copts.diagnostic_chat_log = options.chat_log;
     copts.plugins = automation.extensions();
+    copts.session.wake = loop_wake;
+    copts.session.event_driven = true;
     if (observe) {
         copts.snapshot_journal = true;
         // Forward live zone packets only while in the zone generation already published to the viewer. This lets
@@ -1455,6 +1516,7 @@ int run_headless(HeadlessOptions options) {
         // and the server's client files at the first zone-in, as in the GUI.
         copts.profile_id = saved_profile_id;
         copts.server_files_dir = profile_dir(saved_profile_id);
+        copts.check_server_files = saved_check_server_files;
         copts.bank_snapshot_file = true;
     }
     conn = std::make_unique<net::GameConnection>(game, copts);
@@ -1649,22 +1711,64 @@ int run_headless(HeadlessOptions options) {
             zone_line.reset();
             if (*z != loaded_zone) {
                 navigator.zone_unloaded();
-                zone.reset();
+                if (objects) objects->set_zone(nullptr, nullptr);
+                objects.reset();
+                objects_zone.reset();
+                vehicle_hulls.clear();
+                zone_regions.reset();
                 collision.reset();
                 if (options.load_collision) {
                     try {
-                        zone = assets::load_zone(game, *z);
-                        collision = game::CollisionMesh::build(*zone);
+                        assets::Zone loaded = assets::load_zone(game, *z);
+                        collision = game::CollisionMesh::build(loaded);
+                        zone_regions = std::move(loaded.regions);
+                        // Keep only what WorldObjects reads for door collision (object meshes, hulls, archives);
+                        // terrain, placements, lights, particles and baked textures are dropped.
+                        assets::Zone kept;
+                        kept.name = std::move(loaded.name);
+                        kept.from_eqg = loaded.from_eqg;
+                        kept.objects = std::move(loaded.objects);
+                        kept.object_collision_hulls = std::move(loaded.object_collision_hulls);
+                        kept.archives = std::move(loaded.archives);
+                        kept.generated_files = std::move(loaded.generated_files);
+                        objects_zone = std::move(kept);
+                        objects = std::make_unique<WorldObjects>(game);
+                        objects->set_zone(&*objects_zone, nullptr);
                         conn->reground();
-                        navigator.zone_loaded(*collision, &zone->regions,
+                        navigator.zone_loaded(*collision, &*zone_regions,
                                               platform::cache_dir() / "navmesh" /
                                                   (server_label.empty() ? std::string("default")
                                                                         : profile_id_for_world(server_label)) /
                                                   nav::ZoneNav::cache_name(*z));
-                        log::info("headless: collision for {} loaded (no scene)", *z);
+                        // Share the flat collision mesh across headless workers via SharedFileCache (per-item locks,
+                        // 10 s wait). Falls back to the private mesh on any failure.
+                        if (!colmesh_cache) {
+                            SharedFileCache::Options opts;
+                            opts.directory = platform::cache_dir() / "box_colmesh";
+                            opts.budget_bytes = std::uint64_t{1} << 30; // 1 GiB
+                            opts.wait_timeout = std::chrono::seconds(10);
+                            opts.item_locks = true;
+                            colmesh_cache = std::make_shared<SharedFileCache>(std::move(opts));
+                        }
+                        if (colmesh_cache) {
+                            auto flat = collision->serialize_flat();
+                            if (!flat.empty()) {
+                                auto stored = colmesh_cache->store(std::move(flat));
+                                if (stored.mapped()) {
+                                    if (auto mapped = game::CollisionMesh::from_flat(std::move(stored))) {
+                                        collision = std::move(*mapped);
+                                    }
+                                }
+                            }
+                        }
+                        log::info("headless: collision and door objects for {} loaded ({} triangles{}, no terrain or scene meshes kept)",
+                                  *z, collision->triangle_count(), collision->mapped() ? ", mapped" : "");
                     } catch (const std::exception& e) {
                         log::warn("headless: zone {} collision unavailable: {}; continuing without it", *z, e.what());
-                        zone.reset();
+                        if (objects) objects->set_zone(nullptr, nullptr);
+                        objects.reset();
+                        objects_zone.reset();
+                        zone_regions.reset();
                         collision.reset();
                     }
                 }
@@ -1681,7 +1785,7 @@ int run_headless(HeadlessOptions options) {
             if (const game::Spawn* me = conn->world().player(); me && !movement_ready) {
                 conn->set_running(true); // a background character travels at a run (the GUI's run/walk toggle)
                 glm::vec3 position = me->position;
-                if (zone && !zone->regions.empty()) {
+                if (zone_regions && !zone_regions->empty()) {
                     std::array<float, 3> safe{position.x, position.y, position.z};
                     if (const auto& nz = conn->zone_info()) {
                         glm::vec3 sp = game::server_to_world({nz->safe_x, nz->safe_y, nz->safe_z});
@@ -1689,7 +1793,7 @@ int run_headless(HeadlessOptions options) {
                     }
                     auto placed = game::place_in_world({position.x, position.y, position.z}, safe,
                                                        [&](const std::array<float, 3>& p) {
-                                                           return zone->regions.in_world(glm::vec3(p[0], p[1], p[2]));
+                                                           return zone_regions->in_world(glm::vec3(p[0], p[1], p[2]));
                                                        });
                     if (placed[2] != position.z || placed[0] != position.x) {
                         log::info("headless zone-in: ({:.2f} {:.2f} {:.2f}) is outside the world; placed at ({:.2f} {:.2f} {:.2f})",
@@ -1705,7 +1809,7 @@ int run_headless(HeadlessOptions options) {
                 movement.reset(feet, yaw);
                 movement_ready = true;
                 zone_line.reset();
-                if (zone) (void)zone_line.update(feet, zone->regions);
+                if (zone_regions) (void)zone_line.update(feet, *zone_regions);
             }
             const std::uint32_t zgen = conn->zone_generation();
             if (zgen != 0 && zone_gen_seen != zgen) {
@@ -1767,8 +1871,8 @@ int run_headless(HeadlessOptions options) {
                     conn->set_speed_run(move->speed_run);
                     conn->set_standing_on(move->standing_on);
                     conn->set_player_motion(move->position, move->heading, move->velocity, move->moving);
-                    if (zone)
-                        if (auto text = zone_line.update(feet, zone->regions)) region_teleport(*text);
+                    if (zone_regions)
+                        if (auto text = zone_line.update(feet, *zone_regions)) region_teleport(*text);
                 }
             }
             if (options.drive_interact || options.drive_control) {
@@ -1991,8 +2095,39 @@ int run_headless(HeadlessOptions options) {
                         if (steer.pitch) pitch = *steer.pitch;
                     }
                     if (conn->player_status().dead) mk = MovementKeys{};
-                    ZoneMoveWorld world(collision ? &*collision : nullptr, nullptr,
-                                        zone ? &zone->regions : nullptr);
+                    if (objects) {
+                        objects->update(*conn, collision ? &*collision : nullptr);
+                        if (objects_zone) {
+                            // Zone-in doors are resolved into WorldObjects' compact collision shapes; drop the raw
+                            // object meshes, hulls and archives immediately so every headless client stays small.
+                            objects->release_zone_sources();
+                            objects_zone.reset();
+                        }
+                    }
+                    // Open CharacterLibrary only within this tick if a new vehicle hull is needed, then release it
+                    // immediately so global/zone character archives never stay resident in headless clients.
+                    std::shared_ptr<const assets::CharacterLibrary> boat_models;
+                    bool boat_models_tried = false;
+                    vehicle_hulls.update(*conn, feet, [&](std::uint32_t, const game::Spawn& s, VehicleHull& hull) {
+                        if (hull.model) return; // (taken, or tried and none)
+                        if (!boat_models && !boat_models_tried) {
+                            boat_models_tried = true;
+                            try {
+                                boat_models = std::make_shared<const assets::CharacterLibrary>(
+                                    assets::CharacterLibrary::load(game, loaded_zone));
+                            } catch (const std::exception& e) {
+                                log::warn("headless: no character models for the boats in {} ({})", loaded_zone,
+                                          e.what());
+                            }
+                        }
+                        hull.model = &hull; // (tried: not again)
+                        if (!boat_models) return;
+                        if (auto t = rest_pose_hull(*boat_models, conn->world().height_tables.get(), s))
+                            hull.set_triangles(std::move(*t), std::chrono::steady_clock::now());
+                    });
+                    ZoneMoveWorld world(collision ? &*collision : nullptr, objects.get(),
+                                        zone_regions ? &*zone_regions : nullptr);
+                    world.set_vehicles(&vehicle_hulls.placed, conn->standing_on());
                     world.apply_rules(conn->server_rules(), conn->doors(), navigator.passes_open_doors());
                     nav_radius = game::mechanics::sweep_radius(
                         game::mechanics::SweepRadiusSpawn{floor_offset, me->race});
@@ -2001,7 +2136,7 @@ int run_headless(HeadlessOptions options) {
                     PlayerMovement::Frame frame =
                         movement.update(mk, yaw, pitch, dt_step * 1000.0f,
                                         static_cast<std::uint32_t>(st.ms + 1), *conn,
-                                        zone ? &zone->regions : nullptr, floor_offset, &world, character.get(),
+                                        zone_regions ? &*zone_regions : nullptr, floor_offset, &world, character.get(),
                                         st.elapsed_ms);
                     feet = frame.feet;
                     yaw = frame.yaw;
@@ -2066,8 +2201,8 @@ int run_headless(HeadlessOptions options) {
                                             frame.velocity, frame.moving);
                     conn->set_air_supply(movement.air_supply());
                     conn->set_standing_on(movement.standing_on());
-                    if (zone)
-                        if (auto text = zone_line.update(feet, zone->regions)) region_teleport(*text);
+                    if (zone_regions)
+                        if (auto text = zone_line.update(feet, *zone_regions)) region_teleport(*text);
                 }
             }
             if (options.seconds > 0 && Clock::now() - in_zone_at > std::chrono::seconds(options.seconds))
@@ -2091,7 +2226,8 @@ int run_headless(HeadlessOptions options) {
             const std::string& ch = (conn && !conn->character_name().empty()) ? conn->character_name() : options.character;
             box_status.report(st, ch);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // Wake immediately when a server packet arrives; fall back to 5 ms for timers, drive polling and status.
+        loop_wake->wait_for(std::chrono::milliseconds(5));
     }
     if (stop_requested) log::info("headless: stop requested; shutting down");
     if (headless_imgui) headless_imgui->flush_ini();

@@ -424,6 +424,9 @@ void ClientApp::update_zone_settle() {
         log::info("memory model breakdown: animation/skeleton {:.2f} MiB, geometry/materials {:.2f} MiB, other {:.2f} MiB",
                   double(caches.model_animation_bytes) / mib, double(caches.model_geometry_bytes) / mib,
                   double(caches.model_other_bytes) / mib);
+        if (const auto kept = assets::kept_pack_clips(); kept.files)
+            log::info("memory animation packs: {} clips of {} files kept for the next zones, {:.2f} MiB (what the models "
+                      "above use included)", kept.clips, kept.files, double(kept.bytes) / mib);
         log::info("memory EQG sources: {} meshes, {} unique geometry sets {:.2f} MiB",
                   caches.eqg_mesh_files, caches.eqg_geometry_sets, double(caches.eqg_geometry_bytes) / mib);
     }

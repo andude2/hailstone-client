@@ -36,6 +36,8 @@ struct PackClips {
     // Detail for --verbose (log::debug): the animations no rule names, in one line. A pack's file often keeps
     // alternatives its manifest does not pick, so they stay out of the normal log.
     std::vector<std::string> debug_log;
+    // The animations left out because `covered` said another file gave them already: named, not converted.
+    std::vector<std::string> covered;
     bool refused = false;         // the whole file: it does not parse, is for another skeleton, or is not finite
     // Refused because a bone of the model has no joint in the file: it was made for another skeleton (the Luclin wood
     // elf's ELM.glb met by a classic model that borrows ELM's clips). Normal while Luclin models are switched off
@@ -50,9 +52,12 @@ bool pack_clip_code_name(std::string_view name);
 // Reads `glb` for `model`. An animation is read when its name is a clip code or `wanted` says so (a manifest's
 // rules name it); any other is skipped and logged. `file_code`: the model the file was made for, when it is another
 // (a donor's file, ELM.glb, read for the Dark Elf): joint names starting with it are read with `model`'s code.
-// The file must name every bone of `model`, or it is refused (other_skeleton).
+// The file must name every bone of `model`, or it is refused (other_skeleton). `covered`: an animation it says yes to
+// is listed (PackClips::covered) and not converted, which is most of a file's cost. `use_workers`: the animations are
+// converted on the frame's workers too (core::workers), so only from a thread that ends before that pool does.
 PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& model,
-                          const std::function<bool(std::string_view)>& wanted = {}, std::string_view file_code = {});
+                          const std::function<bool(std::string_view)>& wanted = {}, std::string_view file_code = {},
+                          const std::function<bool(std::string_view)>& covered = {}, bool use_workers = false);
 
 // hailstone.ini display.animation_packs: pack folder names under `packs` (the data folder's animations/) or absolute
 // paths, comma-separated, first first; "off" or empty: none.
@@ -82,7 +87,8 @@ struct PackManifest {
 };
 PackManifest parse_pack_manifest(std::string_view text);
 
-// The packs every model built from now on takes its clips from (thread safe; set from the settings).
+// The packs every model built from now on takes its clips from (thread safe; set from the settings). A change drops
+// the clips kept from the last ones (apply_animation_packs), as a change of the keys does.
 void set_animation_packs(std::vector<std::filesystem::path> folders);
 std::vector<std::filesystem::path> animation_packs();
 // The keys of the sealed packs (<CODE>.hsglb, core/pack_seal.h) by folder: an installed animation add-on's, from its
@@ -103,7 +109,18 @@ std::optional<bool> debug_anipack_switch(std::string_view args, bool now);
 // (<code>.glb/.ini), then its donor's (a donor's file reaches the models that borrow from it); a slot the manifest
 // gives an animation, or an animation named by a clip code, replaces the model's clip of that code, unless an
 // earlier pack or file already did. Files that cannot be read are logged and skipped. Returns how many clips.
+// What a file gave a model is kept after the model goes, so the next zone that builds it does not convert the file
+// again: until the packs or their keys change, a reload, or the file, its manifest's names or the model's skeleton
+// differ. The models share the kept clips' tracks (AnimationTrack), so a clip in use is held once.
 std::size_t apply_animation_packs(CharacterModel& model);
+
+// What apply_animation_packs keeps now, for the zone-in's memory lines.
+struct KeptPackClips {
+    std::size_t files = 0; // a file read for one model
+    std::size_t clips = 0;
+    std::size_t bytes = 0; // their tracks' keys, those models in use share included
+};
+KeptPackClips kept_pack_clips();
 
 // The animations a pack's file holds, by the names read_pack_clips keeps (the part after Blender's last '|').
 std::vector<std::string> pack_animation_names(std::span<const std::byte> glb);
@@ -138,7 +155,8 @@ CharacterModel pack_skeleton(const CharacterModel& model);
 // /debug_anipack reload: the packs' files read again for models already built, without a restart.
 //
 // `model` stripped of what the packs gave it (each replaced code back to the model's own, the named animations,
-// rules and sets gone), then the packs applied again from the disk. Returns how many clips they gave.
+// rules and sets gone), then the packs applied again from the disk, not from what was kept, and on this thread alone
+// (the reader's, which outlives the frame's workers). Returns how many clips they gave.
 std::size_t reapply_animation_packs(CharacterModel& model);
 // `fresh` (a copy of `target` that reapply_animation_packs ran on) laid into `target` in place: no clip of `target`
 // is erased or moved, so pointers to its clips stay valid while they play. A clip code a pack gave a model that had

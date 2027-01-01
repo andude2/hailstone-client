@@ -65,10 +65,10 @@ bool GameConnection::activate_bank(std::uint32_t banker_id) {
     bank_->banker_id = banker_id;
     bank_->name = game::display_name(it->second.name);
     bank_->slots = game::bank_slot_count(profile_ ? profile_->expansions : 0, inventory_);
-    chat(ChatEvent::Kind::Tell, strings_.format(1465, std::vector<std::string>{bank_->name}));
+    chat(ChatEvent::Kind::Tell, files_->strings.format(1465, std::vector<std::string>{bank_->name}));
     if (auto_attack_) {
         set_auto_attack(false);
-        chat(ChatEvent::Kind::System, strings_.format(1466, std::vector<std::string>{}));
+        chat(ChatEvent::Kind::System, files_->strings.format(1466, std::vector<std::string>{}));
     }
     if (auto_fire_) set_auto_fire(false);
     make_me_visible(false);
@@ -91,7 +91,7 @@ void GameConnection::close_bank() {
     // carried bags too (the UI's bag windows follow BankSession::serial, app/lua_ui_items.cpp), the world
     // container is released (OP_ClickObjectAction) and the tradeskill window hides.
     if (!bank_) return;
-    chat(ChatEvent::Kind::Tell, strings_.format(12143, std::vector<std::string>{bank_->name}));
+    chat(ChatEvent::Kind::Tell, files_->strings.format(12143, std::vector<std::string>{bank_->name}));
     bank_.reset();
     quantity_.reset();
     if (world_container_) close_world_container();
@@ -361,7 +361,7 @@ void GameConnection::auto_bank_cursor(bool stacks) {
         return;
     }
     if (auto r = game::bank_refusal(*held)) {
-        chat(ChatEvent::Kind::System, strings_.format(r.eqstr, std::vector<std::string>{held->name}));
+        chat(ChatEvent::Kind::System, files_->strings.format(r.eqstr, std::vector<std::string>{held->name}));
         return;
     }
     const int slots = bank_->slots;
@@ -410,7 +410,7 @@ void GameConnection::auto_bank_cursor(bool stacks) {
             }
         }
     }
-    chat(ChatEvent::Kind::System, strings_.format(3485, std::vector<std::string>{})); // You have no room left in the bank.
+    chat(ChatEvent::Kind::System, files_->strings.format(3485, std::vector<std::string>{})); // You have no room left in the bank.
 }
 
 } // namespace hailstone::net

@@ -1259,3 +1259,71 @@ TEST_CASE("drive snapshot: point and adventure merchants relay open, purchase, s
     REQUIRE(source.apply_drive_action(relayed.back(), true));
     CHECK(source.adventure_merchant().npc == 0u);
 }
+
+TEST_CASE("drive snapshot: compact_journal_packets prunes entries before DeleteSpawn") {
+    std::vector<AppPacket> packets;
+
+    auto make_delete = [](std::uint32_t spawn_id) {
+        ByteWriter w;
+        w.le(spawn_id);
+        return AppPacket(to_wire(Op::DeleteSpawn), w.take());
+    };
+    auto make_hp = [](std::uint32_t spawn_id, std::uint32_t cur_hp) {
+        HpUpdate hp;
+        hp.spawn_id = static_cast<std::int16_t>(spawn_id);
+        hp.cur_hp = cur_hp;
+        hp.max_hp = 2000;
+        return encode(hp);
+    };
+    auto make_pos = [](std::uint32_t spawn_id, float x) {
+        SpawnPositionUpdate u;
+        u.spawn_id = static_cast<std::uint16_t>(spawn_id);
+        u.motion.x = x;
+        return encode(u);
+    };
+
+    // Spawn 100 updates before despawn should be pruned; DeleteSpawn stays.
+    packets.push_back(make_hp(100, 1500));
+    packets.push_back(make_pos(100, 10.0f));
+    // Spawn 200 is never despawned and must stay.
+    packets.push_back(make_hp(200, 1800));
+    packets.push_back(make_delete(100));
+    // Spawn 300 is despawned, then its id is reused after DeleteSpawn: only the later update survives.
+    packets.push_back(make_hp(300, 900));
+    packets.push_back(make_pos(300, 5.0f));
+    packets.push_back(make_delete(300));
+    packets.push_back(make_hp(300, 2000));
+    packets.push_back(make_pos(300, 42.0f));
+
+    const auto kept = compact_journal_packets(std::move(packets));
+    std::size_t deletes = 0, hp200 = 0, hp300 = 0, pos300 = 0;
+    for (const auto& p : kept) {
+        const Op op = from_wire(p.opcode);
+        if (op == Op::DeleteSpawn) {
+            ++deletes;
+        } else if (op == Op::HPUpdate) {
+            const auto hp = decode_hp_update(p);
+            REQUIRE(hp);
+            CHECK(hp->spawn_id != 100);
+            if (hp->spawn_id == 200) {
+                ++hp200;
+                CHECK(hp->cur_hp == 1800);
+            } else if (hp->spawn_id == 300) {
+                ++hp300;
+                CHECK(hp->cur_hp == 2000);
+            }
+        } else if (op == Op::ClientUpdate) {
+            const auto u = decode_spawn_position_update(p);
+            REQUIRE(u);
+            CHECK(u->spawn_id != 100);
+            if (u->spawn_id == 300) {
+                ++pos300;
+                CHECK(u->motion.x == 42.0f);
+            }
+        }
+    }
+    CHECK(deletes == 2);
+    CHECK(hp200 == 1);
+    CHECK(hp300 == 1);
+    CHECK(pos300 == 1);
+}

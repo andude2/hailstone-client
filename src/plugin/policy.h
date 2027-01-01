@@ -210,6 +210,11 @@ std::string_view command_origin_text(CommandOrigin origin);
 // The same spelling used by policy for aliases and built-in abbreviations. Unknown names are retained for add-ons.
 std::string canonical_command_name(std::string_view name);
 bool known_extended_command(std::string_view name);
+// The added command a shortened word means: the first by the alphabet, as in MacroQuest, of the extended commands and
+// `registered` (Hooks::commands) that starts with it. None for a word that is a whole name already. /debug_ commands,
+// /destroy and /destroycursor (a lost item does not come back) take their whole name. The game's own abbreviations
+// come before this (Hooks::with_whole_command).
+std::optional<std::string> added_command_for(std::string_view word, std::span<const std::string> registered);
 bool known_command_group(std::string_view name);
 
 inline constexpr std::size_t kCommandBlockedMessageMaxBytes = 240;

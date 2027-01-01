@@ -1846,6 +1846,28 @@ TEST_CASE("GameConnection: local chat groups validate together and filter their 
 
 // ---------------------------------------------------------------- zoning
 
+TEST_CASE("game files: connections given one load share it; a reload is the connection's own") {
+    Rig rig; // (its game folder, and a connection that loaded its own)
+    const auto files = net::GameFiles::load(rig.game);
+    auto options = quick_options();
+    options.files = files;
+    net::GameConnection a(rig.game, options);
+    net::GameConnection b(rig.game, options);
+    CHECK(a.game_files() == files);
+    CHECK(b.game_files() == files);
+    CHECK(&a.strings() == &files->strings);
+    CHECK(&b.strings() == &files->strings);
+    CHECK(&a.spell_table() == files->spells.get());
+    CHECK(&b.character_property_sets() == &files->property_sets);
+    CHECK(a.world().height_tables == files->heights);
+    CHECK(rig.conn.game_files() != files); // given none: its own load
+    REQUIRE(rig.conn.game_files());
+    // The server's files came (ClientApp's reload): read again from the folder, for that connection alone.
+    a.reload_game_files();
+    CHECK(a.game_files() != files);
+    CHECK(b.game_files() == files);
+}
+
 TEST_CASE("mock server: zoning discards queued weather from the departing zone") {
     Rig rig;
     REQUIRE(rig.to_zone());
@@ -2837,6 +2859,7 @@ TEST_CASE("mock server: a rider keeps its mount buff while the next zone builds 
     std::filesystem::create_directories(rig.dir.path() / "Resources");
     std::ofstream(rig.dir.path() / "Resources" / "BaseData.txt") << "60^15^500^800^300^3^5^0.75^14^1.25\n";
     rig.game.rescan();
+    conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     auto spells = std::make_shared<game::SpellTable>();
     REQUIRE(spells->parse(mq_test::spell_line({{0, std::to_string(summon_spell)}, {1, "Fixture Mount"},
                                              {86, "113"}, {16, "1"}, {17, "10"}})) == 1);

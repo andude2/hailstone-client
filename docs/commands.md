@@ -8,6 +8,10 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 - **Any start of a command name works.** `/wh` runs `/who` and `/g` runs `/gsay`. When two commands start the same
   way, the one listed first in the original client's table wins, so a short form may not be the command you expect.
   Upper and lower case do not matter.
+- **Added commands** (Hailstone's own, MacroQuest's, a plugin's or a script's) take a short form too: `/makemevis`
+  runs `/makemevisible`. An added command's whole name comes first, then the game's commands and their short forms,
+  then the first added command by the alphabet that starts with what you typed, as in MacroQuest. So `/mak` is still
+  the game's `/makeleader`. `/destroy`, `/destroycursor` and the `/debug_` commands need their whole name.
 - **A line without a slash** goes to the chat window's channel (say, unless the window has another one).
 - **`'` and `:`** at the start of a line are `/say` and `/emote`.
 - **`;` and `[`** send the line to the chat server (`;` sends the text after it, `[` the whole line), as the
@@ -19,7 +23,7 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
   work. Anything else answers
   "You may not use that command while dead."
 - **Locked interface.** With the interface locked (`/safelock`), only `/safelock` gets through.
-- **Plugins and scripts** can add commands of their own; they take a line before the game's commands do (see
+- **Plugins and scripts** can add commands of their own; their whole names come before the game's commands (see
   [Add-on and script commands](#add-on-and-script-commands)).
 - A command the original has but Hailstone does not run answers "/name is not supported by this client yet." A word
   that is no command at all answers "That is not a valid command. Please use /help."

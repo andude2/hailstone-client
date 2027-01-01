@@ -45,11 +45,18 @@ class HiddenObjectTypes;
 class WorldObjects {
 public:
     WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
+    // Without a renderer (a headless box, app/headless_app.h): the doors and objects collide, pick and stand as with
+    // one, but their models are read as geometry only (no textures, emitters or grass cover), nothing is uploaded, and
+    // the drawing calls do nothing. Every model counts as drawn.
+    explicit WorldObjects(const GameDir& game);
     ~WorldObjects();
 
     // A new zone: forgets every model (they come from the zone's archives).
     // `items` supplies item models (IT<n>) for dropped items.
     void set_zone(const assets::Zone* zone, std::shared_ptr<const assets::CharacterLibrary> items);
+    // Releases the zone pointer, item library and zone asset map once initial door models are resolved, keeping
+    // already-loaded door collision shapes and placed doors (for headless memory savings).
+    void release_zone_sources();
     // Forgets the archives opened and the on-demand index (Resources/OnDemandResources.txt), which last across
     // zones: the game files' layers changed (another server's assets folder). Call with no zone set.
     void reset_game_files();

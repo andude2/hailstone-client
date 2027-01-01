@@ -39,7 +39,6 @@
 #include "app/chat_bubble_renderer.h"
 #include "app/close_camp.h"
 #include "app/drive_client.h"
-#include "app/drive_control.h"
 #include "app/login_token_session.h"
 #include "app/input_script.h"
 #include "app/ui_refresh_option.h"
@@ -456,9 +455,17 @@ public:
         ui_textures_ = std::make_unique<ui::UiTextures>(vk_, game_);
         ui_textures_->set_all_art(pack && pack->game_art);
         ui_.set_remote_texture_resolver([this](std::uint32_t tex_id) -> void* {
-            const int sheet = ui::decode_remote_spell_sheet_tex_id(tex_id);
-            if (sheet <= 0 || !ui_textures_) return nullptr;
-            const auto* t = ui_textures_->file(std::format("spells{:02}.tga", sheet));
+            if (!ui_textures_) return nullptr;
+            std::string file;
+            if (const int spell_sheet = ui::decode_remote_spell_sheet_tex_id(tex_id); spell_sheet > 0)
+                file = std::format("spells{:02}.tga", spell_sheet);
+            else if (const int item_sheet = ui::decode_remote_item_sheet_tex_id(tex_id); item_sheet > 0)
+                file = std::format("dragitem{}.dds", item_sheet);
+            else if (const int gem_sheet = ui::decode_remote_gem_sheet_tex_id(tex_id); gem_sheet > 0)
+                file = std::format("gemicons{:02}.tga", gem_sheet);
+            else
+                return nullptr;
+            const auto* t = ui_textures_->file(file);
             if (!t || !t->id || !ui::texture_id_live(t->id)) return nullptr;
             return t->id;
         });
@@ -2479,7 +2486,6 @@ private:
     bool picture_behind_ = false; // picture_ goes beneath this frame's screen
     // Before conn_: its sessions keep shared state, but the factory captures drive_client_.get().
     std::unique_ptr<DriveClient> drive_client_;
-    std::unique_ptr<DriveControlClient> control_client_; // the D3 control lease, while a control view is shown
     std::unique_ptr<net::GameConnection> conn_;
     bool drive_mode_ = false;
     // A parked while an observe view is shown in the same window.
