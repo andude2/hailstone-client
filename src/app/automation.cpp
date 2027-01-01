@@ -36,6 +36,7 @@
 #include "net/actor_mesh.h"
 #include "net/game_connection.h"
 #include "platform/process.h"
+#include "plugin/plugin_mesh.h"
 #include "plugin/native_plugins.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
@@ -81,6 +82,7 @@ struct Automation::Impl {
     std::optional<net::actors::Identity> announced; // what the mesh was last told of this client
     std::unique_ptr<net::actors::Bus> actors; // (before scripts: it outlives them)
     std::unique_ptr<BroadcastCommands> broadcast;
+    std::unique_ptr<plugin::PluginMesh> plugin_mesh;
     std::unique_ptr<CrewActors> crew;
     std::unique_ptr<mq::ScriptHost> scripts;
     std::unique_ptr<plugin::NativePlugins> plugins;
@@ -452,11 +454,12 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
 
     // The mesh of the clients on this machine (presence files under <data>/actors), for the actors and the broadcast
     // commands, whichever are on.
-    if ((m.env.actors_network || m.env.broadcast_network) && !m.env.data_dir.empty()) {
+    if ((m.env.actors_network || m.env.broadcast_network || m.env.plugins_network) && !m.env.data_dir.empty()) {
         net::actors::MeshOptions mesh;
         mesh.dir = m.env.data_dir / "actors";
         mesh.messages = m.env.actors_network;
         mesh.commands = m.env.broadcast_network;
+        mesh.plugins = m.env.plugins_network;
         std::string why;
         m.mesh = net::actors::MeshNetwork::open(std::move(mesh), why);
         if (!m.mesh) log::warn("actors: scripts and broadcast commands reach only this client: {}", why);
@@ -469,6 +472,29 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
                                                   std::move(actor_network));
     if (m.mesh) m.mesh->announce(m.actors->self());
     m.broadcast = std::make_unique<BroadcastCommands>(m.broadcast_env());
+    {
+        plugin::PluginMeshTransport pt;
+        pt.self_uuid = m.actors->self().uuid;
+        if (m.mesh && m.env.plugins_network) {
+            pt.send = [&m](std::string topic, std::vector<std::byte> bytes) {
+                m.mesh->send_plugin(std::move(topic), std::move(bytes));
+            };
+            pt.receive = [&m] {
+                std::vector<std::pair<std::string, std::vector<std::byte>>> out;
+                for (auto& env : m.mesh->receive_plugin()) out.emplace_back(std::move(env.topic), std::move(env.body));
+                return out;
+            };
+            pt.peers = [&m] {
+                std::vector<plugin::PluginMeshPeer> out;
+                for (auto& p : m.mesh->plugin_peers())
+                    out.push_back({std::move(p.uuid), std::move(p.server), std::move(p.character)});
+                return out;
+            };
+            pt.subscribe = [&m](std::string prefix) { m.mesh->subscribe_plugin(std::move(prefix)); };
+            pt.unsubscribe = [&m](std::string prefix) { m.mesh->unsubscribe_plugin(std::move(prefix)); };
+        }
+        m.plugin_mesh = std::make_unique<plugin::PluginMesh>(std::move(pt));
+    }
     CrewActors::Hooks crew_hooks;
     crew_hooks.run_command = [&m](std::string_view line) {
         std::string cmd(line);
@@ -563,6 +589,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     ne.ui = &m.plugin_ui;
     ne.nameplates = &m.nameplates;
     ne.web = m.env.web;
+    ne.plugin_mesh = m.plugin_mesh.get();
     ne.connection = [&m] { return m.conn(); };
     ne.teleport = m.env.teleport;
     ne.world_placement_scene = m.env.world_placement_scene;
@@ -736,6 +763,11 @@ void Automation::frame() {
     // Before the plugins' pulse, so a command of theirs that came is there for it.
     m.announce(connection ? connection->character_name() : std::string());
     m.broadcast->frame(false);
+    if (m.plugin_mesh) {
+        const auto ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+        m.plugin_mesh->frame(ms, m.server_name(), connection ? connection->character_name() : std::string());
+    }
     m.hooks.pulse();
     // Who this client is to the others' scripts (MQ's GetClientIdentification: login name, server, character).
     m.actors->set_client(m.env.account_name ? m.env.account_name() : std::string(),

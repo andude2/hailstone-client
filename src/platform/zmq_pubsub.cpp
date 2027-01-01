@@ -133,6 +133,10 @@ void ZmqPubSub::subscribe(std::string_view topic_prefix) {
     if (impl_->sub) zmq_setsockopt(impl_->sub, ZMQ_SUBSCRIBE, topic_prefix.data(), topic_prefix.size());
 }
 
+void ZmqPubSub::unsubscribe(std::string_view topic_prefix) {
+    if (impl_->sub) zmq_setsockopt(impl_->sub, ZMQ_UNSUBSCRIBE, topic_prefix.data(), topic_prefix.size());
+}
+
 bool ZmqPubSub::connect(const std::string& host, std::uint16_t port) {
     return impl_->sub && port != 0 && zmq_connect(impl_->sub, endpoint(host, port).c_str()) == 0;
 }
@@ -202,6 +206,7 @@ void ZmqPubSub::close() {}
 void ZmqPubSub::wake() {}
 bool ZmqPubSub::is_open() const { return false; }
 void ZmqPubSub::subscribe(std::string_view) {}
+void ZmqPubSub::unsubscribe(std::string_view) {}
 bool ZmqPubSub::connect(const std::string&, std::uint16_t) { return false; }
 void ZmqPubSub::disconnect(const std::string&, std::uint16_t) {}
 bool ZmqPubSub::publish(std::string_view, std::span<const std::byte>) { return false; }

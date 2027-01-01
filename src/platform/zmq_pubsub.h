@@ -49,6 +49,7 @@ public:
     std::uint16_t port() const { return port_; }
 
     void subscribe(std::string_view topic_prefix);
+    void unsubscribe(std::string_view topic_prefix);
     // The subscriber connects to, or leaves, another publisher: ZeroMQ reconnects by itself after a drop.
     bool connect(const std::string& host, std::uint16_t port);
     void disconnect(const std::string& host, std::uint16_t port);

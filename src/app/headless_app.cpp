@@ -1227,6 +1227,7 @@ int run_headless(HeadlessOptions options) {
     env.script_autoload = startup_config.get("scripts.autoload").value_or("");
     env.actors_network = startup_config.get("actors.network").value_or("local") != "off";
     env.broadcast_network = startup_config.get("broadcast.network").value_or("local") != "off";
+    env.plugins_network = startup_config.get("plugins.network").value_or("local") != "off";
     env.account_name = [&account_label] { return account_label; };
     ActionsUi ability_actions(startup_config, default_config_path());
     UiHost ability_host;

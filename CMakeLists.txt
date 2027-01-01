@@ -180,6 +180,7 @@ add_library(hailstone_engine STATIC
   src/mq/lua_mq_links.cpp
   src/mq/actor_value.cpp
   src/plugin/native_plugins.cpp
+  src/plugin/plugin_mesh.cpp
   src/plugin/native_nameplates.cpp
   src/plugin/world_geometry.cpp
   src/render/world_geometry_renderer.cpp
@@ -317,6 +318,7 @@ add_library(hailstone_engine STATIC
   src/net/actor_bus.cpp
   src/net/actor_mesh.cpp
   src/net/broadcast_message.cpp
+  src/net/plugin_message.cpp
   src/game/social.cpp
   src/game/broadcast_filter.cpp
   src/game/server_ext.cpp
@@ -1443,6 +1445,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/imanim_test.cpp
     tests/actors_test.cpp
     tests/broadcast_test.cpp
+    tests/plugin_mesh_test.cpp
     tests/mq_script_path_test.cpp
     tests/mq_event_pattern_test.cpp
     tests/lua_social_test.cpp

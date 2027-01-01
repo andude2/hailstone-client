@@ -37,6 +37,7 @@ struct MeshOptions {
     std::chrono::milliseconds scan_every{1000};    // how often the others' files are read
     bool messages = true;                          // takes the actors' messages (config actors.network)
     bool commands = false;                         // takes the broadcast commands (config broadcast.network)
+    bool plugins = false;                          // takes the plugins' mesh traffic (config plugins.network)
 };
 
 // What a presence file says.
@@ -45,6 +46,7 @@ struct Presence {
     std::uint16_t port = 0;
     bool messages = true;  // it takes the actors' messages: a file without the line does (versions before it)
     bool commands = false; // it takes the broadcast commands: a file without the line does not
+    bool plugins = false;  // it takes the plugins' mesh traffic: a file without the line does not
     bool operator==(const Presence&) const = default;
 };
 std::string presence_text(const Presence& p);
@@ -53,6 +55,13 @@ std::optional<Presence> parse_presence(std::string_view text);
 
 // Broadcast commands waiting for receive_commands(); past it the oldest go.
 inline constexpr std::size_t kMaxQueuedCommands = 1000;
+// Plugin mesh messages waiting for receive_plugin(); past it the oldest go.
+inline constexpr std::size_t kMaxQueuedPlugin = 10000;
+
+struct PluginEnvelope {
+    std::string topic;
+    std::vector<std::byte> body;
+};
 
 class MeshNetwork final : public Network {
 public:
@@ -71,6 +80,13 @@ public:
     std::vector<Identity> command_peers() const;
     void send_command(std::vector<std::byte> bytes);
     std::vector<std::vector<std::byte>> receive_commands();
+
+    // The plugins' mesh side (topics "p/<plugin>/<topic>" and "q<uuid>"): isolated from actors and broadcast commands.
+    std::vector<Identity> plugin_peers() const;
+    void send_plugin(std::string topic, std::vector<std::byte> bytes);
+    std::vector<PluginEnvelope> receive_plugin();
+    void subscribe_plugin(std::string topic_prefix);
+    void unsubscribe_plugin(std::string topic_prefix);
 
     std::uint16_t port() const;
     // Tests: waits up to wait_ms for something to receive(); has the thread scan the folder now and waits for it

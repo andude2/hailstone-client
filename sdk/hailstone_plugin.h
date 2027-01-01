@@ -1579,7 +1579,79 @@ typedef struct PluginHostApi {
     /* READ. A zone's id by its short name (any case), 0 when unknown, without READ or off the client's thread.
      * Added in ABI 11 after zone_safe_point: test HAILSTONE_HOST_HAS(host, zone_id_by_short_name) first. */
     uint32_t (*zone_id_by_short_name)(void* host, const char* short_name);
+    /* Versioned host services (e.g. HAILSTONE_SERVICE_MESH version 1). NULL when unknown or unsupported.
+     * Test HAILSTONE_HOST_HAS(host, get_service) first. */
+    const void* (*get_service)(void* host, const char* name, uint32_t version);
 } PluginHostApi;
+/* ---- Versioned service: plugin networking mesh ("mesh", version 1) ---- */
+#define HAILSTONE_SERVICE_MESH "mesh"
+#define HAILSTONE_MESH_MAX_BYTES (16u * 1024u * 1024u)
+
+enum HS_MeshResults {
+    HS_MESH_ANSWERED = 0,
+    HS_MESH_REFUSED = 1,
+    HS_MESH_NOT_FOUND = 2,
+    HS_MESH_CLOSED = 3,
+    HS_MESH_TIMED_OUT = 4,
+    HS_MESH_FINISHED = 5 /* ask_all: no more answers come */
+};
+
+typedef struct HailstoneMeshMessage {
+    uint32_t size;
+    uint32_t result;
+    uint64_t id;
+    const char* plugin;
+    const char* character;
+    const char* name;
+    const char* reason;
+    const void* data;
+    uint32_t data_size;
+    uint32_t age_ms;
+    uint64_t version;
+} HailstoneMeshMessage;
+typedef void (*HailstoneMeshFn)(void* user, const HailstoneMeshMessage* m);
+
+typedef struct HailstoneMeshBuffer {
+    void* data;
+    uint32_t size;
+    uint32_t capacity;
+    int (*grow)(struct HailstoneMeshBuffer* b, uint32_t more);
+} HailstoneMeshBuffer;
+
+static inline int HailstoneMeshCopy(HailstoneMeshBuffer* b, const void* bytes, uint32_t count) {
+    if (!b || (count > 0 && !bytes)) return 0;
+    if (count > b->capacity - b->size && (!b->grow || !b->grow(b, count))) return 0;
+    if (count > 0) memcpy((char*)b->data + b->size, bytes, count);
+    b->size += count;
+    return 1;
+}
+
+typedef int (*HailstoneMeshFillFn)(void* user, HailstoneMeshBuffer* out);
+
+typedef struct HailstoneMeshV1 {
+    uint32_t size;
+    int (*provide)(void* host, const char* topic, uint32_t interval_ms, HailstoneMeshFillFn fill, void* user);
+    int (*update)(void* host, const char* topic);
+    int (*publish)(void* host, const char* topic, const void* data, uint32_t data_size);
+    int (*withdraw)(void* host, const char* topic);
+    uint64_t (*subscribe)(void* host, const char* plugin, const char* topic, HailstoneMeshFn fn, void* user);
+    int (*unsubscribe)(void* host, uint64_t token);
+    int (*latest)(void* host, const char* plugin, const char* character, const char* topic, void* out,
+                  uint32_t out_size, uint32_t* age_ms, uint64_t* version);
+    int (*view)(void* host, const char* plugin, const char* character, const char* topic, HailstoneMeshFn fn,
+                void* user);
+    int (*latest_all)(void* host, const char* plugin, const char* topic, HailstoneMeshFn fn, void* user);
+    uint64_t (*ask)(void* host, const char* plugin, const char* character, const char* question, const void* data,
+                    uint32_t data_size, uint32_t timeout_ms, HailstoneMeshFn fn, void* user);
+    uint64_t (*ask_all)(void* host, const char* plugin, const char* question, const void* data, uint32_t data_size,
+                        uint32_t timeout_ms, HailstoneMeshFn fn, void* user);
+    int (*cancel)(void* host, uint64_t id);
+    int (*handle)(void* host, const char* question, HailstoneMeshFn fn, void* user);
+    int (*answer)(void* host, uint64_t id, const void* data, uint32_t data_size);
+    int (*refuse)(void* host, uint64_t id, const char* reason);
+    int (*peers)(void* host, HailstoneMeshFn fn, void* user);
+} HailstoneMeshV1;
+
 /* What hosted_addon_status answers. The values are stable. */
 #define HAILSTONE_HOSTED_NOT_MANAGED 0
 #define HAILSTONE_HOSTED_MAY_LOAD 1

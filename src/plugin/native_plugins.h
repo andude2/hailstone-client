@@ -34,7 +34,8 @@
 namespace hailstone::mq { class Registry; struct Context; }
 namespace hailstone::net { class GameConnection; }
 namespace hailstone::game { class ExtensionChain; class NameplateCanvasRegistry; struct SpellData; }
-namespace hailstone::plugin { class UiBridge; class WebAccess; }
+namespace hailstone::plugin { class UiBridge; class WebAccess;
+class PluginMesh; }
 
 namespace hailstone::plugin {
 
@@ -90,6 +91,8 @@ struct NativeEnv {
     std::function<void(float)> set_max_camera_distance;
     // ABI 3: the in-game browser (web_*; plugin/web_access.h): the plugin's own tabs, as "plugin:<name>". Null: none.
     WebAccess* web = nullptr;
+    // Plugin networking mesh ("mesh", version 1; plugin/plugin_mesh.h). Null when unavailable.
+    PluginMesh* plugin_mesh = nullptr;
     // ABI 2: the hot buttons (hot_button / set_hot_button / hot_bar_page / set_hot_bar_page): a button's ini string
     // (nullopt out of range or none loaded), set one ("" clears; false not done), a bar's page (-1 none). Empty: none.
     std::function<std::optional<std::string>(int bar, int page, int button)> hot_button;

@@ -1,4 +1,5 @@
 #include "plugin/native_plugins.h"
+#include "plugin/plugin_mesh.h"
 #include "plugin/raid_snapshot.h"
 
 #include <algorithm>
@@ -2063,6 +2064,87 @@ std::uint32_t h_zone_id_by_short_name(void* h, const char* short_name) {
     if (length == 0 || length == 64) return 0;
     return game::zone_id_by_short_name(std::string_view(short_name, length));
 }
+std::string_view mesh_cstr(const char* s) { return s ? std::string_view(s) : std::string_view(); }
+int h_mesh_provide(void* h, const char* topic, uint32_t interval_ms, HailstoneMeshFillFn fill, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->provide(l.name, mesh_cstr(topic), interval_ms, fill, user) ? 1 : 0;
+}
+int h_mesh_update(void* h, const char* topic) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->update(l.name, mesh_cstr(topic)) ? 1 : 0;
+}
+int h_mesh_publish(void* h, const char* topic, const void* data, uint32_t data_size) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->publish(l.name, mesh_cstr(topic), data, data_size) ? 1 : 0;
+}
+int h_mesh_withdraw(void* h, const char* topic) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->withdraw(l.name, mesh_cstr(topic)) ? 1 : 0;
+}
+uint64_t h_mesh_subscribe(void* h, const char* plugin, const char* topic, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh ? l.host->env.plugin_mesh->subscribe(l.name, mesh_cstr(plugin), mesh_cstr(topic), fn, user) : 0;
+}
+int h_mesh_unsubscribe(void* h, uint64_t token) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->unsubscribe(l.name, token) ? 1 : 0;
+}
+int h_mesh_latest(void* h, const char* plugin, const char* character, const char* topic, void* out, uint32_t out_size,
+                  uint32_t* age_ms, uint64_t* version) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh
+               ? l.host->env.plugin_mesh->latest(l.name, mesh_cstr(plugin), mesh_cstr(character), mesh_cstr(topic), out,
+                                                 out_size, age_ms, version)
+               : -1;
+}
+int h_mesh_view(void* h, const char* plugin, const char* character, const char* topic, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh &&
+                   l.host->env.plugin_mesh->view(l.name, mesh_cstr(plugin), mesh_cstr(character), mesh_cstr(topic), fn, user)
+               ? 1
+               : 0;
+}
+int h_mesh_latest_all(void* h, const char* plugin, const char* topic, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh ? l.host->env.plugin_mesh->latest_all(l.name, mesh_cstr(plugin), mesh_cstr(topic), fn, user) : 0;
+}
+uint64_t h_mesh_ask(void* h, const char* plugin, const char* character, const char* question, const void* data,
+                    uint32_t data_size, uint32_t timeout_ms, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh
+               ? l.host->env.plugin_mesh->ask(l.name, mesh_cstr(plugin), mesh_cstr(character), mesh_cstr(question), data,
+                                              data_size, timeout_ms, fn, user)
+               : 0;
+}
+uint64_t h_mesh_ask_all(void* h, const char* plugin, const char* question, const void* data, uint32_t data_size,
+                        uint32_t timeout_ms, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh
+               ? l.host->env.plugin_mesh->ask_all(l.name, mesh_cstr(plugin), mesh_cstr(question), data, data_size,
+                                                  timeout_ms, fn, user)
+               : 0;
+}
+int h_mesh_cancel(void* h, uint64_t id) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->cancel(l.name, id) ? 1 : 0;
+}
+int h_mesh_handle(void* h, const char* question, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->handle(l.name, mesh_cstr(question), fn, user) ? 1 : 0;
+}
+int h_mesh_answer(void* h, uint64_t id, const void* data, uint32_t data_size) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->answer(l.name, id, data, data_size) ? 1 : 0;
+}
+int h_mesh_refuse(void* h, uint64_t id, const char* reason) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh && l.host->env.plugin_mesh->refuse(l.name, id, mesh_cstr(reason)) ? 1 : 0;
+}
+int h_mesh_peers(void* h, HailstoneMeshFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    return l.host->env.plugin_mesh ? l.host->env.plugin_mesh->peers(l.name, fn, user) : 0;
+}
+const void* h_get_service(void* h, const char* name, uint32_t version);
 std::uint32_t h_get_memorized_spell(void* h, std::uint32_t index) {
     const auto* c = readable(Loaded::of(h), "get_memorized_spell");
     if (!c || !c->in_zone() || index >= static_cast<std::uint32_t>(std::max(0,c->usable_gems())) ||
@@ -4404,6 +4486,7 @@ void discard(NativePlugins::Impl& m, std::unique_ptr<Loaded> l, bool shutdown) {
     m.env.hooks->remove(l->owner);
     if (m.env.web) m.env.web->close_owner(web_owner(*l));
     if (m.env.ui) m.env.ui->remove(l->name);
+    if (m.env.plugin_mesh) m.env.plugin_mesh->forget_owner(l->name);
     if (l->extension) {
         l->extension->detach();
         if (m.env.extensions) m.env.extensions->remove(l->chain_id);
@@ -4758,6 +4841,31 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.zone_change = main_only<h_zone_change>;
     p.table.zone_safe_point = main_only<h_zone_safe_point>;
     p.table.zone_id_by_short_name = main_only<h_zone_id_by_short_name>;
+    static const HailstoneMeshV1 kMeshServiceV1 = {
+        sizeof(HailstoneMeshV1),
+        main_only<h_mesh_provide>,
+        main_only<h_mesh_update>,
+        main_only<h_mesh_publish>,
+        main_only<h_mesh_withdraw>,
+        main_only<h_mesh_subscribe>,
+        main_only<h_mesh_unsubscribe>,
+        main_only<h_mesh_latest>,
+        main_only<h_mesh_view>,
+        main_only<h_mesh_latest_all>,
+        main_only<h_mesh_ask>,
+        main_only<h_mesh_ask_all>,
+        main_only<h_mesh_cancel>,
+        main_only<h_mesh_handle>,
+        main_only<h_mesh_answer>,
+        main_only<h_mesh_refuse>,
+        main_only<h_mesh_peers>,
+    };
+    p.table.get_service = [](void* h, const char* name, uint32_t version) -> const void* {
+        Loaded& l = Loaded::of(h);
+        if (!name || !l.host->env.plugin_mesh) return nullptr;
+        if (std::strcmp(name, HAILSTONE_SERVICE_MESH) == 0 && version == 1) return &kMeshServiceV1;
+        return nullptr;
+    };
     Hooks& hooks = *m.env.hooks;
     Loaded* lp = &p;
     // Each callback runs with the plugin's capabilities and counts as the plugin being busy (no unloading under it).
