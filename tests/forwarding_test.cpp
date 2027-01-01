@@ -62,6 +62,8 @@ TEST_CASE("Forwarding: what goes to the display, attached and not") {
     // Timers are made again from live state; the world's state packets are kept for the login.
     CHECK(forward_rule(Op::Buff).log == LogPolicy::Live);
     CHECK(forward_rule(Op::TimeOfDay).log == LogPolicy::Live);
+    CHECK(forward_rule(Op::Stun).cls == ForwardClass::State);
+    CHECK(forward_rule(Op::Stun).log == LogPolicy::Drop); // never replay an old stun on re-attach
     CHECK(forward_rule(Op::SendAATable).scope == LogScope::Login);
     CHECK(forward_rule(Op::GuildsList).scope == LogScope::Login);
     CHECK(forward_rule(Op::GuildsList).log == LogPolicy::Keep);

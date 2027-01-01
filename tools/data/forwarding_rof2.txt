@@ -290,7 +290,7 @@ ClearNPCMarks                 unknown       login  keep
 DelegateAbility               unknown       login  keep
 SetGroupTarget                unknown       login  keep
 Charm                         state         zone   keep
-Stun                          state         zone   keep
+Stun                          state         zone   drop
 SendFindableNPCs              unknown       login  keep
 FindPersonRequest             unknown       login  keep
 FindPersonReply               presentation  -      -
