@@ -46,7 +46,6 @@
 #include "core/ini_file.h"
 #include "core/server_profile.h"
 #include "core/log.h"
-#include "core/path_utf8.h"
 #include "core/shared_file_cache.h"
 #include "core/step_clock.h"
 #include "core/wipe.h"
@@ -80,7 +79,6 @@
 #include "net/game_connection.h"
 #include "net/login.h"
 #include "platform/child_processes.h"
-#include "platform/crash_log.h"
 #include "platform/credentials.h"
 #include "platform/paths.h"
 #include "platform/private_file.h"
@@ -1662,7 +1660,7 @@ int run_headless(HeadlessOptions options) {
     core::StepClock step_clock;
     step_clock.set_fixed(true);
     const auto start = Clock::now();
-    bool entered = false, first_zone = true, consent_logged = false, log_named = false;
+    bool entered = false, first_zone = true, consent_logged = false;
     std::string loaded_zone;     // the zone whose collision is loaded
     bool nav_was_active = false; // for the walk's speed line, once per walk
     // DoTeleportB on the player (game/zoning.h), as the graphical client's
@@ -1801,6 +1799,16 @@ int run_headless(HeadlessOptions options) {
                objects->trader_stall_at(body.feet);
     });
     conn->set_teleport_handler([&teleport_b](const game::TeleportBArgs& a) { teleport_b(a); });
+    conn->set_app_commands([&](std::string_view handler, const std::string& args) {
+        if (handler == "Cmd_stopsocial") {
+            ability_actions.stop_social();
+            return true;
+        }
+        if (handler != "Cmd_doability") return false;
+        ability_actions.doability_command(*conn, ability_host.character, make_ability_view(), args,
+                                          [&](std::string_view name) { return use_ability_named(ability_host, name); });
+        return true;
+    });
     auto touching_switch = [&](std::uint8_t id) -> bool {
         const game::Door* d = conn->door(id);
         if (!d) return true;
@@ -2044,23 +2052,6 @@ int run_headless(HeadlessOptions options) {
                         });
                     conn->load_name_change_flags();
                     conn->restore_blocked_buffs();
-                }
-                if (!log_named) {
-                    const std::string server = conn->mail_server();
-                    const std::string& cname =
-                        !conn->character_name().empty() ? conn->character_name() : options.character;
-                    if (!cname.empty() && !server.empty()) {
-                        log_named = true;
-                        const std::string log_name = sanitize_file_name(cname + "_" + server);
-                        const std::filesystem::path log_was = log::file_path();
-                        if (!log::switch_run_log(log_name))
-                            log::warn("headless: could not switch log to {}: staying in {}", log_name,
-                                      path_utf8(log_was));
-                        else if (log::file_path() != log_was) {
-                            platform::update_crash_log_path();
-                            log::info("log: {} from now on (was {})", path_utf8(log::file_path()), path_utf8(log_was));
-                        }
-                    }
                 }
                 log::info("headless: in {} as {}", zone_seen, options.character);
                 for (const auto& line : headless_zone_commands(options, first_zone)) {
