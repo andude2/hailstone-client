@@ -893,6 +893,17 @@ std::vector<std::string> zone_character_archives(const GameDir& game, std::strin
             add(lower(f[1]) + ".s3d");
         }
     }
+    if (auto data = game.read(zone + "_assets.txt")) {
+        for (auto line : text_lines(*data)) {
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            std::string file = lower(line);
+            if (file.empty() || file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
+                file.find("..") != std::string::npos)
+                continue;
+            if (file.find('.') == std::string::npos) file += ".s3d";
+            if (file.ends_with(".s3d")) add(file);
+        }
+    }
     return out;
 }
 
