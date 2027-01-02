@@ -948,8 +948,9 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
             o.back = true;
         }
     };
-    if (glm::length(to_spot) <= kStickStraight && env_.line_of_sight && env_.line_of_sight(f.feet + eye, spot + eye) &&
-        mesh_clear()) {
+    const bool near_los =
+        glm::length(to_spot) <= kStickStraight && env_.line_of_sight && env_.line_of_sight(f.feet + eye, spot + eye);
+    auto straight_steer = [&] {
         if (goal_.kind != GoalKind::None) {
             follower_.stop();
             goal_ = {};
@@ -963,7 +964,8 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
             out.yaw = std::atan2(-to_me.y, -to_me.x);
         }
         return out;
-    }
+    };
+    if (near_los && mesh_clear()) return straight_steer();
     // Further, or round a corner: over the mesh (straight without one, as MQ2MoveUtils walks), the path found
     // again as the spot moves.
     if (goal_.kind == GoalKind::None) {
@@ -978,6 +980,7 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
             err = begin(std::move(g));
         }
         if (!err.empty()) {
+            if (near_los) return straight_steer();
             unstick(std::format("[Stick] {}: {}.", stick_->label, err));
             return {};
         }
@@ -986,6 +989,9 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
         goal_.point = spot;
         plan(f.feet);
     }
+    // Near with clear line of sight, don't let a disconnected mesh (which snaps to a different polygon or floor)
+    // pull the player away from the target.
+    if (near_los && partial_) return straight_steer();
     last_finish_.clear();
     out = walk_frame(f);
     if (goal_.kind == GoalKind::None && !last_finish_.empty()) stick_.reset(); // no path, stuck: said already

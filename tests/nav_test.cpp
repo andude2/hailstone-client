@@ -647,12 +647,12 @@ TEST_CASE("nav: a levitating walk holds the move-down key while its path is well
 
 TEST_CASE("nav: ground steeper than the slope limit is not walkable") {
     Scene s;
-    // 70 degrees: z rises 2.75 for each unit of x.
-    s.tri({0, 0, 0}, {20, 0, 55}, {20, 20, 55});
-    s.tri({0, 0, 0}, {20, 20, 55}, {0, 20, 0});
+    // 80 degrees: z rises ~5.67 for each unit of x (steeper than BuildParams::max_slope = 75).
+    s.tri({0, 0, 0}, {20, 0, 114}, {20, 20, 114});
+    s.tri({0, 0, 0}, {20, 20, 114}, {0, 20, 0});
     auto z = built(s);
     CHECK(z->mesh().tile_count() == 0);
-    CHECK_FALSE(z->mesh().nearest({10, 10, 27}).has_value());
+    CHECK_FALSE(z->mesh().nearest({10, 10, 57}).has_value());
 }
 
 TEST_CASE("nav: passable triangles are left out") {

@@ -67,7 +67,7 @@ struct BuildParams {
     float agent_height = 6.0f;   // the clearance a polygon needs above it
     float agent_radius = 2.0f;   // how far paths keep from walls (the human sweep radius is about 1.78)
     float agent_climb = 4.0f;    // the highest step taken without jumping (the sweep starts lifted over the feet)
-    float max_slope = 55.0f;     // degrees; steeper ground is not walkable
+    float max_slope = 75.0f;     // degrees; steeper ground is not walkable (matches MQ2Nav's default)
     int tile_cells = 128;        // a tile's side in cells
 
     float tile_size() const { return static_cast<float>(tile_cells) * cell_size; }
